@@ -36,6 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
+      #   ★ 缓存 pacman 的包目录（2026-11-28）：容器每次都是全新的，`pacman -Syu` + 装
+      #     ~40 个包要重下一遍。Arch 是滚动源，key 会随 workflow 变化而失效（失效就重下，
+      #     不做"钉死版本"—— 钉死反而会因为源里没有旧包而 404）。
+      - name: Cache pacman packages
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/pacman/pkg
+          key: pacman-${{ hashFiles('.github/workflows/linux.yml') }}
+          restore-keys: pacman-
+
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm
@@ -86,6 +97,9 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           QT_FORCE_STDERR_LOGGING: "1"
+          #   ★ 动态版也必须把 QQC2 风格钉死 Basic（2026-11-28）：这里带上 Plasma 会话会导出的
+          #     变量，验证动态版同样把它丢掉、QML 照样能加载（静态版见下方 AppImage 冒烟）。
+          QT_QUICK_CONTROLS_STYLE: org.kde.desktop
         run: |
           mkdir -p /tmp/capsample
           #   ⚠️ 先清掉可能残留的实例（2026-11-06 起应用是**多实例**，不再有"第二次启动
@@ -99,6 +113,16 @@ jobs:
           #     （provider 靠 dlopen，缺个 .so 就整条消失，构建和测试全绿）。
           if ! grep -qE '\[cap\] gdk +: [1-9]' /tmp/cap.log; then
             echo "::error::gdk-pixbuf provider 没有生效：CI 的能力覆盖少了一大块（见上表的 gdk 行）"
+            exit 1
+          fi
+          #   ★ 风格钉死 + 带桌面环境变量也能加载 QML（2026-11-28 事故的回归）：
+          #     少这一条，CI 就测不到"桌面会话给了 QT_QUICK_CONTROLS_STYLE"的真实启动路径。
+          if ! grep -q 'ignoring QT_QUICK_CONTROLS_STYLE' /tmp/cap.log; then
+            echo "::error::没有忽略 QT_QUICK_CONTROLS_STYLE —— 界面风格会跟着桌面漂移"
+            exit 1
+          fi
+          if ! grep -q '\[ui\] viewer' /tmp/cap.log; then
+            echo "::error::带 QT_QUICK_CONTROLS_STYLE 启动后 QML 没起来（风格模块被拽走？）"
             exit 1
           fi
 
@@ -145,7 +169,10 @@ jobs:
     #     （用户 2026-11-07）：把仓库变量 `STATIC_QT_TAG` 设成 `qt-6.12.0` 才会真正跑，
     #     免得每次提交都因为资产还 404 而把整条工作流染红。
     #       gh variable set STATIC_QT_TAG --body qt-6.12.0 -R zhangmq/photoset-reader
-    if: ${{ vars.STATIC_QT_TAG != '' }}
+    #   ★ 2026-11-28（用户）：AppImage **不做日常构建** —— 它是三个产物里最贵的一个
+    #     （下 367 MB 静态 Qt + 打包），而日常测试用 2.4 MB 的安装树就够。
+    #     ⇒ 只在 **tag 发版** 和 **手动 dispatch** 时跑；`workflow_dispatch` 就是"按需跑"的入口。
+    if: ${{ vars.STATIC_QT_TAG != '' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     container: archlinux:latest
     timeout-minutes: 60
@@ -171,6 +198,17 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      #   ★ 缓存静态 Qt 的 **tar.xz**（367 MB，版本固定 ⇒ 缓存命中率 100%）：
+      #     以前每次跑都从 photoset-reader-qt 的 Release 重下一遍。缓存放仓库外的
+      #     `.cache/static-qt`，`continue-on-error` 是故意的 —— 缓存只是加速，
+      #     缓存服务抽风不该把发版弄挂（下面 `Fetch` 会自己判断要不要下载）。
+      - name: Restore static Qt tarball (cache)
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: .cache/static-qt
+          key: static-qt-${{ vars.STATIC_QT_TAG }}-linux-x86_64
+
       - name: Fetch static Qt (prebuilt, separate repo)
         run: |
           set -euo pipefail
@@ -180,11 +218,17 @@ jobs:
           TAG="${{ vars.STATIC_QT_TAG }}"
           NAME="${TAG}-static-linux-x86_64"
           BASE="https://github.com/zhangmq/photoset-reader-qt/releases/download/${TAG}"
-          mkdir -p .tmp
-          curl -fL --retry 3 -o "/tmp/${NAME}.tar.xz"      "${BASE}/${NAME}.tar.xz"
-          curl -fL --retry 3 -o "/tmp/${NAME}.sha256"      "${BASE}/${NAME}.sha256"
-          ( cd /tmp && sha256sum -c "${NAME}.sha256" )
-          tar -xJf "/tmp/${NAME}.tar.xz" -C .tmp
+          mkdir -p .tmp .cache/static-qt
+          if [ -f ".cache/static-qt/${NAME}.tar.xz" ]; then
+            echo "  static Qt: cache hit"
+          else
+            echo "  static Qt: downloading 367 MB"
+            curl -fL --retry 3 -o ".cache/static-qt/${NAME}.tar.xz" "${BASE}/${NAME}.tar.xz"
+          fi
+          #   sha256 每次都从 Release 取（只有几十字节）：缓存里的包也要能被校验
+          curl -fL --retry 3 -o "/tmp/${NAME}.sha256" "${BASE}/${NAME}.sha256"
+          ( cd .cache/static-qt && sha256sum -c "/tmp/${NAME}.sha256" )
+          tar -xJf ".cache/static-qt/${NAME}.tar.xz" -C .tmp
           ls .tmp/qt-static/bin | head
           .tmp/qt-static/bin/qmake -query QT_VERSION || true
 
@@ -226,8 +270,15 @@ jobs:
           #     QT_QUICK_BACKEND=software (QSG_RHI_BACKEND=software is invalid and Qt
           #     silently falls back). Proves "no GPU still renders": the log must contain
           #     both the fallback line and a presenting viewer.
+          #   ★★ `QT_QUICK_CONTROLS_STYLE=org.kde.desktop` 是**回归开关**（2026-11-28 真机事故）：
+          #     Plasma 给整个会话导出这个变量，而它**优先于** `QQuickStyle::setStyle()`。
+          #     静态版只编进了 Basic 风格 ⇒ 旧代码一启动就
+          #     `module "org.kde.desktop" is not installed`（界面弹"org.kde.desktop 未安装"）。
+          #     这里必须带上它，否则 CI 永远测不到"带桌面环境变量启动"这条真实路径 ——
+          #     上一次就是因为冒烟里没有它，21 MB 的 AppImage 全绿发出去、在真机上一开就挂。
           mkdir -p /tmp/swsrc
-          QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software APPIMAGE_EXTRACT_AND_RUN=1 \
+          QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+            QT_QUICK_CONTROLS_STYLE=org.kde.desktop APPIMAGE_EXTRACT_AND_RUN=1 \
             dist/*.AppImage /tmp/swsrc --log-level info --log-file /tmp/sw.log &
           SW_PID=$!
           for i in $(seq 1 20); do
