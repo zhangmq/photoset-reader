@@ -5,7 +5,7 @@ name: linux
 #     项目要求 **Qt ≥ 6.9**（`RectangularShadow` 是 6.9 才有的，见 CMakeLists 的
 #     `find_package(Qt6 6.9 ...)`），而 **Ubuntu 24.04 只提供 Qt 6.4** ⇒ 在
 #     ubuntu-latest 上 configure 第一步就失败，跑多少次都一样。
-#     Arch 官方源里的 Qt 与主平台构建环境同源（2026-11-06 实测 6.12.0），
+#     Arch 官方源里的 Qt 与主平台构建环境同源（2026-11-06 实测 6.12.0；静态包 6.12.1），
 #     且 **libunrar 是官方包**（Windows 那边没有 port，才必须自编）。
 #   ★ 发行版覆盖说明（给用户，不是给 CI）：`scripts/install-deps.sh` 覆盖
 #     Arch / Debian·Ubuntu / Fedora / openSUSE，含 libunrar 在各家的出处。
@@ -166,9 +166,9 @@ jobs:
   #       不需要 qt.conf / 手抄 QML 模块 —— 静态 Qt 把 QML 插件也链进去了）。
   appimage:
     #   ★ 静态 Qt 的 release 资产由独立仓库产出，**没发布时这个 job 直接跳过**
-    #     （用户 2026-11-07）：把仓库变量 `STATIC_QT_TAG` 设成 `qt-6.12.0` 才会真正跑，
+    #     （用户 2026-11-07）：把仓库变量 `STATIC_QT_TAG` 设成 `qt-6.12.1` 才会真正跑，
     #     免得每次提交都因为资产还 404 而把整条工作流染红。
-    #       gh variable set STATIC_QT_TAG --body qt-6.12.0 -R zhangmq/photoset-reader
+    #       gh variable set STATIC_QT_TAG --body qt-6.12.1 -R zhangmq/photoset-reader
     #   ★ 2026-11-28（用户）：AppImage **不做日常构建** —— 它是三个产物里最贵的一个
     #     （下 367 MB 静态 Qt + 打包），而日常测试用 2.4 MB 的安装树就够。
     #     ⇒ 只在 **tag 发版** 和 **手动 dispatch** 时跑；`workflow_dispatch` 就是"按需跑"的入口。
