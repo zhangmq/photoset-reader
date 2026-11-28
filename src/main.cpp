@@ -142,12 +142,23 @@ int main(int argc, char *argv[])
         qputenv("QT_QPA_PLATFORMTHEME", kde ? "kde" : "xdgdesktopportal");
     }
 #endif
-    // ★ Qt Quick Controls 的**风格钉死成 Basic**（可用 `QT_QUICK_CONTROLS_STYLE` 覆盖）。
-    //   我们只用到 Controls 的 `Popup` / `ScrollBar`（其余按钮都是自绘的 `components/Button.qml`），
-    //   而 KDE 桌面上 Qt 的默认风格是 Fusion ⇒ 静态版要白白多带一套风格模块。
-    //   Basic 是 Qt 的兜底风格，任何桌面都可用。⚠️ 必须在加载 QML 之前调用。
-    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE"))
-        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // ★ Qt Quick Controls 的**风格永远是 Basic**（2026-11-28 用户定案）：
+    //   界面几乎全自绘（按钮都是 `components/Button.qml`），Controls 只用到 `Popup` / `ScrollBar`；
+    //   让桌面替我们挑风格只会让这两样跟着桌面漂移（KDE ⇒ `org.kde.desktop`，其它 ⇒ `Fusion`），
+    //   同一个包在不同桌面上长得不一样 —— 这种"界面风格偏差"不接受。
+    //   ⇒ **一律无视** `QT_QUICK_CONTROLS_STYLE`（会话导出的、用户手设的都算）。
+    //     Qt 里这个变量**优先于** `QQuickStyle::setStyle()`，所以必须先 unset 再 setStyle。
+    //   ★★ 这同时是 2026-11-28 真机事故的根因：Plasma 给**整个会话**导出
+    //     `QT_QUICK_CONTROLS_STYLE=org.kde.desktop`（`tr '\0' '\n' < /proc/$(pgrep -x plasmashell)/environ`
+    //     里就有），而 `org.kde.desktop` 只存在于**系统 Qt** 的 QML 目录
+    //     （`/usr/lib/qt6/qml/org/kde/desktop`）；静态版只编进了 Basic（CMakeLists 的
+    //     `qt_import_plugins`）⇒ AppImage 在 KDE 上一启动就
+    //     `QQmlApplicationEngine failed to load component: module "org.kde.desktop" is not installed`
+    //     （界面弹"org.kde.desktop 未安装"）。动态版虽然系统里有这个模块，但同样会因此换风格。
+    //   ⚠️ 必须在 QApplication 构造 / 加载 QML 之前调用。
+    const QByteArray ignoredControlsStyle = qgetenv("QT_QUICK_CONTROLS_STYLE");
+    qunsetenv("QT_QUICK_CONTROLS_STYLE");
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
     // QApplication（而非 QGuiApplication）：文件对话框走 `QFileDialog`（**只在 ViewModel 里用**，
     //   QML 不写平台相关代码）。QApplication 是 QGuiApplication 的子类，QML 侧完全一致。
     QApplication app(argc, argv);
@@ -231,6 +242,15 @@ int main(int argc, char *argv[])
                 << QStringLiteral("[app] invalid --log-level, expected debug|info|warning|error|off");
         }
     }
+
+    //   丢掉了会话 / 用户给的 QQC2 风格（见 `QQuickStyle` 那段注释）：留一行日志，
+    //   排查"界面为什么和桌面风格不一样"时不用猜。
+    //   ⚠️ 必须放在 `--log-file` / `--log-level` 之后（前面设的处理器和级别才生效）。
+    if (!ignoredControlsStyle.isEmpty()
+        && ignoredControlsStyle.compare("Basic", Qt::CaseInsensitive) != 0)
+        qCInfo(lcApp).noquote()
+            << QStringLiteral("[app] ignoring QT_QUICK_CONTROLS_STYLE=%1 (style is pinned to Basic)")
+                   .arg(QString::fromLocal8Bit(ignoredControlsStyle));
 
     //   来源 = **一个位置参数** —— 文件管理器按 .desktop 的
     //   `Exec=photoset-reader %F` 启动我们时，路径就是以位置参数传进来的。

@@ -12,6 +12,24 @@
 
 后续改动的暂存区（发版时把这一节并进对应版本）。
 
+## [0.1.0-beta.4] — 2026-11-28
+
+`0.1.0-beta.3` 之后：修正 KDE/Plasma 上 AppImage 一启动就失败（QQC2 风格被会话变量拽走）。
+
+### 修复
+
+- **KDE/Plasma 上 AppImage 一启动就失败**（`QQmlApplicationEngine failed to load component:
+  module "org.kde.desktop" is not installed`，界面弹"org.kde.desktop 未安装"）：Plasma 会给
+  **整个会话**导出 `QT_QUICK_CONTROLS_STYLE=org.kde.desktop`，而该变量**优先于**
+  `QQuickStyle::setStyle()`；`org.kde.desktop` 只存在于系统 Qt 的 QML 目录
+  （`/usr/lib/qt6/qml/org/kde/`），静态版只编进了 `Basic` 风格。
+- **Qt Quick Controls 风格钉死成 `Basic`，两个 Linux 产物一致**（用户 2026-11-28 定）：
+  界面几乎全自绘，Controls 只剩 `Popup` / `ScrollBar`，跟着桌面换风格只会让同一个包在不同
+  桌面上长得不一样。实现上**先 `unsetenv` 再 `setStyle`**（环境变量优先级高于 `setStyle`），
+  并在日志里记一行 `[app] ignoring QT_QUICK_CONTROLS_STYLE=…`。
+- CI 覆盖"带桌面环境变量启动"这条真实路径：动态版的 `[cap]` 体检与 AppImage 冒烟都带上
+  `QT_QUICK_CONTROLS_STYLE=org.kde.desktop`（上一次正是因为冒烟没带它，产物全绿却在真机上一开就挂）。
+
 ## [0.1.0-beta.3] — 2026-11-08
 
 `0.1.0-beta.2` 之后：修正"打开进度存档就禁用收藏"的判定错误。

@@ -12,6 +12,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.0-beta.4] — 2026-11-28
+
+After `0.1.0-beta.3`: fixes the AppImage failing to start on KDE/Plasma (the QQC2 style was
+dragged in by a session environment variable).
+
+### Fixed
+
+- **On KDE/Plasma the AppImage failed to start** (`QQmlApplicationEngine failed to load component:
+  module "org.kde.desktop" is not installed`): Plasma exports
+  `QT_QUICK_CONTROLS_STYLE=org.kde.desktop` to the **whole session**, and that variable takes
+  precedence over `QQuickStyle::setStyle()`. The `org.kde.desktop` style only exists in the
+  system Qt's QML directory (`/usr/lib/qt6/qml/org/kde/`), while the static build bundles `Basic`
+  only.
+- **Qt Quick Controls style is now pinned to `Basic` in both Linux artifacts** (decided by the
+  user, 2026-11-28): the UI is almost entirely custom-drawn, Controls only backs
+  `Popup` / `ScrollBar`, and letting the desktop pick a style makes the same package look
+  different on every desktop. The code now `unsetenv`s the variable before `setStyle` (the
+  environment variable wins over `setStyle`) and logs `[app] ignoring QT_QUICK_CONTROLS_STYLE=…`.
+- CI now covers "start with a desktop session environment": both the dynamic build's `[cap]`
+  health check and the AppImage smoke run with `QT_QUICK_CONTROLS_STYLE=org.kde.desktop` (the
+  previous smoke missed it, which is why the green artifact died on the first real machine).
+
 ## [0.1.0-beta.3] — 2026-11-08
 
 After `0.1.0-beta.2`: fixes the wrong favorites-conflict test when opening a progress file.

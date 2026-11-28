@@ -10,11 +10,10 @@ name: windows
 #     · libunrar —— 上游源码 + 自带 UnRARDll.vcxproj（vcpkg 没有这个 port）
 
 on:
+  #   ★ 2026-11-28（用户）：Windows **不做日常构建** —— 平台相关代码没动时不需要每次编；
+  #     真机测试本来就得切到 Windows（agent 测不了），而 runner 没有 GPU 也只能验编译。
+  #     ⇒ 只在 **tag 发版** 与 **手动 dispatch**（`gh workflow run windows.yml`）时跑。
   push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "LICENSES/**"
     tags: ["v*"]
   workflow_dispatch:
 

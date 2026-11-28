@@ -50,6 +50,18 @@ ctest --test-dir build --output-on-failure
 ./build/photoset-reader <目录|压缩包|图片>   # 位置参数；launcher / 文件管理器也是这条
 ```
 
+**日常的构建产物从 CI 取**（本机只做"编译 + 测试"，不维护静态 Qt / MSVC 环境）：
+
+```bash
+gh run list --workflow linux.yml --limit 3            # 找最新的 run
+gh run download <run-id> -n photoset-reader-linux-x64 # 安装树（约 2.4 MB）
+```
+
+- `linux.yml` 的 `build`：每次 push / PR 都跑（Arch 容器 + 9 个 `add_test` + `[cap]` 体检 + 安装树）。
+- `linux.yml` 的 `appimage`（静态 Qt 便携包）**只在 tag 或手动 dispatch 时跑**：
+  `gh workflow run linux.yml` ⇒ 一次出齐安装树 + AppImage。
+- `windows.yml` 同样只在 tag / 手动 dispatch 时跑：`gh workflow run windows.yml`。
+
 Windows 本地构建（依赖布局与已知坑见 `docs/windows/`，仓库内不随源码分发）：
 
 ```powershell
