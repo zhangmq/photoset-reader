@@ -318,6 +318,21 @@ static bool listLibarchive(ArcReader &r, ArchiveSource::Entries entries, QString
         const char *raw = archive_entry_pathname(entry);
         if (raw) {
             const QString name = QString::fromUtf8(raw);
+            //   ★★ **包内 symlink 不纳入序列**（用户 2026-11-28 定）：
+            //     归档里的 symlink 条目只有"目标名"、没有像素（大小恒为 0）。若按名字收进序列，
+            //     它既解不出图（要么目标不在包里、要么目标自己就是另一张独立条目），
+            //     又会让"第几张图"的计数、时间轴多出一条空条目。
+            //     实测（breezy-v2.11.9.tar.gz）：`gnome/src/textures/calibrating.png` 的目标
+            //     目录是空的；`custom_banner.png` 的目标本来就作为独立条目在序列里
+            //     ⇒ 解析或占位都没有意义，直接不收。
+            //     ⚠️ **只针对容器内**；正常文件系统上的 symlink 照旧按文件处理（那是用户的目录结构）。
+            const bool isLink = archive_entry_filetype(entry) == AE_IFLNK;
+            if (isLink) {
+                qCDebug(lcScan).noquote()
+                    << QStringLiteral("[scan] archive symlink not listed: %1").arg(name);
+                archive_read_data_skip(r.a);
+                continue;
+            }
             const bool keep = (entries == ArchiveSource::Entries::All)
                                   ? !name.endsWith(QLatin1Char('/'))
                                   : (!name.endsWith(QLatin1Char('/'))

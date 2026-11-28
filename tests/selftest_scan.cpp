@@ -25,6 +25,7 @@
 #endif
 
 #include "sequence.h"
+#include "archivesource.h"
 
 // ══ 目录枚举规则自检（ib-test-scan）══════════════════════════════════════════
 //   ★ 2026-10-31：随「浏览 / 图集库」删除，这套件改成**只驱动 `Sequence`**
@@ -38,6 +39,46 @@
 //     ⑥ 根目录无图 ⇒ 照常结束 + 第一批从子目录拿到 + 最终条数正确；
 //     ⑦ 根不可用 ⇒ 空跑完 `Scaned` + 0 条 + 原因只走 `unsupportedReason()`。
 //   规则：只碰临时目录，**不写任何库 / 设置**。
+// ── 夹具：现写一个**最小 tar**（含一个普通文件 + 一个 symlink 成员）────────────
+//   为什么不打 .tar.gz：libarchive 两种都认，不压缩就不用为了测试引入 gzip 依赖。
+//   为什么自己拼：测试不该依赖系统 `tar` 命令，也不该往仓库里塞二进制夹具。
+static void tarHeader(char *h, const QByteArray &name, char type, qint64 size,
+                      const QByteArray &link = {})
+{
+    memset(h, 0, 512);
+    memcpy(h, name.constData(), size_t(qMin<qsizetype>(name.size(), 99)));
+    memcpy(h + 100, "0000644", 7);
+    memcpy(h + 108, "0000000", 7);
+    memcpy(h + 116, "0000000", 7);
+    snprintf(h + 124, 12, "%011llo", static_cast<unsigned long long>(size));
+    snprintf(h + 136, 12, "%011llo", 0ULL);
+    memset(h + 148, ' ', 8);               // 校验和先把这 8 字节当空格算
+    h[156] = type;                         // '0' 普通文件 / '2' symlink
+    if (!link.isEmpty())
+        memcpy(h + 157, link.constData(), size_t(qMin<qsizetype>(link.size(), 99)));
+    memcpy(h + 257, "ustar", 5);
+    memcpy(h + 263, "00", 2);
+    unsigned sum = 0;
+    for (int i = 0; i < 512; ++i) sum += static_cast<unsigned char>(h[i]);
+    snprintf(h + 148, 8, "%06o", sum);
+}
+
+static bool writeTarWithSymlink(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    char h[512];
+    const QByteArray payload = "PNG!";      // 内容无所谓：扫描不解码
+    tarHeader(h, "a.png", '0', payload.size());
+    f.write(h, 512);
+    f.write(payload);
+    f.write(QByteArray(512 - payload.size(), '\0'));
+    tarHeader(h, "link.png", '2', 0, "a.png");
+    f.write(h, 512);
+    f.write(QByteArray(1024, '\0'));       // 归档结束：两个全零块
+    return true;
+}
+
 static int runScanSelfTest()
 {
     QTemporaryDir tmp;
@@ -279,6 +320,23 @@ static int runScanSelfTest()
                   .arg(int(sq.state())).arg(sq.items().size()));
         check(sq.unsupportedReason().contains(rootGone),
               QStringLiteral("⑥ 原因只走瞬时通道（不写盘）：%1").arg(sq.unsupportedReason()));
+    }
+
+    // ══ ⑦ 包内 symlink **不纳入序列**（用户 2026-11-28）════════════════════════
+    //   真机案例：breezy tar.gz 里 `gnome/src/textures/*.png` 是 symlink 成员（大小 0），
+    //   按名字收进序列 ⇒ 解不出、计数多一条。包内的一律不收；**文件系统上的 symlink 照旧处理**。
+    {
+        const QString tarPath = tmp.filePath(QStringLiteral("with-link.tar"));
+        if (!writeTarWithSymlink(tarPath)) {
+            check(false, QStringLiteral("⑦ 夹具：最小 tar 写不出来"));
+        } else {
+            ArchiveSource src;
+            const bool ok = src.open(tarPath, QString(), ArchiveSource::Entries::ImagesOnly);
+            QStringList got;
+            for (int i = 0; ok && i < src.count(); ++i) got << src.nameAt(i);
+            check(ok && got == QStringList{QStringLiteral("a.png")},
+                  QStringLiteral("⑦ 包内 symlink 不入序列（实得 %1）").arg(got.join(QLatin1Char(','))));
+        }
     }
 
     return check.finish();

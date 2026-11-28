@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 project(photoset-reader VERSION 0.1.0 LANGUAGES CXX)
 #   ★ 预发布后缀（用户 2026-11-04）：`-alpha.1` / `-beta.2` …；**空 = 正式版**。
 #     `--version` 与打包产物名都带上它（版本号仍只有 `project(... VERSION)` 一个来源）。
-set(PHOTOSET_VERSION_SUFFIX "-beta.4" CACHE STRING
+set(PHOTOSET_VERSION_SUFFIX "-beta.5" CACHE STRING
     "Pre-release suffix appended to the version (empty for a final release)")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -14,7 +14,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 #     （6.9 才有；`MultiEffect` 做不到"只画影子"，会把半透明面板叠出第二层颜色）。
 #     本地与 Windows CI 都是 6.12。
 find_package(Qt6 6.9 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 Widgets ShaderTools Concurrent
-                                            Network Test)
+                                            Network Test
+       OPTIONAL_COMPONENTS Svg)
 #   ★ QtDBus 只有 Unix 有（幻灯片期间的屏幕抑制用它）⇒ 只在 Unix 上找、只在 Unix 上链
 if(UNIX)
     find_package(Qt6 REQUIRED COMPONENTS DBus)
@@ -431,6 +432,11 @@ if(_qtcore_type STREQUAL "STATIC_LIBRARY")
     #   不用 `qt_import_qml_plugins`：它会把 Controls 的**所有风格**（Fusion / Material / Universal /
     #   Imagine / FluentWinUI3）和大量用不到的模块全链进来；这里只点名要用的几块。
     target_compile_definitions(photoset-reader PRIVATE PHOTOSET_STATIC_QT=1)
+    #   QtSvg 是**可选**模块：静态 Qt 有 qtsvg 就带上这个图片插件，没有就照旧（靠 gdk-pixbuf）。
+    set(_psr_svg_plugin "")
+    if(TARGET Qt6::QSvgPlugin)
+        set(_psr_svg_plugin Qt::QSvgPlugin)
+    endif()
     qt_import_plugins(photoset-reader NO_DEFAULT
         INCLUDE_BY_TYPE platforms
             Qt::QOffscreenIntegrationPlugin
@@ -442,6 +448,11 @@ if(_qtcore_type STREQUAL "STATIC_LIBRARY")
             Qt::QXcbEglIntegrationPlugin
         INCLUDE_BY_TYPE imageformats
             Qt::QJpegPlugin Qt::QGifPlugin Qt::QIcoPlugin
+            #   ★ QtSvg 的图片插件（2026-11-28）：静态 Qt 现在带了 `qtsvg` 模块，
+            #     AppImage 才能解 SVG（含**归档成员**里的 SVG —— 那条路 gdk-pixbuf 走不通）。
+            #     `Qt::QSvgPlugin` 只有在 `find_package(Svg)` 找到时才存在 ⇒ 用变量拼，
+            #     免得老静态 Qt（没有 qtsvg）配置时直接报"target not found"。
+            ${_psr_svg_plugin}
         #   Wayland 的 shell 集成 / 图形集成也是**插件**：不导入就只会报
         #   "No shell integration named xdg-shell found"
         INCLUDE_BY_TYPE wayland-shell-integration

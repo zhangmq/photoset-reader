@@ -78,9 +78,12 @@ InnerSlot g_inner;
 //     ★ 设计 14 §9.3：**参数传入**（随 `Location` 带），不读设置。
 //   空 = 读不到（容器打不开 / 成员不存在 / 超过内层包上限）。
 //   带密码的实现（见下方定义）；四参版本是它的简写（无密码）
+//   `foundEntry`（2026-11-28）：目标条目**在容器里存在**（哪怕它 0 字节 —— 例如 tar 里的
+//     symlink 成员）。调用方用它区分"缺图"与"条目在但没有字节"：后者要画占位、不许跳过。
 QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChain,
                        const QString &leaf, qint64 innerArchiveLimitBytes,
-                       const QStringList &passwords, int *failedLevel = nullptr);
+                       const QStringList &passwords, int *failedLevel = nullptr,
+                       bool *foundEntry = nullptr);
 
 QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChain,
                        const QString &leaf, qint64 innerArchiveLimitBytes)
@@ -90,9 +93,10 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
 
 QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChain,
                        const QString &leaf, qint64 innerArchiveLimitBytes,
-                       const QStringList &passwords, int *failedLevel)
+                       const QStringList &passwords, int *failedLevel, bool *foundEntry)
 {
     if (failedLevel) *failedLevel = -1;
+    if (foundEntry) *foundEntry = false;
     const qint64 limit = innerArchiveLimitBytes;
     //   `passwords` 与**层**对齐：`[0]` = 最外层（diskPath），`[i]` = 第 i 层嵌套容器。
     const auto pwAt = [&passwords](int level) {
@@ -109,6 +113,7 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
         }
         const int idx = t_archive.index.value(leaf, -1);
         if (idx < 0) return {};
+        if (foundEntry) *foundEntry = true;      // ★ 条目在（0 字节 / symlink 也算在）
         const QByteArray bytes = outer->dataAt(idx);
         //   ★ 打开成功但**读条目失败且是密码原因**（密码错 / 没给）⇒ 带出层号
         if (bytes.isEmpty() && failedLevel && outer->needsPassword()) *failedLevel = 0;
@@ -122,6 +127,7 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
         && g_inner.passwords == passwords) {
         const int idx = indexOfName(&g_inner.src, leaf);
         if (idx < 0) return {};
+        if (foundEntry) *foundEntry = true;
         const QByteArray bytes = g_inner.src.dataAt(idx);
         //   ★ 条目加密（中央目录明文、数据加密）：打开成功、**读条目时才失败** ⇒ 这里也要带出
         //     层号，否则上层只看到"空字节"，弹框 / 重取都没有入口（实测：zip 里套加密 zip）
@@ -194,6 +200,7 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
     g_inner.passwords = passwords;
     const int idx = indexOfName(&g_inner.src, leaf);
     if (idx < 0) return {};
+    if (foundEntry) *foundEntry = true;
     const QByteArray leafBytes = g_inner.src.dataAt(idx);
     //   ★ 同上：最内层容器"打开成功、读条目失败且是密码原因" ⇒ 带出层号
     if (leafBytes.isEmpty() && failedLevel && g_inner.src.needsPassword())
@@ -285,15 +292,29 @@ public:
     explicit EntryReader(const Location &loc) : m_page(loc.page)
     {
         if (loc.members.isEmpty()) {
-            hasBytes = QFileInfo(loc.diskPath).size() > 0;
+            //   ★★ 2026-11-28（用户定）：**文件在，就算"有字节"** —— 包括 0 字节 / 读不出内容的文件。
+            //     判据从"size > 0"改成"路径存在且是普通文件"：前者把 0 字节文件当**缺图**，
+            //     于是在查看屏被跳过、时间轴上留空白 —— 真机上就是"两张 svg 看不了，上一个/下一个
+            //     直接跳过"。用户口径：**物理存在的图不跳过、画占位；只有缺图（路径没了）才跳过**。
+            //     （0 字节自然解不出 ⇒ provider 链全失败 ⇒ `Placeholder` ⇒ `placeholder::draw`。）
+            const QFileInfo fi(loc.diskPath);
+            hasBytes = fi.isFile();
             m_source.isDisk = true;
             m_source.path = loc.diskPath;
         } else {
             // ★ v7：沿链取字节 = `readBytesAt`（**内层包单槽物化**：区间内复用、离开即释放）
+            bool foundEntry = false;
             m_source.bytes = readBytesAt(loc.diskPath, loc.members.mid(0, loc.members.size() - 1),
                                          loc.members.last(), loc.innerArchiveMaxMb * 1024 * 1024,
-                                         loc.passwords, &passwordLevel);
-            if (m_source.bytes.isEmpty()) return;
+                                         loc.passwords, &passwordLevel, &foundEntry);
+            if (m_source.bytes.isEmpty()) {
+                //   ★★ 2026-11-28：**条目在容器里存在**（0 字节 / tar 里的 symlink 成员）
+                //     也算"有字节" ⇒ 画占位，不跳屏。真机案例：breezy tar.gz 里
+                //     `gnome/src/textures/*.png` 是 symlink（条目大小 0），原先 bytes 空 ⇒
+                //     当缺图 ⇒ 上一张/下一张直接跳过，时间轴也空白。
+                hasBytes = foundEntry;
+                return;
+            }
             hasBytes = true;                  // 字节拿到了（下面"认不出格式"也算有字节）
             if (!looksLikeImage(m_source.bytes)) {   // 不是已知图片格式 ⇒ 不交给解码器（防插件崩）
                 qCDebug(lcDecode).noquote()

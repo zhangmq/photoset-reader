@@ -138,6 +138,19 @@ void testThreeStates(testsupport::Check &check, const QString &dir)
         check(l.image.isNull() && l.hasBytes,
               QStringLiteral("⑤ 占位：有字节但解不出（不当缺图）"));
     }
+    //   占位（0 字节）：**文件在**就算有字节（用户 2026-11-28）
+    //     真机事故：两张 0 字节 svg 被当"缺图" ⇒ 查看屏跳过 + 时间轴空白。
+    {
+        const QString p = dir + QStringLiteral("/empty.png");
+        QFile f(p);
+        check(f.open(QIODevice::WriteOnly), QStringLiteral("⑤ 夹具：写 0 字节文件"));
+        f.close();
+        imageread::Location loc;
+        loc.diskPath = p;
+        const imageread::Loaded l = imageread::load(loc);
+        check(l.image.isNull() && l.hasBytes,
+              QStringLiteral("⑤ 占位：文件在但 0 字节（不当缺图）"));
+    }
     //   有图
     {
         const QString p = dir + QStringLiteral("/good.png");

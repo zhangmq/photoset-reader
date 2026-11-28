@@ -207,7 +207,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/static-qt
-          key: static-qt-${{ vars.STATIC_QT_TAG }}-linux-x86_64
+          #   ★ `-v2`（2026-11-28）：资产内容变过（静态 Qt 加了 qtsvg），同名 tag 重新上传 ⇒
+          #     **必须换 key**，否则缓存里那份旧 tar 会一直命中。
+          key: static-qt-${{ vars.STATIC_QT_TAG }}-linux-x86_64-v2
 
       - name: Fetch static Qt (prebuilt, separate repo)
         run: |
@@ -219,14 +221,22 @@ jobs:
           NAME="${TAG}-static-linux-x86_64"
           BASE="https://github.com/zhangmq/photoset-reader-qt/releases/download/${TAG}"
           mkdir -p .tmp .cache/static-qt
+          #   sha256 每次都从 Release 取（只有几十字节）：连缓存里的包也要被校验，
+          #   这样"资产被重新上传"时不会**静默**用旧包。
+          curl -fL --retry 3 -o "/tmp/${NAME}.sha256" "${BASE}/${NAME}.sha256"
           if [ -f ".cache/static-qt/${NAME}.tar.xz" ]; then
-            echo "  static Qt: cache hit"
-          else
-            echo "  static Qt: downloading 367 MB"
+            if ( cd .cache/static-qt && sha256sum -c "/tmp/${NAME}.sha256" >/dev/null 2>&1 ); then
+              echo "  static Qt: cache hit (sha256 ok)"
+            else
+              #   ★ 校验不过就**重新下载**（不是整条 job 失败）：资产换了 / 缓存坏了都走这条。
+              echo "  static Qt: cache stale (sha256 mismatch) -> re-download"
+              rm -f ".cache/static-qt/${NAME}.tar.xz"
+            fi
+          fi
+          if [ ! -f ".cache/static-qt/${NAME}.tar.xz" ]; then
+            echo "  static Qt: downloading (~375 MB)"
             curl -fL --retry 3 -o ".cache/static-qt/${NAME}.tar.xz" "${BASE}/${NAME}.tar.xz"
           fi
-          #   sha256 每次都从 Release 取（只有几十字节）：缓存里的包也要能被校验
-          curl -fL --retry 3 -o "/tmp/${NAME}.sha256" "${BASE}/${NAME}.sha256"
           ( cd .cache/static-qt && sha256sum -c "/tmp/${NAME}.sha256" )
           tar -xJf ".cache/static-qt/${NAME}.tar.xz" -C .tmp
           ls .tmp/qt-static/bin | head
@@ -293,7 +303,13 @@ jobs:
           grep -q '\[ui\] viewer' /tmp/sw.log || {
             echo "::error::software scene graph path produced no frames"
             tail -20 /tmp/sw.log || true; exit 1; }
-          echo "  software backend smoke: OK"
+          #   ★ 静态包必须**自带** SVG 解码（2026-11-28）：静态 Qt 现在是 qtbase + shadertools +
+          #     declarative + wayland + **qtsvg**，AppImage 依赖它解 SVG（含归档成员）。
+          #     少了它这里会红，而不是等真机上"SVG 显示不出来"。
+          grep -qE '\[cap\] qt +: .*\bsvg\b' /tmp/sw.log || {
+            echo "::error::AppImage 的 Qt 没有 svg 后缀：静态 Qt 少了 qtsvg 模块？"
+            grep -E '\[cap\]' /tmp/sw.log || true; exit 1; }
+          echo "  software backend smoke: OK (svg in Qt capabilities)"
 
       - name: Upload AppImage
         uses: actions/upload-artifact@v7

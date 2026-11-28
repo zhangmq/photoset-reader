@@ -12,6 +12,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.0-beta.5] — 2026-11-28
+
+After `0.1.0-beta.4`: symlinks inside archives are no longer treated as images; the AppImage
+decodes SVG on its own.
+
+### Fixed
+
+- **Symlink entries inside archives were listed as images** (real case: in
+  `breezy-v2.11.9.tar.gz`, `gnome/src/textures/*.png` are symlinks with a zero-sized entry), so
+  they never decoded and added two bogus entries to the page count. Symlinks **inside
+  containers** are now excluded from the sequence (symlinks on the file system are still followed).
+- **"File exists but has no readable bytes" was treated as missing**: zero-byte files and
+  zero-byte container members became `NoBytes`, which skipped the screen and left the timeline
+  blank. Now "path exists / entry exists" means *placeholder* (1080-square on screen, target-sized
+  in the timeline); only genuinely missing files are skipped.
+
+### Changed
+
+- **Static Qt now includes `qtsvg`**: the AppImage decodes SVG by itself, including SVG members
+  inside archives (the system gdk-pixbuf/librsvg path cannot), and no longer depends on librsvg.
+- CI: the static-Qt cache key is versioned, and a cached tarball whose sha256 no longer matches the
+  release is re-downloaded instead of failing the job.
+
 ## [0.1.0-beta.4] — 2026-11-28
 
 After `0.1.0-beta.3`: fixes the AppImage failing to start on KDE/Plasma (the QQC2 style was
