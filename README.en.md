@@ -23,7 +23,9 @@ to software rendering automatically when no usable GPU is available.
   decode and the component behind each one (built-in Qt / `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0`
   / the external program's path).
 - **Image formats**: JPEG, PNG, GIF, BMP, WebP, TIFF, ICO, TGA, SVG, AVIF, JXL, QOI, PNM, plus whatever
-  WIC covers on Windows (RAW/HEIF, depending on installed codecs).
+  WIC covers on Windows (RAW/HEIF, depending on installed codecs). SVG is handled by QtSvg (bundled
+  in the AppImage; the dynamically linked build uses the system `qt6-svg`); the gdk-pixbuf librsvg
+  loader is an extra fallback when available.
 - **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT (solid archives are not supported: they cannot
   be read randomly). ZIP (ZipCrypto / AES-256) and RAR passwords are supported.
 - **Settings**: edits go through a **draft** — only “OK” applies them and writes the file, “Discard”

@@ -19,6 +19,8 @@
   （内置 Qt / Windows 编解码器 `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0` / 外部程序路径）。
 - **文件格式支持**：JPEG、PNG、GIF、BMP、WebP、TIFF、ICO、TGA、SVG、AVIF、JXL、QOI、PNM
   等；Windows 上还有 WIC 覆盖的 RAW/HEIF 等（取决于系统装的编解码器）。
+  SVG 由 QtSvg 提供（AppImage 已内置；动态版用系统的 `qt6-svg`）；系统另装 librsvg 时
+  gdk-pixbuf 那条路也会兜底。
 - **压缩文件支持**：ZIP/CBZ、RAR/CBR、7Z/CB7、TAR/CBT（solid 包不支持，因为无法随机读）。
   ZIP（ZipCrypto / AES-256）与 RAR 支持输入密码。
 - **设置**：修改走**草稿**——只有按「确定」才应用并落盘，「放弃修改」什么都不写；

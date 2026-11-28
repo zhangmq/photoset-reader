@@ -19,8 +19,10 @@
 //   ⇒ 同一个二进制会把"缩放 1"和"缩放 1.35"两条都跑一遍。
 
 #include "uimodel.h"
+#include "previewprovider.h"
 
 #include <QEventLoop>
+#include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -630,6 +632,47 @@ int main(int argc, char *argv[])
             check(popups >= 6 && notItem == 0,
                   QStringLiteral("④ ★ 窗口内 %1 个 Popup 全是 Item 型（0 = 都新建了表面）")
                       .arg(notItem));
+        }
+
+        //   ── ⑤ 时间轴预览：无法识别的图也要有占位（用户 2026-11-28）───────────
+        //   真机反馈"进度预览上空白"。用**真实 provider** 钉三态（与查看屏同一条链
+        //   `imageread::imageScaled(..., &hasBytes)`，别在这里另写一套判断）：
+        //     · 坏图（有字节、解不出）⇒ **占位**；
+        //     · 0 字节 / 读不出的文件（**路径还在**）⇒ 同样**占位**（不许留白）；
+        //     · 缺图（路径没了）⇒ 空（不画）。
+        {
+            auto store = std::make_shared<PreviewStore>();
+            const QSize target(90, 60);
+
+            const QString bad = tmp.filePath(QStringLiteral("preview-bad.svg"));
+            {
+                QFile f(bad);
+                if (f.open(QIODevice::WriteOnly)) f.write("not an svg\n");
+            }
+            const QString emptyFile = tmp.filePath(QStringLiteral("preview-empty.svg"));
+            { QFile f(emptyFile); f.open(QIODevice::WriteOnly); }
+
+            auto addEntry = [&](const QString &key, const QString &path) {
+                PreviewStore::Entry e;
+                e.loc.diskPath = path;
+                e.target = target;
+                QMutexLocker lk(&store->mutex);
+                store->entries.insert(key, e);
+            };
+            addEntry(QStringLiteral("bad"), bad);
+            addEntry(QStringLiteral("empty"), emptyFile);
+            addEntry(QStringLiteral("gone"), tmp.filePath(QStringLiteral("preview-gone.png")));
+
+            PreviewProvider provider(store);
+            QSize got;
+            const QImage badImg = provider.requestImage(QStringLiteral("bad"), &got, target);
+            check(!badImg.isNull() && badImg.size() == target,
+                  QStringLiteral("⑤ 坏图 ⇒ 进度预览给占位（90x60）"));
+            const QImage emptyImg = provider.requestImage(QStringLiteral("empty"), &got, target);
+            check(!emptyImg.isNull() && emptyImg.size() == target,
+                  QStringLiteral("⑤ 0 字节（文件还在）⇒ 进度预览给占位"));
+            const QImage goneImg = provider.requestImage(QStringLiteral("gone"), &got, target);
+            check(goneImg.isNull(), QStringLiteral("⑤ 缺图 ⇒ 进度预览留空（不画占位）"));
         }
 
         return check.finish();
