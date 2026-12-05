@@ -95,7 +95,10 @@ void main()
     hi = clamp(hi, 0, inN - 1);
     if (hi < lo) hi = lo;
 
-    vec3 acc = vec3(0.0);
+    // ★ 全程 **4 通道**（2026-12-05）：图可能带 alpha（图标 / 截图）。Qt 场景图要求**预乘** alpha，
+    //   所以纹理里存的是预乘色，这里按 4 通道加权求和 —— 预乘空间的加权和正好等价于
+    //   "先乘 alpha 再混合"，透明边缘不会出黑边/亮边。
+    vec4 acc = vec4(0.0);
     float sum = 0.0;
     for (int k = lo; k <= hi; ++k) {
         float w;
@@ -109,12 +112,15 @@ void main()
         vec2 uv = vUv;
         if (axis == 0) uv.x = (float(k) + 0.5) / float(inN);
         else           uv.y = (float(k) + 0.5) / float(inN);
-        acc += textureLod(uIn, uv, 0.0).rgb * w;
+        acc += textureLod(uIn, uv, 0.0) * w;
         sum += w;
     }
 
-    vec3 c = acc / max(sum, 1e-6);
-    if (encode == 1)
-        c = l2s(c);
-    fragColor = vec4(c, 1.0);
+    vec4 c = acc / max(sum, 1e-6);
+    if (encode == 1) {
+        //   预乘 → 非预乘 → 编码 → 再预乘（a==0 的颜色无意义，输出 0）
+        const float a = c.a;
+        c.rgb = a > 0.0 ? l2s(c.rgb / a) * a : vec3(0.0);
+    }
+    fragColor = c;
 }

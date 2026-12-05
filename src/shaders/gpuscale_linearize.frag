@@ -20,5 +20,9 @@ vec3 s2l(vec3 c)
 
 void main()
 {
-    fragColor = vec4(s2l(textureLod(uIn, vUv, 0.0).rgb), 1.0);
+    //   与上面同一口径：输入是**预乘**色 ⇒ 先除 alpha 做 sRGB 传递函数，再乘回；
+    //   a==0 的像素颜色无意义（预乘后本来就是 0），直接给 0。
+    const vec4 t = textureLod(uIn, vUv, 0.0);
+    const float a = t.a;
+    fragColor = vec4(a > 0.0 ? s2l(t.rgb / a) * a : vec3(0.0), a);
 }

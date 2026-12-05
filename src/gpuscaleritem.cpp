@@ -97,8 +97,15 @@ void GpuScalerItem::setSourceImage(const QImage &img)
         updatePlan();
         return;
     }
-    // 上传口径：RGBA8888（与 CPU 侧 gpuscale::resize 的 RGB32 同像素；alpha 一律不透明）
-    m_source = (img.format() == QImage::Format_RGBA8888) ? img : img.convertToFormat(QImage::Format_RGBA8888);
+    // 上传口径：**RGBA8888 预乘**（2026-12-05 修正：以前是直通 alpha 且 shader 把 alpha 写成 1，
+    //   ⇒ 带透明通道的图（图标 / 截图）被当成不透明画出来，透明处变黑边/脏边）。
+    //   预乘是 Qt 场景图的硬要求（`qquickrhiitem.cpp`："expect pre-multiplied alpha"）。
+    m_source = (img.format() == QImage::Format_RGBA8888_Premultiplied)
+                   ? img
+                   : img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    //   ★ 有 alpha 才开混合：照片（无 alpha）保持原来的**不透明快路径**，
+    //     图标 / 截图才让 Qt 给 SG 纹理加 alpha 通道并做预乘混合。
+    setAlphaBlending(img.hasAlphaChannel());
     ++m_sourceGen;
     setStatus(QStringLiteral("src %1x%2").arg(m_source.width()).arg(m_source.height()));
     emit sourceChanged();

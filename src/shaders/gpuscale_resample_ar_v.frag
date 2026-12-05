@@ -83,7 +83,8 @@ void main()
     int k1 = clamp(int(b.y + 0.5), 0, inN - 1);
     if (k1 < k0) k1 = k0;
 
-    vec3 acc = vec3(0.0);
+    //   4 通道（预乘 alpha）；钳位仍只在 rgb 上做（同 AR-H）
+    vec4 acc = vec4(0.0);
     float sum = 0.0;
     vec3 vmin = vec3(1e30);
     vec3 vmax = vec3(-1e30);
@@ -94,15 +95,17 @@ void main()
         vec2 uv = vUv;
         if (axis == 0) uv.x = (float(k) + 0.5) / float(inN);
         else           uv.y = (float(k) + 0.5) / float(inN);
-        acc += textureLod(uIn, uv, 0.0).rgb * w;
+        acc += textureLod(uIn, uv, 0.0) * w;
         sum += w;
         vmin = min(vmin, textureLod(uMin, uv, 0.0).rgb);
         vmax = max(vmax, textureLod(uMax, uv, 0.0).rgb);
     }
 
-    vec3 c = acc / max(sum, 1e-6);
-    c = mix(c, clamp(c, vmin, vmax), antiring);
-    if (encode == 1)
-        c = l2s(c);
-    fragColor = vec4(c, 1.0);
+    vec4 c = acc / max(sum, 1e-6);
+    c.rgb = mix(c.rgb, clamp(c.rgb, vmin, vmax), antiring);
+    if (encode == 1) {
+        const float a = c.a;
+        c.rgb = a > 0.0 ? l2s(c.rgb / a) * a : vec3(0.0);
+    }
+    fragColor = c;
 }

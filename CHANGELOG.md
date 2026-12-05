@@ -12,6 +12,22 @@
 
 后续改动的暂存区（发版时把这一节并进对应版本）。
 
+## [0.1.0-beta.6] — 2026-12-05
+
+`0.1.0-beta.5` 之后：**GPU 缩放路径不再丢掉 alpha** —— 带透明通道的图（图标 / 截图）不再被当成
+不透明画出来。
+
+### 修复
+
+- **GPU 路径把 alpha 丢掉了**：四个缩放 shader 的结尾都是 `fragColor = vec4(c, 1.0)`（alpha 写死 1），
+  源纹理按**直通** `RGBA8888` 上传，`GpuScalerItem` 也从未声明透明
+  （`QQuickRhiItem::setAlphaBlending`）。后果：图集里带透明通道的 PNG 在 GPU 路径上看着是
+  "黑边 / 脏边"，而 `Smooth (Qt)`（CPU 路径，Qt 自己处理预乘与混合）正常 —— 与 qimgv 对比即可见。
+- 现在：① 上传改 `RGBA8888_Premultiplied`；② 四个 shader 全程 4 通道、在**预乘空间**加权求和，
+  `encode`（线性→sRGB）走"除 alpha → 传递函数 → 乘回"；③ 按图声明 `setAlphaBlending(img.hasAlphaChannel())`
+  —— 照片（无 alpha）仍走不透明快路径，透明图才让 Qt 给场景图纹理带 alpha 通道并做预乘混合。
+  合成仍由 Qt 场景图完成（我们渲染到离屏纹理，拿不到目标 framebuffer）。
+
 ## [0.1.0-beta.5] — 2026-11-28
 
 `0.1.0-beta.4` 之后：压缩包里的 symlink 不再当成图片；AppImage 自带 SVG 解码。
