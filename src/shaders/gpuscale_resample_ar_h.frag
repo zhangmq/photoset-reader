@@ -78,7 +78,8 @@ void main()
     int k1 = clamp(int(b.y + 0.5), 0, inN - 1);
     if (k1 < k0) k1 = k0;
 
-    vec3 acc = vec3(0.0);
+    //   4 通道（预乘 alpha）：min/max 仍只在 rgb 上算（钳的是振铃，不是 alpha）
+    vec4 acc = vec4(0.0);
     float sum = 0.0;
     vec3 vmin = vec3(1e30);
     vec3 vmax = vec3(-1e30);
@@ -89,14 +90,15 @@ void main()
         vec2 uv = vUv;
         if (axis == 0) uv.x = (float(k) + 0.5) / float(inN);
         else           uv.y = (float(k) + 0.5) / float(inN);
-        vec3 v = textureLod(uIn, uv, 0.0).rgb;
-        acc += v * w;
+        vec4 v4 = textureLod(uIn, uv, 0.0);
+        vec3 v = v4.rgb;
+        acc += v4 * w;
         sum += w;
         vmin = min(vmin, v);
         vmax = max(vmax, v);
     }
 
-    fragColor = vec4(acc / max(sum, 1e-6), 1.0);
+    fragColor = acc / max(sum, 1e-6);
     outMin = vec4(vmin, 1.0);
     outMax = vec4(vmax, 1.0);
 }

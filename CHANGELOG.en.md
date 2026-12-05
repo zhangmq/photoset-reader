@@ -12,6 +12,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.0-beta.6] — 2026-12-05
+
+After `0.1.0-beta.5`: **the GPU scaling path no longer drops alpha** — images with a transparency
+channel (icons, screenshots) are no longer drawn as if they were opaque.
+
+### Fixed
+
+- **The GPU path threw alpha away**: all four scaling shaders ended with
+  `fragColor = vec4(c, 1.0)` (alpha hard-coded to 1), the source texture was uploaded as **straight**
+  `RGBA8888`, and `GpuScalerItem` never declared transparency (`QQuickRhiItem::setAlphaBlending`).
+  Result: PNGs with alpha looked "black-edged / dirty-edged" on the GPU path, while `Smooth (Qt)`
+  (the CPU path, where Qt handles premultiplication and blending itself) looked fine — and qimgv
+  showed them correctly too.
+- Now: (1) the texture is uploaded as `RGBA8888_Premultiplied`; (2) all four shaders carry 4 channels
+  and sum in **premultiplied space**, with `encode` (linear→sRGB) going
+  "unpremultiply → transfer function → premultiply"; (3) transparency is declared per image with
+  `setAlphaBlending(img.hasAlphaChannel())` — photos (no alpha) keep the opaque fast path, only
+  transparent images make Qt give the scene-graph texture an alpha channel and blend with
+  premultiplied alpha. Compositing stays in Qt's scene graph (we render into an offscreen texture and
+  cannot reach the destination framebuffer).
+
 ## [0.1.0-beta.5] — 2026-11-28
 
 After `0.1.0-beta.4`: symlinks inside archives are no longer treated as images; the AppImage

@@ -472,11 +472,12 @@ void Pipeline::setSourceImage(const QImage &img)
         ++m_srcGen;
         return;
     }
-    // 统一成 RGBA8888：① 与 CPU 侧同口径（CPU 也先 convertToFormat）
-    //                ② QRhiTexture 的 RGBA8 上传要求格式匹配
-    const QImage conv = (img.format() == QImage::Format_RGBA8888)
+    // 统一成 **RGBA8888 预乘**（2026-12-05）：① QRhiTexture 的 RGBA8 上传要求格式匹配；
+    //   ② Qt 场景图要求**预乘 alpha**（`qquickrhiitem.cpp` 文档原文），且缩放/滤波在预乘空间
+    //   才不会有透明边缘的黑边/亮边。无 alpha 的图转换后 alpha 恒为 255，等价于原来的行为。
+    const QImage conv = (img.format() == QImage::Format_RGBA8888_Premultiplied)
                             ? img
-                            : img.convertToFormat(QImage::Format_RGBA8888);
+                            : img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
     if (conv.size() == m_srcSize && conv.constBits() == m_src.constBits())
         return;   // 同一个缓冲区（隐式共享）→ 不必重传
     m_src = conv;
