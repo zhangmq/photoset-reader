@@ -147,6 +147,17 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           cmake --install build --prefix dist
+          #   ★★ 发布树是**可重定位**的：`.desktop` 的 `Exec=` 绝不能带打包时的暂存前缀。
+          #     `--prefix dist`（相对）⇒ install(CODE) 写成 `dist/bin/…`；`--prefix /abs/…`
+          #     ⇒ 写成构建机上的绝对路径。**两者解到用户机器上都是从菜单启动必失败**
+          #     （2026-12-08 实测：解到 ~/.local 后 Exec 是 `dist/bin/photoset-reader`）。
+          #     统一改回裸命令，由随包的 `install.sh` 按**实际前缀**改写
+          #     （见 packaging/install-release.sh 的 sed）。
+          sed -i 's|^Exec=.*/bin/photoset-reader|Exec=photoset-reader|' \
+            dist/share/applications/photoset-reader.desktop
+          grep -qx 'Exec=photoset-reader %F' dist/share/applications/photoset-reader.desktop \
+            || { echo "::error::.desktop 的 Exec 没还原成裸命令（带上了打包暂存前缀）"; exit 1; }
+          install -m755 packaging/install-release.sh dist/install.sh
           tar -czf photoset-reader-linux-x64.tar.gz -C dist .
           ls -l photoset-reader-linux-x64.tar.gz
           ./dist/bin/photoset-reader --version
