@@ -91,6 +91,9 @@ void AppSettings::load()
     m_intervalMs    = qBound(kMinSlideshowIntervalMs,
                              o.value(QStringLiteral("intervalMs")).toInt(m_intervalMs),
                              kMaxSlideshowIntervalMs);
+    m_webtoonSpeedPx = qBound(kMinWebtoonSpeedPx,
+                              o.value(QStringLiteral("webtoonSpeedPx")).toInt(m_webtoonSpeedPx),
+                              kMaxWebtoonSpeedPx);
     m_fitMode       = o.value(QStringLiteral("defaultFitMode")).toInt(m_fitMode);
     m_layout        = qBound(0, o.value(QStringLiteral("defaultLayout")).toInt(m_layout), 1);
     m_loop          = qBound(0, o.value(QStringLiteral("defaultLoop")).toInt(m_loop), 2);
@@ -127,6 +130,7 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("schemaVersion"), kSchemaVersion);
     o.insert(QStringLiteral("themeMode"), m_themeMode);
     o.insert(QStringLiteral("intervalMs"), m_intervalMs);
+    o.insert(QStringLiteral("webtoonSpeedPx"), m_webtoonSpeedPx);
     o.insert(QStringLiteral("defaultFitMode"), m_fitMode);
     o.insert(QStringLiteral("defaultLayout"), m_layout);
     o.insert(QStringLiteral("defaultLoop"), m_loop);

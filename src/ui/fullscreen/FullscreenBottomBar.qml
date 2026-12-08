@@ -51,6 +51,8 @@ Item {
     ]
     property int    fitMode: 1            // 0=原始 1=适应屏幕 2=适应宽度 3=适应高度
     property bool   webtoon: false         // 条漫模式（整套 UI 的"另一半"）
+    property int    webtoonSpeed: 120      // 条漫自动滚动速度（**逻辑像素/秒**）
+    readonly property var webtoonSpeedPresets: [30, 60, 120, 240, 480, 960]
     property bool   doublePage: false     // 阅读版面：单幅 / 双幅
     property bool   zoomLocked: false     // 锁定缩放（跨画面保留 zoom/pan；属于 viewer 态）
     property bool   windowFullscreen: false   // 窗口全屏
@@ -120,6 +122,7 @@ Item {
     function openIntervalMenu() { intervalMenu.open() }   // 开发自检用（截图：菜单打开态）
     signal fitModeSelected(int mode)
     signal webtoonToggled()
+    signal webtoonSpeedSelected(int pxPerSec)
     signal doublePageSelected(bool on)
     signal zoomLockToggled()
     signal windowFullscreenToggled()
@@ -407,16 +410,35 @@ Item {
                 //   ★ 条漫里**保留**：它现在控的是"滚动速度"（一屏用多久）
                 glyph: Theme.icInterval
                 //   ★ 说明"0 = 不设最小间隔"（用户 2026-11-03）：实际速度受解码 / 刷新率限制
+                //   ★ 条漫里是**另一个量**：像素/秒（不是"一屏停多久"）
                 tooltip: root.webtoon
-                         ? (root.intervalIsPreset
-                            ? qsTr("Scroll speed: one screen per %1 ms").arg(root.intervalMs)
-                            : qsTr("Scroll speed: one screen per %1 ms (custom)").arg(root.intervalMs))
+                         ? qsTr("Auto-scroll speed: %1 px/s").arg(root.webtoonSpeed)
                          : (root.intervalIsPreset ? qsTr("Speed: %1 ms").arg(root.intervalMs)
                                                   : qsTr("Speed: %1 ms (custom)").arg(root.intervalMs))
-                         + " · " + qsTr("no minimum (0 = fastest); limited by decoding and refresh rate")
+                           + " · " + qsTr("no minimum (0 = fastest); limited by decoding and refresh rate")
                 enabled: root.overlaysVisible
-                onTriggered: intervalMenu.visible ? intervalMenu.close() : intervalMenu.open()
+                onTriggered: {
+                    if (root.webtoon) {
+                        webtoonSpeedMenu.visible ? webtoonSpeedMenu.close() : webtoonSpeedMenu.open()
+                    } else {
+                        intervalMenu.visible ? intervalMenu.close() : intervalMenu.open()
+                    }
+                }
             }
+            PopupMenu {
+                id: webtoonSpeedMenu
+                anchorTarget: intervalBtn
+                items: [
+                    { text: qsTr("Slow (30 px/s)"),   selected: root.webtoonSpeed === 30 },
+                    { text: qsTr("60 px/s"),          selected: root.webtoonSpeed === 60 },
+                    { text: qsTr("120 px/s"),         selected: root.webtoonSpeed === 120 },
+                    { text: qsTr("240 px/s"),         selected: root.webtoonSpeed === 240 },
+                    { text: qsTr("480 px/s"),         selected: root.webtoonSpeed === 480 },
+                    { text: qsTr("Fast (960 px/s)"),  selected: root.webtoonSpeed === 960 }
+                ]
+                onItemTriggered: function (i) { root.webtoonSpeedSelected(root.webtoonSpeedPresets[i]) }
+            }
+
             PopupMenu {
                 id: intervalMenu
                 anchorTarget: intervalBtn

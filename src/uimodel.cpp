@@ -511,6 +511,18 @@ void UiModel::stepSlideshowInterval(int dir)
 // ── 全局默认 ───────────────────────────────────────────────────────────
 int UiModel::fitMode() const { return m_settings.defaultFitMode(); }
 
+int UiModel::webtoonSpeedPx() const { return m_settings.webtoonSpeedPx(); }
+
+void UiModel::setWebtoonSpeedPx(int v)
+{
+    const int q = qBound(app::kMinWebtoonSpeedPx, v, app::kMaxWebtoonSpeedPx);
+    if (m_settings.webtoonSpeedPx() == q) return;
+    m_settings.setWebtoonSpeedPx(q);
+    emit webtoonSpeedPxChanged();
+    //   当前 viewer 的**会话值**跟着改（底栏调的是当前这一份）
+    if (m_src.vm) m_src.vm->setWebtoonSpeed(q);
+}
+
 void UiModel::setFitMode(int m)
 {
     m = qBound(0, m, 3);
@@ -546,6 +558,7 @@ void UiModel::applyViewerDefaults(int layout)
     if (!vm) return;
     vm->setFitMode(m_settings.defaultFitMode());          // 触发一次 applyFit（zoom 由 fit 算）
     vm->setIntervalMs(m_settings.intervalMs());
+    vm->setWebtoonSpeed(m_settings.webtoonSpeedPx());
     vm->setDoublePage((layout >= 0 ? layout : m_settings.defaultLayout()) == 1);
     vm->setLoopMode(m_settings.defaultLoop());
     vm->setScaleAlgorithm(m_settings.scaleAlgorithm());

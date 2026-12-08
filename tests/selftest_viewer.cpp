@@ -633,6 +633,15 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.webtoonScrollY()) < 0.5,
               QStringLiteral("⑫ 反向 ¼ 屏回到 0（实际 %1）").arg(vm.webtoonScrollY()));
 
+        //   自动滚动速度 = **逻辑像素/秒**（与幻灯片间隔是两个量）
+        vm.setWebtoonSpeed(300);
+        check(vm.webtoonSpeed() == 300,
+              QStringLiteral("⑫ 滚动速度 300 px/s（实际 %1）").arg(vm.webtoonSpeed()));
+        vm.setWebtoonSpeed(1);               // 低于下限 ⇒ 夹到 10
+        check(vm.webtoonSpeed() == 10,
+              QStringLiteral("⑫ 速度下限 10 px/s（实际 %1）").arg(vm.webtoonSpeed()));
+        vm.setWebtoonSpeed(300);
+
         //   ←→ = 按 index 精确跳一条（顶部对齐）；倍率下限 = 屏宽 1/4
         vm.setWebtoonScrollY(0);
         vm.webtoonSeek(1);
@@ -648,7 +657,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.setWebtoonZoom(1.0);
         vm.setWebtoonScrollY(0);
 
-        //   自动滚动：每帧推进（速度 = 一屏 / intervalMs）
+        //   自动滚动：每帧推进 = `速度(px/s) × dt`
         vm.setWebtoonScrollY(0);
         vm.setPlaying(true);
         check(vm.playing(), QStringLiteral("⑫ 条漫里能开自动滚动"));

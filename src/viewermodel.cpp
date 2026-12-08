@@ -491,11 +491,8 @@ void ViewerModel::framePresented()
         const qint64 dt = now - m_wtLastMs;
         m_wtLastMs = now;
         if (dt <= 0 || m_viewport.isEmpty()) return;
-        const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-        const qreal vh = m_viewport.height() / dpr;
-        //   速度：`intervalMs` = **滚过一屏**要多久（0 当 1 帧，避免除零）
-        const int perScreen = qMax(16, m_intervalMs);
-        const qreal v = vh * 1000.0 / perScreen;              // 逻辑像素/秒
+        //   速度 = `webtoonSpeed`（**逻辑像素/秒**，与幻灯片间隔是两个量）
+        const qreal v = m_wtSpeedPx;
         const qreal before = webtoonScrollY();
         setWebtoonScrollY(before + v * qreal(dt) / 1000.0);
         if (qAbs(webtoonScrollY() - before) < 0.01)
@@ -988,6 +985,15 @@ void ViewerModel::webtoonSeekOffset(int item, qreal srcOffsetPx)
         emit currentChanged();
         reconcile();
     }
+}
+
+//   条漫自动滚动速度（逻辑像素/秒）
+void ViewerModel::setWebtoonSpeed(int pxPerSec)
+{
+    const int v = qBound(app::kMinWebtoonSpeedPx, pxPerSec, app::kMaxWebtoonSpeedPx);
+    if (v == m_wtSpeedPx) return;
+    m_wtSpeedPx = v;
+    emit webtoonSpeedChanged();
 }
 
 //   列宽倍率（条漫）：只改列宽，位置按"条目 + 偏移"保持不动

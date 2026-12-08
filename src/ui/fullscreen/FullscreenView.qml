@@ -522,7 +522,12 @@ Item {
         onNextFolderRequested: { if (ui.viewer) ui.viewer.stepFolder(1) }
         onZoomLockToggled: { if (ui.viewer) ui.viewer.zoomLocked = !ui.viewer.zoomLocked }
         webtoon: root.webtoon
+        webtoonSpeed: ui.viewer ? ui.viewer.webtoonSpeed : ui.webtoonSpeedPx
         onWebtoonToggled: { if (ui.viewer) ui.viewer.webtoon = !ui.viewer.webtoon }
+        onWebtoonSpeedSelected: function (px) {
+            if (ui.viewer) ui.viewer.webtoonSpeed = px
+            else ui.webtoonSpeedPx = px                     // 没有来源 ⇒ 改全局默认
+        }
         onWindowFullscreenToggled: ui.windowFullscreen = !ui.windowFullscreen
         onOsdToggled: { if (ui.viewer) ui.viewer.osdVisible = !ui.viewer.osdVisible }
         onSeeked: function (i) { if (ui.viewer) ui.viewer.cursor = i }
