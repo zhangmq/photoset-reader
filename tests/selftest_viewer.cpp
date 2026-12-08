@@ -437,6 +437,55 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑨ 锁定 + 向后：横向到右端（期望 200，实际 %1）").arg(vm.panX()));
     }
 
+    // ══ ⑩ 改窗口大小后「适应宽度 / 适应高度」要重算（与「锁定缩放」无关）══
+    //   用户 2026-12-08 实测：锁定缩放时把窗口放大，「适应宽度」没有重新适应 ——
+    //   图仍停在旧尺寸、两边留白。根因 = `setViewport` 里的 `!m_zoomLocked` 条件：
+    //   锁定的语义是"换页不重算倍率"，不是"窗口变了也不管"。
+    {
+        const QString rootF = tmp.filePath(QStringLiteral("fitresize"));
+        bool made = QDir().mkpath(rootF);
+        { QImage img(QSize(400, 600), QImage::Format_RGB32); img.fill(Qt::red);
+          made = made && img.save(rootF + QStringLiteral("/p0.png"), "PNG"); }
+        check(made, QStringLiteral("⑩ 夹具：一张 400×600 写入成功"));
+
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootF);
+        const int  n = sq.count();
+        check(scanned && n == 1, QStringLiteral("⑩ 夹具：扫描到 1 条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(1);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑩ 第一屏上屏"));
+
+        vm.setFitMode(2);                                   // 适应宽度：200/400
+        check(qAbs(vm.zoom() - 0.5) < 1e-6,
+              QStringLiteral("⑩ 适应宽度 @200 宽：zoom 0.5（实际 %1）").arg(vm.zoom()));
+
+        //   ★ 锁定之后改窗口：仍然要按 fit 重算（这条就是 bug 本身）
+        vm.setZoomLocked(true);
+        vm.setViewport(400, 200, 1.0);
+        check(qAbs(vm.zoom() - 1.0) < 1e-6,
+              QStringLiteral("⑩ 锁定 + 窗口变宽到 400：zoom 跟着变成 1.0（实际 %1）").arg(vm.zoom()));
+
+        vm.setFitMode(3);                                   // 适应高度：200/600
+        check(qAbs(vm.zoom() - 200.0 / 600.0) < 1e-9,
+              QStringLiteral("⑩ 适应高度 @200 高：zoom %1（期望 %2）")
+                  .arg(vm.zoom()).arg(200.0 / 600.0));
+        vm.setViewport(400, 600, 1.0);
+        check(qAbs(vm.zoom() - 1.0) < 1e-6,
+              QStringLiteral("⑩ 锁定 + 窗口变高到 600：zoom 跟着变成 1.0（实际 %1）").arg(vm.zoom()));
+
+        //   真·自由缩放（滚轮改过倍率）⇒ fit 让位，改窗口也不许动它
+        vm.setZoomLocked(false);
+        vm.zoomAtPoint(2.0, 0, 0);
+        const qreal zf = vm.zoom();
+        vm.setViewport(800, 600, 1.0);
+        check(qAbs(vm.zoom() - zf) < 1e-6,
+              QStringLiteral("⑩ 自由缩放后改窗口：倍率不动（%1 → %2）").arg(zf).arg(vm.zoom()));
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
