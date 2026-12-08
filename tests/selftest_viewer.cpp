@@ -596,11 +596,14 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.webtoonScrollY() - 100.0) < 0.5,
               QStringLiteral("⑫ 按偏移恢复 ⇒ 滚动 100（实际 %1）").arg(vm.webtoonScrollY()));
         vm.setWebtoonScrollY(350);
-        vm.setZoom(2.0);                     // 列宽 400 ⇒ 每条 400×800（等比）
-        check(qAbs(vm.webtoonItemOffsetPx() - 350.0) < 1.0,
-              QStringLiteral("⑫ 倍率 2× 后同一位置 = 350 源像素（实际 %1）")
-                  .arg(vm.webtoonItemOffsetPx()));
-        vm.setZoom(1.0);
+        vm.setWebtoonZoom(2.0);              // 列宽 400 ⇒ 每条 400×800（等比）
+        //   ★ 位置是 (条目, 源像素偏移) 这一份事实 ⇒ 改倍率**不移动阅读位置**：
+        //     偏移仍是 700 源像素，滚动量按新列宽重算成 700。
+        check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0
+                  && qAbs(vm.webtoonScrollY() - 700.0) < 1.0,
+              QStringLiteral("⑫ 倍率 2× 后位置不动：偏移 %1、滚动 %2（都该是 700）")
+                  .arg(vm.webtoonItemOffsetPx()).arg(vm.webtoonScrollY()));
+        vm.setWebtoonZoom(1.0);
 
         //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
         vm.setWebtoonScrollY(420);
@@ -675,13 +678,15 @@ int runViewerSelfTest(const QString &realDir)
         vm.setZoom(0.75);                       // 页模式：绝对倍率 0.75
         const qreal pageZoom = vm.zoom();
         vm.setWebtoon(true);
-        check(qAbs(vm.zoom() - 1.0) < 1e-6,
-              QStringLiteral("⑬ 进条漫 ⇒ 倍率回到满宽 1.0（实际 %1）").arg(vm.zoom()));
+        //   ★ 单一事实源：两个倍率**各存各的**，切模式不拷贝 ⇒ 页模式那个原封不动
+        check(qAbs(vm.zoom() - pageZoom) < 1e-6 && qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
+              QStringLiteral("⑬ 进条漫：页模式倍率不动（%1）、列宽倍率独立（%2）")
+                  .arg(vm.zoom()).arg(vm.webtoonZoom()));
 
-        //   条漫里改窗口大小：**不许**按 fit 重算倍率（那会把列宽按"适应窗口"算坏）
+        //   条漫里改窗口大小：列宽倍率不跟着变（fit 与它无关）
         vm.setViewport(300, 300, 1.0);
-        check(qAbs(vm.zoom() - 1.0) < 1e-6,
-              QStringLiteral("⑬ 条漫里改窗口不改倍率（实际 %1）").arg(vm.zoom()));
+        check(qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
+              QStringLiteral("⑬ 条漫里改窗口不改列宽倍率（实际 %1）").arg(vm.webtoonZoom()));
 
         vm.setPlaying(true);
         vm.setWebtoon(false);

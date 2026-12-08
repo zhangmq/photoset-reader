@@ -135,7 +135,8 @@ Item {
         visible: root.webtoon
         clip: true
 
-        readonly property real colW: width * (ui.viewer ? ui.viewer.zoom : 1.0)
+        //   列宽倍率是**条漫自己的**（与页模式的 `zoom` 无关，见 ViewerModel 的注释）
+        readonly property real colW: width * (ui.viewer ? ui.viewer.webtoonZoom : 1.0)
         readonly property real offX: Math.max(0, (width - colW) / 2)
 
         Repeater {

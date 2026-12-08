@@ -176,6 +176,9 @@ class ViewerModel : public QObject
     Q_PROPERTY(bool webtoon READ webtoon WRITE setWebtoon NOTIFY webtoonChanged)
     Q_PROPERTY(qreal webtoonScrollY READ webtoonScrollY WRITE setWebtoonScrollY
                              NOTIFY webtoonScrollYChanged)
+    //   条漫的缩放**独立于**页模式 `zoom`（后者是"设备像素/源像素"，这里是列宽倍率）
+    Q_PROPERTY(qreal webtoonZoom READ webtoonZoom WRITE setWebtoonZoom
+                             NOTIFY webtoonZoomChanged)
     Q_PROPERTY(qreal webtoonTotalH READ webtoonTotalH NOTIFY webtoonScrollYChanged)
     Q_PROPERTY(int webtoonIndex READ webtoonIndex NOTIFY webtoonScrollYChanged)
     Q_PROPERTY(QObject *slot0 READ slot0 CONSTANT)
@@ -240,9 +243,11 @@ public:
     //   ── 条漫 ──
     bool  webtoon() const { return m_webtoon; }
     void  setWebtoon(bool on);
-    qreal webtoonScrollY() const { return m_wtScrollY; }
+    qreal webtoonScrollY() const;                      // **派生**：itemY(pos) + 偏移
     void  setWebtoonScrollY(qreal y);
     qreal webtoonTotalH() const;
+    qreal webtoonZoom() const { return m_wtScale; }
+    void  setWebtoonZoom(qreal s);
     int   webtoonIndex() const;
     QObject *slot0() const { return m_slots[0]; }
     QObject *slot1() const { return m_slots[1]; }
@@ -362,7 +367,8 @@ Q_SIGNALS:
     void zoomChanged();
     void tilesChanged();
     void webtoonChanged();
-    void webtoonScrollYChanged();          // 切片的几何变了（zoom / pan / 视口 / 画布内容）
+    void webtoonScrollYChanged();
+    void webtoonZoomChanged();          // 切片的几何变了（zoom / pan / 视口 / 画布内容）
     //   ★ 解码失败且原因是密码：`item` = 条目下标，`level` = 层号（0 = 最外层容器）
     void passwordRequired(int item, int level);
     //   ★ 预览批次的**完成通知**（用户 2026-11-06）：一批跑完 = **组件回到空闲**。
@@ -613,14 +619,13 @@ private:
     //     `zoom` 在条漫里是**列宽倍率**（1 = 满宽）；滚动量 = `m_wtScrollY`（**逻辑像素**，
     //      跟 QML 的 Flickable 同一口径，省一次换算）。
     bool   m_webtoon = false;
-    qreal  m_wtScrollY = 0;
+    qreal  m_wtScale = 1.0;              // 条漫：**列宽倍率**（1 = 满宽；与页模式 `m_zoom` 无关）
+    qreal  m_wtOffsetPx = 0;             // 条漫：**条目内源像素 y**（页模式恒 0）——位置的一半
     qint64 m_wtLastMs = 0;               // 自动滚动：上一帧的时刻（算 dt）
-    //   进条漫前页模式的 zoom / 自由缩放状态：退出时原样还回去
-    qreal  m_zoomBeforeWebtoon = 1.0;
-    bool   m_freeZoomBeforeWebtoon = false;
-    //   恢复用：视口还没推上来时先记着（列宽依赖视口），到 `setViewport` 再落
-    int    m_wtPendingItem = -1;
-    qreal  m_wtPendingOffset = 0;
+    //   条漫条目前缀和（滚动是 O(log n)）；列宽 / 视口 / 序列一变就作废
+    mutable QVector<qreal> m_wtYs;
+    mutable bool           m_wtYsValid = false;
+    void webtoonEnsureYs() const;
     static constexpr int kSlotCount = 4;
     WebtoonSlot *m_slots[kSlotCount] = { nullptr, nullptr, nullptr, nullptr };
     //   列宽（逻辑像素）= 视口宽 × zoom
