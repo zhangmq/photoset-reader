@@ -160,6 +160,16 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
     if (epoch != m_epoch) return;                        // 换来源记号不符 ⇒ 丢
     if (m_inFlight > 0) --m_inFlight;                    // 那条线程已经跑完（无论要不要）
 
+    //   ★ 诊断（`--log-level debug`）：这条从**派活到就绪**用了多久、其中排队多久
+    if (m_entries.contains(item)) {
+        const qint64 readyMs = nowMs();
+        const qint64 t0 = m_entries.value(item).requestedMs;
+        if (t0 > 0 && readyMs - t0 >= 60)   // 只在"慢"的那几条上打，日志不吵
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] decode ready item=%1 %2ms (pinned=%3 inflight=%4)")
+                       .arg(item).arg(readyMs - t0)
+                       .arg(m_entries.value(item).pinned).arg(m_inFlight);
+    }
     auto it = m_entries.find(item);
     if (it == m_entries.end() || it->state != Entry::State::InFlight) {
         reconcile();                                     // 已经不想要了 ⇒ 白干
@@ -1322,6 +1332,11 @@ void ViewerModel::act(int target, int stepDir)
 //   ★ 为什么不是固定 4：慢盘实测 1/4/8 线程 = 18/51/121 页每秒，双幅 60 fps 要约 8 并发；
 //     预取调大就该多给几条解码，调小（默认 1）就只给本屏那 1~2 条 + 1 条预取。
 //   ★ 上限取 `QThread::idealThreadCount()`（逻辑核）：超过它只会互相抢 CPU。
+//   超速幻灯片的判定阈值：间隔 ≤ 这个值就算"要灌满管子"（用户 2026-12-09）
+static constexpr int kBurstIntervalMs = 150;
+//   非爆发工况下预取的并发窗口（pinned 之外额外允许几条）
+static constexpr int kPrefetchWindow = 2;
+
 int ViewerModel::inFlightLimit() const
 {
     int pending = 0;
@@ -1335,7 +1350,16 @@ int ViewerModel::inFlightLimit() const
         }
     }
     const int cores = qMax(1, QThread::idealThreadCount());
-    return qBound(1, pending + m_length, cores);
+    //   ★ 两种工况分开（用户 2026-12-09）：
+    //     · **超速幻灯片**（页模式 + 正在播 + 间隔很短）：要的就是"一次多派、把管子灌满"，
+    //       否则跟不上 60 帧；这里保留原来的 `pending + L`（上限 = 核数）；
+    //     · 其余（手动翻页 / 条漫滚动 / 自动滚动）：要的是"**最需要那张别排队**"，
+    //       并发收到 `pinned + 预取窗口(2)`——取字节本来就在锁上排队（单槽物化），
+    //       多派只会互相拖。
+    const bool burst = !m_webtoon && m_playing && m_intervalMs <= kBurstIntervalMs;
+    if (burst) return qBound(1, pending + m_length, cores);
+    const int prefetchWindow = qMin(m_length, kPrefetchWindow);
+    return qBound(1, pending + prefetchWindow, qMax(2, cores));
 }
 
 //   每拍重算一次"现在该有哪些条目"，然后派缺失的、丢不要的。**幂等**，没有历史包袱。
@@ -1469,6 +1493,7 @@ void ViewerModel::reconcile()
         Entry e;
         e.state  = Entry::State::InFlight;
         e.pinned = pinned;
+        e.requestedMs = nowMs();
         m_entries.insert(item, e);
         ++m_inFlight;
         ++m_statStarted;                                 // 每秒体检：这一秒派出去一条

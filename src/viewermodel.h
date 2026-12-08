@@ -424,6 +424,7 @@ private:
         State  state  = State::InFlight;
         bool   pinned = false;              // 属于当前屏 ⇒ 独立槽位（不占 `L`、不淘汰）
         QImage image;                       // 只有"备好"才有
+        qint64 requestedMs = 0;             // 派活时刻（诊断：排队 + 解码耗时）
     };
 
     //   ★ **post 交接点没有锁**：工作线程**完全不碰 `ViewerModel`**，也**不读**下面两个字段
