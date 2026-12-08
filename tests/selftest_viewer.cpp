@@ -607,16 +607,6 @@ int runViewerSelfTest(const QString &realDir)
                   .arg(vm.webtoonItemOffsetPx()));
         vm.setWebtoonZoom(1.0);
 
-        //   ★ 槽位粘条目：滚过一条后，仍在窗口里的那条**不许换槽位/换图**
-        vm.setWebtoonScrollY(0);
-        const int slotOf0 = vm.slot0()->property("index").toInt();
-        const QImage imgOfSlot0 = vm.slot0()->property("image").value<QImage>();
-        vm.setWebtoonScrollY(120);           // 仍在第 0 条里，只是挪了 120
-        check(vm.slot0()->property("index").toInt() == slotOf0
-                  && vm.slot0()->property("image").value<QImage>().cacheKey()
-                         == imgOfSlot0.cacheKey(),
-              QStringLiteral("⑫ 滚动只挪位置，不换图/不换槽（防闪烁）"));
-
         //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
         vm.setWebtoonScrollY(420);
         check(vm.webtoonIndex() == 1,

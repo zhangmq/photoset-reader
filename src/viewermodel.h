@@ -100,14 +100,6 @@ public:
         m_index = index; m_image = img; m_y = y; m_h = h; m_zoom = zoom;
         emit changed();
     }
-    //   只挪位置（滚动时每帧都会调；**不动图** ⇒ 不触发纹理重传）
-    void setPos(qreal y)
-    {
-        if (m_index < 0 || qFuzzyCompare(m_y + 1.0, y + 1.0)) return;
-        m_y = y;
-        emit changed();
-    }
-
     void clear()
     {
         if (m_index < 0 && m_image.isNull()) return;

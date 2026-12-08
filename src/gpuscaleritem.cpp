@@ -89,20 +89,14 @@ GpuScalerItem::GpuScalerItem(QQuickItem *parent)
 
 void GpuScalerItem::setSourceImage(const QImage &img)
 {
-    //   ★ 同一张图**再赋一次** = 无事发生（QML 侧 `changed` 一响，绑定就会重新求值；
-    //     条漫滚动时 y 每个滚动像素都在变 ⇒ 以前每帧都要转换 + 重传一遍纹理，看着就是闪）。
-    if (!img.isNull() && img.cacheKey() == m_srcKey && !m_source.isNull())
-        return;
     if (img.isNull()) {
         m_source = QImage();
-        m_srcKey = 0;
         ++m_sourceGen;
         setStatus(QStringLiteral("no source image"));
         emit sourceChanged();
         updatePlan();
         return;
     }
-    m_srcKey = img.cacheKey();
     // 上传口径：**RGBA8888 预乘**（2026-12-05 修正：以前是直通 alpha 且 shader 把 alpha 写成 1，
     //   ⇒ 带透明通道的图（图标 / 截图）被当成不透明画出来，透明处变黑边/脏边）。
     //   预乘是 Qt 场景图的硬要求（`qquickrhiitem.cpp`："expect pre-multiplied alpha"）。

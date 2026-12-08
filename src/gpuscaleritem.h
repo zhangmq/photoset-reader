@@ -111,9 +111,6 @@ private:
     void setStatus(const QString &s);
 
     QImage m_source;
-    //   传进来那张图的 `cacheKey`：QML 每次 `changed` 都会把**同一张图**再赋一次，
-    //   不挡住的话每次都要转换格式 + 重传纹理（条漫滚动时每帧都发生 ⇒ 闪）。
-    quint64 m_srcKey = 0;
     quint64 m_sourceGen = 0;
 
     QSize m_viewport = QSize(1, 1);

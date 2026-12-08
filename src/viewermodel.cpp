@@ -930,12 +930,9 @@ void ViewerModel::recalcSlots()
     const qreal top = webtoonScrollY();
     const qreal bottom = top + vh;
 
-    //   先算"窗口里有哪些条目 + 各自的几何"
-    struct Vis { int item; qreal y, h, zoom; };
-    QVector<Vis> vis;
-    vis.reserve(kSlotCount + 2);
+    int slot = 0;
     qreal y = 0;
-    for (int i = 0; i < m_seq->count(); ++i) {
+    for (int i = 0; i < m_seq->count() && slot < kSlotCount; ++i) {
         const qreal h = webtoonItemH(i);
         if (y + h > top && y < bottom) {
             const QSize sz = m_seq->at(i).size;
@@ -943,43 +940,12 @@ void ViewerModel::recalcSlots()
             //   `GpuScalerItem::zoom` 是**设备像素/源像素**：列宽（设备）÷ 源宽
             const qreal z = (sz.isValid() && sz.width() > 0) ? (w * dpr) / qreal(sz.width())
                                                              : (w * dpr) / 1000.0;
-            vis.append(Vis{ i, y - top, h, z });
+            m_slots[slot]->setTile(i, imageOf(i), y - top, h, z);
+            ++slot;
         }
         y += h;
     }
-
-    //   ★ **槽位粘条目**（2026-12-08，滚动闪烁）：以前每次重算都按"从上到下"重新分配，
-    //     一条滑出窗口 ⇒ **所有槽位一起换图**（4 次纹理重传/帧）。现在：还看得见的槽位不动，
-    //     新进来的才占用空出来的槽位 ⇒ 每跨过一条只发生 1 次换图。
-    bool taken[kSlotCount] = { false, false, false, false };
-    int  assigned[kSlotCount] = { -1, -1, -1, -1 };
-    for (int k = 0; k < kSlotCount; ++k) {
-        const int idx = m_slots[k]->index();
-        if (idx < 0) continue;
-        for (int v = 0; v < vis.size(); ++v) {
-            if (vis.at(v).item == idx && !taken[k]) {
-                taken[k] = true;
-                assigned[v] = k;
-                m_slots[k]->setPos(vis.at(v).y);        // 只挪位置，不换图
-                break;
-            }
-        }
-    }
-    //   没分配到的可见条目 ⇒ 找空槽
-    for (int v = 0; v < vis.size(); ++v) {
-        if (assigned[v] >= 0) continue;
-        int freeSlot = -1;
-        for (int k = 0; k < kSlotCount; ++k)
-            if (!taken[k]) { freeSlot = k; break; }
-        if (freeSlot < 0) break;                        // 槽位用完（页特别矮时）
-        taken[freeSlot] = true;
-        assigned[v] = freeSlot;
-        const Vis &e = vis.at(v);
-        m_slots[freeSlot]->setTile(e.item, imageOf(e.item), e.y, e.h, e.zoom);
-    }
-    //   剩下的空槽清掉
-    for (int k = 0; k < kSlotCount; ++k)
-        if (!taken[k]) m_slots[k]->clear();
+    for (; slot < kSlotCount; ++slot) m_slots[slot]->clear();
 }
 
 //   切模式：**只切开关**。位置是同一份（`m_pos` + 偏移），缩放各有各的基准 ⇒ 没有要同步的东西。
