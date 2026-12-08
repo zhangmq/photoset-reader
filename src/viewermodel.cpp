@@ -13,6 +13,7 @@
 #include <QVariantMap>
 #include <QMetaObject>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
@@ -94,7 +95,10 @@ void ViewerModel::preload(const Sequence::Item &imageMeta, int item)
     //   这次解码**手里有没有密码**（嵌套时密码可能只在某一层，不能只看第 0 项）
     const bool passwordUsed = std::any_of(meta.loc.passwords.cbegin(), meta.loc.passwords.cend(),
                                           [](const QString &pw) { return !pw.isEmpty(); });
-    std::thread([poster, epoch, item, meta, passwordUsed] {
+    //   ★ 用**线程池**而不是"每解一张就 `std::thread` + detach"：后者建线程要分配栈/进内核，
+    //     一次派 8 条（可见 ± L）就是好几毫秒 ⇒ 滚动跨条目那一帧就顿一下（2026-12-09 实测
+    //     `[ui] webtoon frame scrollCost=3..9ms`）。池里的线程是复用的，派活只是入队。
+    QRunnable *job = QRunnable::create([poster, epoch, item, meta, passwordUsed] {
         int passwordLevel = -1;
         const imageread::Loaded r = imageread::load(meta.loc);
         QImage image = r.image;
@@ -114,7 +118,8 @@ void ViewerModel::preload(const Sequence::Item &imageMeta, int item)
             if (!poster->valid || !poster->target) return;
             poster->target->onLoaded(epoch, item, image, passwordLevel, passwordUsed);
         }, Qt::QueuedConnection);
-    }).detach();
+    });
+    QThreadPool::globalInstance()->start(job);
 }
 
 //   设置里改「预取窗口」：**即时生效**，不重建 viewmodel、不重扫。
