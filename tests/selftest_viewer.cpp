@@ -536,6 +536,84 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑪ 单幅画布 = 那一条的宽（%1，期望 400）").arg(vm.canvasWidth()));
     }
 
+    // ══ ⑫ 条漫（Webtoon）：纵向流 = 等比缩放到列宽、无间隙、滚动 / 位置 ══
+    {
+        const QString rootW = tmp.filePath(QStringLiteral("webtoon"));
+        bool made = QDir().mkpath(rootW);
+        for (int i = 0; made && i < 3; ++i) {
+            QImage img(QSize(400, 800), QImage::Format_RGB32);
+            img.fill(QColor::fromHsv((i * 70) % 360, 140, 190));
+            made = img.save(QStringLiteral("%1/w%2.png").arg(rootW).arg(i), "PNG");
+        }
+        check(made, QStringLiteral("⑫ 夹具：三张 400×800 写入成功"));
+
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootW);
+        const int  n = sq.count();
+        check(scanned && n == 3, QStringLiteral("⑫ 夹具：扫描到 3 条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑫ 第一屏上屏"));
+
+        vm.setWebtoon(true);
+        check(vm.webtoon(), QStringLiteral("⑫ 进入条漫模式"));
+        //   窗口里的条目要真的被派活/解码（`reconcile` 的条漫分支），槽位里才有图
+        check(waitUntil([&] {
+                  QObject *q = vm.slot0();
+                  return q && q->property("used").toBool()
+                         && !q->property("image").value<QImage>().isNull();
+              }, 30000),
+              QStringLiteral("⑫ 槽位 0 拿到图（解码窗口已按条漫派活）"));
+        //   满宽：列宽 200 ⇒ 每条 400×800 → 200×400；三条总高 1200
+        check(qAbs(vm.webtoonTotalH() - 1200.0) < 1.0,
+              QStringLiteral("⑫ 总高 = 3 × 400 = 1200（实际 %1）").arg(vm.webtoonTotalH()));
+
+        vm.setWebtoonScrollY(0);
+        check(vm.webtoonIndex() == 0, QStringLiteral("⑫ 顶部 ⇒ 第 0 条"));
+        QObject *s0 = vm.slot0();
+        check(s0 && s0->property("used").toBool() && qAbs(s0->property("index").toInt()) == 0,
+              QStringLiteral("⑫ 槽位 0 装的是第 0 条"));
+        check(qAbs(s0->property("h").toDouble() - 400.0) < 0.5,
+              QStringLiteral("⑫ 槽 0 高 400（实际 %1）").arg(s0->property("h").toDouble()));
+
+        //   滚到 350：第 0 条还剩 50 在屏上，第 1 条从 50 开始 —— 两条同时在窗口里
+        vm.setWebtoonScrollY(350);
+        check(qAbs(vm.slot0()->property("y").toDouble() + 350.0) < 0.5,
+              QStringLiteral("⑫ 滚动后槽 0 的 y = -350（实际 %1）")
+                  .arg(vm.slot0()->property("y").toDouble()));
+        check(vm.slot1()->property("used").toBool() && qAbs(vm.slot1()->property("y").toDouble() - 50.0) < 0.5,
+              QStringLiteral("⑫ 第 1 条接在第 0 条后面（y = 50）"));
+        check(vm.webtoonIndex() == 0,
+              QStringLiteral("⑫ 视口顶部仍在第 0 条里（index %1）").arg(vm.webtoonIndex()));
+
+        //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
+        vm.setWebtoonScrollY(420);
+        check(vm.webtoonIndex() == 1,
+              QStringLiteral("⑫ 滚过 400 ⇒ 当前条目变第 1 条（实际 %1）").arg(vm.webtoonIndex()));
+
+        //   到底：1200 - 视口 200 = 1000
+        vm.setWebtoonScrollY(99999);
+        check(qAbs(vm.webtoonScrollY() - 1000.0) < 0.5,
+              QStringLiteral("⑫ 滚到底被夹到 1000（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   翻页动作 = 滚一屏；seek = 滚到某条顶部
+        vm.setWebtoonScrollY(0);
+        vm.stepPage(1);
+        check(qAbs(vm.webtoonScrollY() - 200.0) < 0.5,
+              QStringLiteral("⑫ stepPage(1) = 滚一屏（200，实际 %1）").arg(vm.webtoonScrollY()));
+        vm.webtoonSeek(2);
+        check(qAbs(vm.webtoonScrollY() - 800.0) < 0.5,
+              QStringLiteral("⑫ seek 到第 2 条 ⇒ 800（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   退出：位置回到"当前条目"
+        vm.setWebtoon(false);
+        check(!vm.webtoon() && vm.cursor() == 2,
+              QStringLiteral("⑫ 退出条漫 ⇒ 落在第 2 条（cursor %1）").arg(vm.cursor()));
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {

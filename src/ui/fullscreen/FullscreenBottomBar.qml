@@ -50,6 +50,7 @@ Item {
         { text: qsTr("Slower"), keepOpen: true }
     ]
     property int    fitMode: 1            // 0=原始 1=适应屏幕 2=适应宽度 3=适应高度
+    property bool   webtoon: false         // 条漫模式（整套 UI 的"另一半"）
     property bool   doublePage: false     // 阅读版面：单幅 / 双幅
     property bool   zoomLocked: false     // 锁定缩放（跨画面保留 zoom/pan；属于 viewer 态）
     property bool   windowFullscreen: false   // 窗口全屏
@@ -118,6 +119,7 @@ Item {
     signal intervalStep(int dir)          // 加速 -1 / 减速 +1（分段步进见 app::slideshowStepMs）
     function openIntervalMenu() { intervalMenu.open() }   // 开发自检用（截图：菜单打开态）
     signal fitModeSelected(int mode)
+    signal webtoonToggled()
     signal doublePageSelected(bool on)
     signal zoomLockToggled()
     signal windowFullscreenToggled()
@@ -330,6 +332,16 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceXs
 
+            NavBtn {   // 条漫（纵向连续）：整套 UI 的另一半（用户 2026-12-08）
+                id: webtoonBtn
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: Theme.icFitHeight      // 纵向（条漫）
+                tooltip: root.webtoon ? qsTr("Exit webtoon mode") : qsTr("Webtoon mode (vertical scroll)")
+                highlighted: root.webtoon
+                enabled: root.overlaysVisible && root.hasSource
+                onTriggered: root.webtoonToggled()
+            }
+
             NavBtn {   // 画面缩放模式
                 id: fitBtn
                 anchors.verticalCenter: parent.verticalCenter
@@ -338,6 +350,7 @@ Item {
                      : root.fitMode === 2 ? Theme.icFitWidth
                                           : Theme.icFitHeight
                 tooltip: qsTr("Zoom: %1").arg([qsTr("Original size"), qsTr("Fit window"), qsTr("Fit width"), qsTr("Fit height")][root.fitMode])
+                visible: !root.webtoon
                 enabled: root.overlaysVisible
                 onTriggered: fitMenu.visible ? fitMenu.close() : fitMenu.open()
             }
@@ -356,6 +369,7 @@ Item {
             NavBtn {   // 阅读版面：单幅 / 双幅
                 id: layoutBtn
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: root.doublePage ? Theme.icDoublePage : Theme.icSinglePage
                 tooltip: qsTr("Layout: %1").arg(root.doublePage ? qsTr("Two pages") : qsTr("Single page"))
                 enabled: root.overlaysVisible
@@ -373,6 +387,7 @@ Item {
 
             NavBtn {   // 锁定缩放（UI；需求见设计 §3.8）
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: root.zoomLocked ? Theme.icLock : Theme.icLockOpen
                 tooltip: root.zoomLocked ? qsTr("Zoom locked (kept across screens)") : qsTr("Lock zoom")
                 highlighted: root.zoomLocked
@@ -383,6 +398,7 @@ Item {
             NavBtn {   // 切换速度（幻灯片间隔）：预设 + 自定义 + 加减速
                 id: intervalBtn
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: Theme.icInterval
                 //   ★ 说明"0 = 不设最小间隔"（用户 2026-11-03）：实际速度受解码 / 刷新率限制
                 tooltip: (root.intervalIsPreset ? qsTr("Speed: %1 ms").arg(root.intervalMs)
@@ -410,6 +426,7 @@ Item {
             NavBtn {   // 循环模式：不循环 / 全部循环 / 文件夹循环（三态）
                 id: loopBtn
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: root.loopMode === 0 ? Theme.icLoopOff
                      : root.loopMode === 1 ? Theme.icLoop
                                            : Theme.icLoopFolder
