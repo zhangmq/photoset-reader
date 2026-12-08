@@ -307,7 +307,8 @@ int ViewerModel::adjacentFolderNode(int dir) const
     if (!m_seq) return -1;
     const int n = m_seq->count();
     if (n <= 0) return -1;
-    const int cur = qBound(0, m_pos, n - 1);
+    //   条漫里滚动**不改** `m_pos` ⇒ 必须用"窗口顶部那一条"当锚点，否则连续切文件夹只会生效一次
+    const int cur = qBound(0, m_webtoon ? webtoonIndex() : m_pos, n - 1);
     const QVector<Sequence::Container> &cs = m_seq->containers();
 
     if (dir > 0) {
@@ -917,14 +918,14 @@ void ViewerModel::setWebtoon(bool on)
         m_zoomBeforeWebtoon = m_zoom;
         m_freeZoomBeforeWebtoon = m_freeZoom;
         if (m_playing) setPlaying(false);          // 幻灯片不能带进来（它变成自动滚动）
-        //   进条漫：滚到**当前条目**的顶部（页模式的"当前屏起点"在条漫里没有对应物）
-        m_wtScrollY = 0;
+        //   ★ 顺序要紧：**先把倍率置成满宽**，再算滚动位置 —— 条目高度按列宽算，
+        //     用页模式的列宽算出来的 y 在换倍率后会落到别的条目上（进度会"跳"）。
+        setZoom(1.0);
+        m_freeZoom = false;
         const qreal y = webtoonItemY(m_cursor);
         const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
         const qreal vh = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
         m_wtScrollY = qBound<qreal>(0, y, qMax<qreal>(0, webtoonTotalH() - vh));
-        setZoom(1.0);                              // 进条漫默认**满宽**
-        m_freeZoom = false;
         recalcSlots();
     } else {
         //   出条漫：位置 = 当前条目（页模式按它重判屏）
@@ -1935,7 +1936,26 @@ QVariantList ViewerModel::osdColumn(int idx)
     //   ★ 2026-10-31：图集没了 ⇒ 这一行（图集标题）一并删掉
 
     // ── 图像（一次探测，不解码）──
-    const imageread::Probe pb = imageread::probe(it.loc);
+    //   ★ 探测 + EXIF 是这一段里最贵的（开文件 / 从容器取成员 / 解 EXIF），
+    //     OSD 开着滚动会反复读同一条 ⇒ 按条目缓存（`m_epoch` 变了就作废）。
+    int slot = -1;
+    for (int k = 0; k < 2; ++k)
+        if (m_osdProbe[k].valid && m_osdProbe[k].item == idx && m_osdProbe[k].stamp == m_epoch)
+            slot = k;
+    if (slot < 0) {
+        slot = m_osdProbeNext;
+        m_osdProbeNext = (m_osdProbeNext + 1) % 2;
+        OsdProbe &c = m_osdProbe[slot];
+        c.item = idx;
+        c.stamp = m_epoch;
+        c.pb = imageread::probe(it.loc);
+        exifmeta::Source esrc;
+        if (it.loc.members.isEmpty()) esrc.path = it.loc.diskPath;
+        else                          esrc.bytes = c.pb.memberBytes;
+        c.info = exifmeta::read(esrc, c.pb.format);
+        c.valid = true;
+    }
+    const imageread::Probe &pb = m_osdProbe[slot].pb;
     if (pb.size.isValid()) {
         const QString dims = QStringLiteral("%1×%2").arg(pb.size.width()).arg(pb.size.height());
         add(tr("Resolution"), pb.rotated ? dims + tr(" (rotated by EXIF)") : dims,
@@ -1947,11 +1967,8 @@ QVariantList ViewerModel::osdColumn(int idx)
     add(tr("Type"), kind, kSecImage);
     add(tr("Size"), humanBytes(pb.bytes), kSecImage);
 
-    // ── EXIF + 色彩空间（磁盘给路径、成员给整份字节；HEIC/AVIF 走 libheif）──
-    exifmeta::Source src;
-    if (it.loc.members.isEmpty()) src.path = it.loc.diskPath;
-    else                          src.bytes = pb.memberBytes;
-    const exifmeta::Info info = exifmeta::read(src, pb.format);
+    // ── EXIF + 色彩空间（与上面同一次探测一起缓存；HEIC/AVIF 走 libheif）──
+    const exifmeta::Info &info = m_osdProbe[slot].info;
     add(tr("Color space"), info.colorSpace, kSecImage);
     for (const auto &row : info.rows) add(row.first, row.second, kSecExif);
     if (info.total > info.rows.size())

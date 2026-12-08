@@ -689,6 +689,49 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑬ 退出条漫 ⇒ 页模式倍率还原（%1 → %2）").arg(pageZoom).arg(vm.zoom()));
     }
 
+    // ══ ⑭ 条漫的"进来 / 出去"与文件夹：进度不跳、文件夹能反复切 ══
+    {
+        const QString rootF = tmp.filePath(QStringLiteral("wt-folder"));
+        QDir().mkpath(rootF + QStringLiteral("/a"));
+        QDir().mkpath(rootF + QStringLiteral("/b"));
+        for (const QString &sub : { QStringLiteral("a"), QStringLiteral("b") }) {
+            QImage img(QSize(400, 800), QImage::Format_RGB32);
+            img.fill(Qt::darkMagenta);
+            img.save(QStringLiteral("%1/%2/p.png").arg(rootF, sub), "PNG");
+        }
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootF);
+        const int  n = sq.count();
+        check(scanned && n == 2, QStringLiteral("⑭ 夹具：两个文件夹各一条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑭ 第一屏上屏"));
+
+        vm.setZoom(0.4);                        // 页模式倍率 ≠ 1（正是"进度会跳"的那个条件）
+        vm.jump(1);                             // ★ 从**第 1 条**进条漫：第 0 条的 y 恒为 0，测不出跳
+        check(waitUntil([&] { return vm.cursor() == 1; }, 10000),
+              QStringLiteral("⑭ 页模式跳到第 1 条"));
+        vm.setWebtoon(true);
+        check(vm.cursor() == 1,
+              QStringLiteral("⑭ 进条漫：位置不跳（cursor %1，期望 1）").arg(vm.cursor()));
+        vm.setWebtoon(false);
+        check(vm.cursor() == 1,
+              QStringLiteral("⑭ 出条漫：位置不跳（cursor %1，期望 1）").arg(vm.cursor()));
+
+        //   文件夹：连续切两次都要生效（旧实现用 m_pos 当锚点 ⇒ 只会动一次）
+        vm.setWebtoon(true);
+        vm.stepFolder(+1);
+        check(vm.cursor() == 1, QStringLiteral("⑭ 条漫 +1 文件夹 ⇒ 第 1 条（%1）").arg(vm.cursor()));
+        vm.stepFolder(-1);
+        check(vm.cursor() == 0, QStringLiteral("⑭ 条漫 -1 文件夹 ⇒ 回第 0 条（%1）").arg(vm.cursor()));
+        vm.stepFolder(+1);
+        check(vm.cursor() == 1, QStringLiteral("⑭ 再 +1 仍生效 ⇒ 第 1 条（%1）").arg(vm.cursor()));
+        vm.setWebtoon(false);
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {

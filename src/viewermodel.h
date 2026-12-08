@@ -67,6 +67,7 @@ template <typename T> class QFutureWatcher;
 class QTimer;
 
 #include "appsettings.h"   // ★ app::Layout：阅读版面 = 一份枚举（本类只"持有并投影"，不定义）
+#include "exifmeta.h"     // OSD 的 EXIF 行（缓存成员需要完整类型）
 #include "sequence.h"
 #include "previewprovider.h"
 
@@ -586,6 +587,18 @@ private:
 
     // ── 视图态（viewer 领域）──
     QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页拼成的一张画布
+    //   OSD 的"贵"部分（probe + EXIF）按条目缓存：OSD 开着滚动态会每 40 ms 读一次，
+    //   不缓存的话每次都要开文件 / 从容器里取成员（实测可感知卡顿）。
+    struct OsdProbe {
+        int     item = -1;
+        quint64 stamp = 0;                 // 条目修改序号（换来源 / 重扫时作废）
+        imageread::Probe    pb;
+        exifmeta::Info      info;
+        bool    valid = false;
+    };
+    mutable OsdProbe m_osdProbe[2];        // 单幅/双幅最多同时看两条 ⇒ 两格足够
+    mutable int      m_osdProbeNext = 0;   // 轮换替换
+
     //   一个条目的可见切片（逻辑像素 + 设备像素的 pan）
     struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panX = 0, panY = 0; };
     TileGeom m_tile[2];

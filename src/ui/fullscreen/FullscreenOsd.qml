@@ -58,8 +58,11 @@ Item {
         interval: 40
         onTriggered: root.refresh()
     }
+    //   ★ **不 restart，只在没跑时启动**：条漫里条目可能 < 40 ms 就换一条，
+    //     每来一个信号就重起定时器 ⇒ 永远轮不到触发 ⇒ OSD 停在旧内容（实测"不跟随"）。
+    //     定时器到点时读的是**当时**的状态，所以不 restart 也不会漏。
     function schedule() {
-        if (root.osdVisible) refreshDebounce.restart()
+        if (root.osdVisible && !refreshDebounce.running) refreshDebounce.restart()
     }
     //   "这一屏长什么样"的标识：起点 + 位置数 + 版面（三个都在换屏/换版面时变）
     function screenKey() {
