@@ -85,11 +85,13 @@ Item {
             case Qt.Key_Menu:
             case Qt.Key_F10:        root.menuRequested(); return true
             //   `[` / `]` 在条漫里调的是**滚动速度**（×1.25 步进，10–2000 px/s）
+            //   `[` = **加速**（px/s 变大，与页模式 `[` = 间隔变小 = 加速 同义）；
+            //   `]` = 减速。方向别照抄幻灯片那边的符号。
             case Qt.Key_BracketLeft:
-                ui.viewer.webtoonSpeed = Math.max(10, Math.round(ui.viewer.webtoonSpeed / 1.25))
+                ui.viewer.webtoonSpeed = Math.min(2000, Math.round(ui.viewer.webtoonSpeed * 1.25))
                 return true
             case Qt.Key_BracketRight:
-                ui.viewer.webtoonSpeed = Math.min(2000, Math.round(ui.viewer.webtoonSpeed * 1.25))
+                ui.viewer.webtoonSpeed = Math.max(10, Math.round(ui.viewer.webtoonSpeed / 1.25))
                 return true
             }
             return false        // 条漫里不认的键：**不落到页模式的动作上**（左右键等）

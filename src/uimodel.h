@@ -265,7 +265,7 @@ public:
     int   webtoonSpeedPx() const;
     void  setWebtoonSpeedPx(int v);
     //   加速 / 减速：走**档位网格**（与 `stepSlideshowInterval` 同一套：加减速严格互逆）
-    void  stepWebtoonSpeed(int dir);
+    Q_INVOKABLE void stepWebtoonSpeed(int dir);
     void  setFitMode(int m);
     int   defaultLayout() const;
     void  setDefaultLayout(int v);

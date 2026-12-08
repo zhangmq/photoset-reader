@@ -889,6 +889,12 @@ int runViewerSelfTest(const QString &realDir)
                           .arg(unwritten.prefetchWindow()));
             }
 
+            //   ★ 底栏的「加速 / 减速」调的是 `ui.stepWebtoonSpeed(dir)`：
+            //     它必须是 **Q_INVOKABLE**，否则 QML 那边调不到（静默失败，2026-12-08 踩到）
+            check(QMetaObject::invokeMethod(&ui, "stepWebtoonSpeed", Q_ARG(int, +1))
+                      && QMetaObject::invokeMethod(&ui, "stepSlideshowInterval", Q_ARG(int, -1)),
+                  QStringLiteral("⑥ 加速 / 减速在 QML 侧可达（Q_INVOKABLE）"));
+
             ui.beginSettingsEdit();
             ui.settingsDraft()->setPrefetchWindow(4);
             check(ui.prefetchWindow() == 8,

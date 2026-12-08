@@ -449,8 +449,10 @@ Item {
                 onItemTriggered: function (i) {
                     //   行序 = 数组序（分隔线也算一行）：预设 × n ｜ 自定义 ｜ 加速 ｜ 减速
                     //   —— 与幻灯片那个菜单**同一套下标规则**（用长度/预设个数定位，不写死）
-                    if (i === root.webtoonSpeedItems.length - 2)      root.webtoonSpeedStep(-1)   // 加速
-                    else if (i === root.webtoonSpeedItems.length - 1) root.webtoonSpeedStep(+1)   // 减速
+                    //   ★ 与幻灯片那个菜单**方向相反**：加速 = 速度**变大**（px/s ×1.25），
+                    //     那里"加速"是间隔变小。别照抄 `intervalStep` 的符号。
+                    if (i === root.webtoonSpeedItems.length - 2)      root.webtoonSpeedStep(+1)   // 加速
+                    else if (i === root.webtoonSpeedItems.length - 1) root.webtoonSpeedStep(-1)   // 减速
                     else if (i < root.webtoonSpeedPresets.length)     root.webtoonSpeedSelected(root.webtoonSpeedPresets[i])
                 }
             }
