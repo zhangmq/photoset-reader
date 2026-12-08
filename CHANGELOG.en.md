@@ -12,6 +12,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+### Fixed
+
+- **The desktop entry in the install tree pointed at the packaging staging path**: the CI tarball is
+  built with `cmake --install --prefix dist`, so `Exec=` became `dist/bin/photoset-reader` (a relative
+  path) and the menu entry always failed after extracting into `~/.local`. The tree now ships the bare
+  command plus an `install.sh` that rewrites `Exec` to the real prefix, and CI asserts it.
+
 ## [0.1.0-beta.6] — 2026-12-05
 
 After `0.1.0-beta.5`: **the GPU scaling path no longer drops alpha** — images with a transparency
