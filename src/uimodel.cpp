@@ -513,6 +513,17 @@ int UiModel::fitMode() const { return m_settings.defaultFitMode(); }
 
 int UiModel::webtoonSpeedPx() const { return m_settings.webtoonSpeedPx(); }
 
+//   条漫滚动速度的加速 / 减速：改的是**当前 viewer 的会话值**（与幻灯片间隔一致）
+void UiModel::stepWebtoonSpeed(int dir)
+{
+    const int cur = m_src.vm ? m_src.vm->webtoonSpeed() : m_settings.webtoonSpeedPx();
+    const int next = qBound(app::kMinWebtoonSpeedPx,
+                            app::webtoonNextSpeed(cur, dir),
+                            app::kMaxWebtoonSpeedPx);
+    if (m_src.vm) m_src.vm->setWebtoonSpeed(next);
+    else          setWebtoonSpeedPx(next);
+}
+
 void UiModel::setWebtoonSpeedPx(int v)
 {
     const int q = qBound(app::kMinWebtoonSpeedPx, v, app::kMaxWebtoonSpeedPx);

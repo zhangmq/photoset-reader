@@ -44,11 +44,27 @@ inline const QList<int> &slideshowLadder()
     return grid;
 }
 
+//   条漫**自动滚动速度**的档位网格（逻辑像素/秒）—— 与幻灯片间隔同一套做法：
+//   网格 ⇒ 加速/减速严格互逆，且 UI 的预设全落在网格上（用户 2026-12-08 要求"细一点"）。
+inline const QList<int> &webtoonSpeedLadder()
+{
+    static const QList<int> grid = [] {
+        QList<int> g;
+        for (int v = 10; v <= 100; v += 10)  g << v;     // 10..100 步 10
+        for (int v = 120; v <= 400; v += 20) g << v;     // 120..400 步 20
+        for (int v = 450; v <= 1000; v += 50) g << v;    // 450..1000 步 50
+        for (int v = 1200; v <= 2000; v += 100) g << v;  // 1200..2000 步 100
+        return g;
+    }();
+    return grid;
+}
+
 //   在网格上移动一格（dir > 0 加速 / < 0 减速）。当前值不在网格上（用户手填）⇒ 先**吸附**
 //   到相邻那一格：加速取"大于当前的最小格"，减速取"小于当前的最大格"。到头停在两端。
-inline int slideshowNextInterval(int cur, int dir)
+//   ★ 三个"阶梯"共用这一份"在网格上移动一格"（算法单一事实源）：
+//     幻灯片间隔 / 条漫滚动速度 / 以后再有同类控件都调它。
+inline int ladderNext(const QList<int> &g, int cur, int dir)
 {
-    const QList<int> &g = slideshowLadder();
     if (g.isEmpty()) return cur;
     if (dir > 0) {
         for (int v : g) if (v > cur) return v;
@@ -56,6 +72,16 @@ inline int slideshowNextInterval(int cur, int dir)
     }
     for (int i = g.size() - 1; i >= 0; --i) if (g.at(i) < cur) return g.at(i);
     return g.first();
+}
+
+inline int slideshowNextInterval(int cur, int dir)
+{
+    return ladderNext(slideshowLadder(), cur, dir);
+}
+
+inline int webtoonNextSpeed(int cur, int dir)
+{
+    return ladderNext(webtoonSpeedLadder(), cur, dir);
 }
 
 // ══ 应用设置（配置文件）════════════════════════════════════════

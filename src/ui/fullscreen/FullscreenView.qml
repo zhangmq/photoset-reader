@@ -528,6 +528,7 @@ Item {
             if (ui.viewer) ui.viewer.webtoonSpeed = px
             else ui.webtoonSpeedPx = px                     // 没有来源 ⇒ 改全局默认
         }
+        onWebtoonSpeedStep: function (dir) { ui.stepWebtoonSpeed(dir) }   // 档位网格在 C++（唯一实现）
         onWindowFullscreenToggled: ui.windowFullscreen = !ui.windowFullscreen
         onOsdToggled: { if (ui.viewer) ui.viewer.osdVisible = !ui.viewer.osdVisible }
         onSeeked: function (i) { if (ui.viewer) ui.viewer.cursor = i }

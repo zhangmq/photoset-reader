@@ -100,6 +100,14 @@ public:
         m_index = index; m_image = img; m_y = y; m_h = h; m_zoom = zoom;
         emit changed();
     }
+    //   只挪位置（滚动时每帧都会调；**不动图** ⇒ 不触发纹理重传）
+    void setPos(qreal y)
+    {
+        if (m_index < 0 || qFuzzyCompare(m_y + 1.0, y + 1.0)) return;
+        m_y = y;
+        emit changed();
+    }
+
     void clear()
     {
         if (m_index < 0 && m_image.isNull()) return;
@@ -253,9 +261,11 @@ public:
     int   webtoonSpeed() const { return m_wtSpeedPx; }
     void  setWebtoonSpeed(int pxPerSec);
     void  setWebtoonZoom(qreal s);
-    //   条漫缩放的**唯一范围**：屏宽的 1/4 ～ 4 倍（用户 2026-12-08 定）
+    //   条漫缩放的**唯一范围**：屏宽的 1/4 ～ **1 倍**（用户 2026-12-08 定）。
+    //   ★ 上限就是窗口宽：列宽超过窗口就要横向 pan，而"纵向流 + 横向 pan"这套逻辑
+    //     会把滚动/位置/切片全搅在一起 —— 索性不允许（要看细节用页模式）。
     static constexpr qreal kWebtoonMinZoom = 0.25;
-    static constexpr qreal kWebtoonMaxZoom = 4.0;
+    static constexpr qreal kWebtoonMaxZoom = 1.0;
     int   webtoonIndex() const;
     QObject *slot0() const { return m_slots[0]; }
     QObject *slot1() const { return m_slots[1]; }

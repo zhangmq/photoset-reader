@@ -52,7 +52,23 @@ Item {
     property int    fitMode: 1            // 0=原始 1=适应屏幕 2=适应宽度 3=适应高度
     property bool   webtoon: false         // 条漫模式（整套 UI 的"另一半"）
     property int    webtoonSpeed: 120      // 条漫自动滚动速度（**逻辑像素/秒**）
-    readonly property var webtoonSpeedPresets: [30, 60, 120, 240, 480, 960]
+    //   条漫速度：**与幻灯片间隔同一套 UI**（预设 + 自定义行 + 加速/减速，末尾两项 keepOpen）
+    readonly property var webtoonSpeedPresets: [30, 60, 120, 200, 400, 800]
+    readonly property bool webtoonSpeedIsPreset: webtoonSpeedPresets.indexOf(root.webtoonSpeed) >= 0
+    readonly property var webtoonSpeedItems: [
+        { icon: root.webtoonSpeed === 30  ? Theme.icCheck : "", text: "30 px/s",  selected: root.webtoonSpeed === 30 },
+        { icon: root.webtoonSpeed === 60  ? Theme.icCheck : "", text: "60 px/s",  selected: root.webtoonSpeed === 60 },
+        { icon: root.webtoonSpeed === 120 ? Theme.icCheck : "", text: "120 px/s", selected: root.webtoonSpeed === 120 },
+        { icon: root.webtoonSpeed === 200 ? Theme.icCheck : "", text: "200 px/s", selected: root.webtoonSpeed === 200 },
+        { icon: root.webtoonSpeed === 400 ? Theme.icCheck : "", text: "400 px/s", selected: root.webtoonSpeed === 400 },
+        { icon: root.webtoonSpeed === 800 ? Theme.icCheck : "", text: "800 px/s", selected: root.webtoonSpeed === 800 },
+        { sep: true },
+        { icon: root.webtoonSpeedIsPreset ? "" : Theme.icCheck,
+          text: qsTr("Custom (%1 px/s)").arg(root.webtoonSpeed), selected: !root.webtoonSpeedIsPreset },
+        { sep: true },
+        { text: qsTr("Faster"), keepOpen: true },
+        { text: qsTr("Slower"), keepOpen: true }
+    ]
     property bool   doublePage: false     // 阅读版面：单幅 / 双幅
     property bool   zoomLocked: false     // 锁定缩放（跨画面保留 zoom/pan；属于 viewer 态）
     property bool   windowFullscreen: false   // 窗口全屏
@@ -123,6 +139,7 @@ Item {
     signal fitModeSelected(int mode)
     signal webtoonToggled()
     signal webtoonSpeedSelected(int pxPerSec)
+    signal webtoonSpeedStep(int dir)          // −1 = 加速（速度变大）… 与幻灯片菜单同向
     signal doublePageSelected(bool on)
     signal zoomLockToggled()
     signal windowFullscreenToggled()
@@ -428,15 +445,14 @@ Item {
             PopupMenu {
                 id: webtoonSpeedMenu
                 anchorTarget: intervalBtn
-                items: [
-                    { text: qsTr("Slow (30 px/s)"),   selected: root.webtoonSpeed === 30 },
-                    { text: qsTr("60 px/s"),          selected: root.webtoonSpeed === 60 },
-                    { text: qsTr("120 px/s"),         selected: root.webtoonSpeed === 120 },
-                    { text: qsTr("240 px/s"),         selected: root.webtoonSpeed === 240 },
-                    { text: qsTr("480 px/s"),         selected: root.webtoonSpeed === 480 },
-                    { text: qsTr("Fast (960 px/s)"),  selected: root.webtoonSpeed === 960 }
-                ]
-                onItemTriggered: function (i) { root.webtoonSpeedSelected(root.webtoonSpeedPresets[i]) }
+                items: root.webtoonSpeedItems
+                onItemTriggered: function (i) {
+                    //   行序 = 数组序（分隔线也算一行）：预设 × n ｜ 自定义 ｜ 加速 ｜ 减速
+                    //   —— 与幻灯片那个菜单**同一套下标规则**（用长度/预设个数定位，不写死）
+                    if (i === root.webtoonSpeedItems.length - 2)      root.webtoonSpeedStep(-1)   // 加速
+                    else if (i === root.webtoonSpeedItems.length - 1) root.webtoonSpeedStep(+1)   // 减速
+                    else if (i < root.webtoonSpeedPresets.length)     root.webtoonSpeedSelected(root.webtoonSpeedPresets[i])
+                }
             }
 
             PopupMenu {

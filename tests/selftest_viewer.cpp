@@ -596,14 +596,26 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.webtoonScrollY() - 100.0) < 0.5,
               QStringLiteral("⑫ 按偏移恢复 ⇒ 滚动 100（实际 %1）").arg(vm.webtoonScrollY()));
         vm.setWebtoonScrollY(350);
-        vm.setWebtoonZoom(2.0);              // 列宽 400 ⇒ 每条 400×800（等比）
-        //   ★ 位置是 (条目, 源像素偏移) 这一份事实 ⇒ 改倍率**不移动阅读位置**：
-        //     偏移仍是 700 源像素，滚动量按新列宽重算成 700。
-        check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0
-                  && qAbs(vm.webtoonScrollY() - 700.0) < 1.0,
-              QStringLiteral("⑫ 倍率 2× 后位置不动：偏移 %1、滚动 %2（都该是 700）")
-                  .arg(vm.webtoonItemOffsetPx()).arg(vm.webtoonScrollY()));
+        //   ★ 上限 = 窗口宽（1.0）：再大就要横向 pan，滚动模式不做
+        vm.setWebtoonZoom(2.0);
+        check(qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
+              QStringLiteral("⑫ 倍率上限 = 窗口宽（实际 %1）").arg(vm.webtoonZoom()));
+        //   ★ 位置是 (条目, 源像素偏移) 这一份事实 ⇒ 改倍率**不移动阅读位置**
+        vm.setWebtoonZoom(0.5);              // 列宽 100 ⇒ 每条 100×200
+        check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0,
+              QStringLiteral("⑫ 改倍率后位置不动：偏移 %1（该是 700）")
+                  .arg(vm.webtoonItemOffsetPx()));
         vm.setWebtoonZoom(1.0);
+
+        //   ★ 槽位粘条目：滚过一条后，仍在窗口里的那条**不许换槽位/换图**
+        vm.setWebtoonScrollY(0);
+        const int slotOf0 = vm.slot0()->property("index").toInt();
+        const QImage imgOfSlot0 = vm.slot0()->property("image").value<QImage>();
+        vm.setWebtoonScrollY(120);           // 仍在第 0 条里，只是挪了 120
+        check(vm.slot0()->property("index").toInt() == slotOf0
+                  && vm.slot0()->property("image").value<QImage>().cacheKey()
+                         == imgOfSlot0.cacheKey(),
+              QStringLiteral("⑫ 滚动只挪位置，不换图/不换槽（防闪烁）"));
 
         //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
         vm.setWebtoonScrollY(420);
@@ -637,6 +649,13 @@ int runViewerSelfTest(const QString &realDir)
         vm.setWebtoonSpeed(300);
         check(vm.webtoonSpeed() == 300,
               QStringLiteral("⑫ 滚动速度 300 px/s（实际 %1）").arg(vm.webtoonSpeed()));
+        //   档位网格：加速 / 减速严格互逆（与幻灯片间隔同一套 `ladderNext`）
+        {
+            const int up = app::webtoonNextSpeed(120, +1);
+            const int back = app::webtoonNextSpeed(up, -1);
+            check(up > 120 && back <= 120,
+                  QStringLiteral("⑫ 速度档位互逆（120 → %1 → %2）").arg(up).arg(back));
+        }
         vm.setWebtoonSpeed(1);               // 低于下限 ⇒ 夹到 10
         check(vm.webtoonSpeed() == 10,
               QStringLiteral("⑫ 速度下限 10 px/s（实际 %1）").arg(vm.webtoonSpeed()));
