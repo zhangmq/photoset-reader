@@ -118,6 +118,12 @@ UiModel::UiModel(QObject *parent)
     // ★ `ui.viewer` 在**没打开来源时就是 null**（QML 一律先判非空）。
 }
 
+QImage UiModel::blankImage() const
+{
+    static const QImage blank(1, 1, QImage::Format_ARGB32_Premultiplied);
+    return blank;
+}
+
 QObject *UiModel::viewer() const { return m_src.vm; }
 
 // ══ 界面语言（i18n）═════════════════════════════════════════════════════════

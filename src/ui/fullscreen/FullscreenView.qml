@@ -38,14 +38,17 @@ Item {
     //     下面的 `Connections` 监听它的变化 + `screenChanged`，两者任一变化都重推视口。
     readonly property real dpr: (Window.window && Window.window.devicePixelRatio > 0)
                                 ? Window.window.devicePixelRatio : 1
+    //   ★ 视口 = **整个窗口**（用户 2026-12-08：双幅是一张画布，不再按"半宽盒子"算）。
     function pushViewport() {
         if (ui.viewer && canvas.width > 0 && canvas.height > 0)
-            ui.viewer.setViewport(canvas.boxW, canvas.height, root.dpr)
+            ui.viewer.setViewport(canvas.width, canvas.height, root.dpr)
     }
     // viewer 换了（新来源 / 重进查看屏）⇒ 把视口补推给它，否则它算不出 fit
     Connections {
         target: ui
-        function onViewerChanged() { root.pushViewport() }
+        function onViewerChanged() {
+            root.pushViewport()
+        }
     }
 
     // ── 幻灯片时的"鼠标静止"处理（参考 vsr-player 的 CursorAutoHide）────────
@@ -120,124 +123,113 @@ Item {
         color: Theme.bgBase                 // 画布底（跟随主题；用 DSH alias 令牌）
     }
 
-    // ── 画面：当前屏的**全部条目**并排（跨页 = 两个条目 → 两张图）──
-    //   ★ 版面（几张、怎么摆）是**视图**的事：解码层只按条目出图，**不做任何合成**
-    //     （用户明确否决"让 provider 把两页合成一张"——那是把排版决定塞进解码层与它的缓存：
-    //      放错层、版面一切换缓存即失效、还破坏"一个 id = 一个条目"。
-    //      分界线见 AGENTS.md 铁律区：**资源约束归 provider，排版编排归视图**）
-    //   ★ **渲染走 GPU 缩放**（设计 13 §八：线性光 + anti-ringing；CPU 实现只作测试参照）
-    //   ★ 两张共用**同一套缩放与平移**（整页一个比例，正交于 fit 模式 —— 不给双幅单独配一套）
+    // ── 画面：当前屏的条目摆在一张**画布**上（双幅 = 两页拼成一张）──
+    //   ★ 用户 2026-12-08：双幅必须当成**一个画布**一起缩放 / 拖拽。以前是两个"半宽的盒子"，
+    //     各页夹在自己的半幅里，永远拼不到一起（看着就是"两张分开的"）。
+    //   ★ 画布尺寸来自 `ViewerModel::canvasSize()`（**唯一事实源**：单幅 = 那一条，
+    //     双幅 = 宽相加高取大，空位占一半）—— QML 不重复算这个规则。
+    //   ★ 每个条目只画**自己在窗口里的可见切片**（纹理永远 ≤ 视口，放大也不会爆显存）。
     Item {
         id: canvas
         anchors.fill: parent
+        clip: true                          // 画布是一个整体：放大后要能滑出窗口
 
-        // 手势态（缩放 / 平移）**归 ui**（`ui.zoom` / `ui.panX` / `ui.panY`）——
-        //   缩放约束只是 uiModel 与 GPU 缩放器之间的事，viewer 不需要知道。
-        //   换画面复位由 `UiModel` 自己做（QML 里不再有那段逻辑）。
-        readonly property real boxW: root.twoUp ? Math.floor(width / 2) : width
+        //   每个条目在窗口里的**可见切片**由模型算好（`ViewerModel::tileA*/tileB*`）：
+        //     · 视图侧不自己算 —— `QImage` 在 JS 里没有 `width`/`height`（不是 QML 值类型），
+        //       拿不到源尺寸；"双幅 = 一张画布"的规则也只能有一处；
+        //     · 用**标量**属性而不是一个 map/对象：QML 对 `QObject*`（`ui.viewer`）上的
+        //       容器属性不跟 `tilesChanged` 走（实测几何停在上一帧），标量才更新。
+        readonly property real tileAx:  ui.viewer ? ui.viewer.tileAX : 0
+        readonly property real tileAy:  ui.viewer ? ui.viewer.tileAY : 0
+        readonly property real tileAw:  ui.viewer ? ui.viewer.tileAW : 0
+        readonly property real tileAh:  ui.viewer ? ui.viewer.tileAH : 0
+        readonly property real tileApx: ui.viewer ? ui.viewer.tileAPanX : 0
+        readonly property real tileApy: ui.viewer ? ui.viewer.tileAPanY : 0
+        readonly property real tileBx:  ui.viewer ? ui.viewer.tileBX : 0
+        readonly property real tileBy:  ui.viewer ? ui.viewer.tileBY : 0
+        readonly property real tileBw:  ui.viewer ? ui.viewer.tileBW : 0
+        readonly property real tileBh:  ui.viewer ? ui.viewer.tileBH : 0
+        readonly property real tileBpx: ui.viewer ? ui.viewer.tileBPanX : 0
+        readonly property real tileBpy: ui.viewer ? ui.viewer.tileBPanY : 0
 
-        // 视口变了（窗口尺寸 / 单双幅）⇒ 告诉 ui；它会决定"要不要按当前 fit 重算 zoom"
+        // 视口 = **整个窗口**（画布口径）；窗口尺寸变了要重推（fit 会据此重算）
         onWidthChanged: root.pushViewport()
         onHeightChanged: root.pushViewport()
-        //   ★ **盒宽变了也要推**：双幅时每格只有半宽，一屏从"成对（半宽）"变到
-        //     "宽图单独一屏（整宽）"时窗口尺寸根本没变，只有 `boxW` 变 ——
-        //     不推的话 viewer 仍拿旧的半宽算 fit ⇒ 宽图被当成半幅画（用户 2026-11-02 报的
-        //     "宽图不占满窗口，像是按单幅宽度算的"就是这么来的，而且概率性出现：
-        //     只有"上一次推给它的盒宽"和当前屏不一致时才看得出来）。
-        onBoxWChanged: root.pushViewport()
         Component.onCompleted: root.pushViewport()
 
         // ── 空库屏守卫（2026-10-14）───────────────────────────────────────────
-        //   `ui.viewer` 为空时（"没有来源" / 还没打开任何来源）**不建** GpuScalerItem：
-        //   否则 `sourceImage: ui.viewer ? … : null` 会把 JS `null` 塞给 QImage 属性
-        //   ⇒ 日志两条 `Unable to assign null to QImage`（实测）。
-        //   ★ 只改"建不建"：`GpuScalerItem` / shader / 缩放路径**一字未动**。
-        //   ★ 包在 `Loader` 里而不是包单个 item —— `autoSize` 时组件用 `setWidth` 设的是
-        //     **显式**尺寸，Loader 只跟 `implicitWidth` ⇒ 逐个包会让两个 item 都停在 0 宽
-        //     （Row 里重叠）；整段包则 Row 自己的 `anchors.centerIn: parent` 照常生效。
-        //   ★ `Loader` 必须 `anchors.centerIn: parent`，**不能** `anchors.fill` ——
-        //     `anchors.fill` 会把 Loader（连带它 load 的 Row）拉成整个画布宽，Row 的
-        //     `anchors.centerIn` 就退化成"在与画布等宽的盒子里居中" ⇒ 内容从 x=0 起、
-        //     贴着左边（实测：内容宽 2839、左边距 0、右边距 161）。居中才让 Loader 跟内容尺寸。
-        Loader {
-            anchors.centerIn: parent
-            active: ui.viewer !== null
-            sourceComponent: canvasComp
-        }
-
-        Component {
-            id: canvasComp
-
-            Row {
-                anchors.centerIn: parent
-                spacing: 0
-
-                //   一个**位置**一个盒子：盒子恒为 `canvas.boxW × canvas.height`。
-                //   ⇒ 坏的那一格（空图）**照样占它那一半** ——「双幅留空位」，另一页不失位。
-                //   ⚠️ 盒子必须给**显式**尺寸：`GpuScalerItem` 在 `autoSize` 下自己 `setWidth`，
-                //      空图时那颗不设（尺寸停在 0）⇒ 让它单独摆会缩成 0 宽、两页挤到一起。
-                //   ★ 双幅：两张**贴在一起**（左盒的靠右、右盒的靠左）—— 与"Row 直接摆两张"
-                //      一样；单幅 / 本屏只有一格（宽图、末尾一张）⇒ 盒子 = 整宽，画面居中。
+        //   `ui.viewer` 为空时**不建**缩放项：否则 `sourceImage: … ? … : null` 会把 JS null
+        //   塞给 QImage 属性（日志两条 `Unable to assign null to QImage`，实测）。
+        Item {
+            id: canvasTiles
+            anchors.fill: parent
+            visible: ui.viewer !== null
+            Item {
+                // 一个条目 = 一块可见切片
                 Item {
-                    width: canvas.boxW
-                    height: canvas.height
+                    objectName: "tileA"        // 用例侧定位（几何断言）
+                    visible: canvas.tileAw > 0
+                    x: canvas.tileAx
+                    y: canvas.tileAy
+                    width: canvas.tileAw
+                    height: canvas.tileAh
 
                     GpuScalerItem {
                         id: imgA
-                        anchors.centerIn: parent
-                        anchors.horizontalCenterOffset: root.twoUp ? (parent.width - width) / 2 : 0
+                        anchors.fill: parent
                         objectName: "imgA"
                         visible: !root.cpuScale
                         algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
-                        viewport: Qt.size(canvas.boxW, canvas.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageA : null
+                        viewport: Qt.size(parent.width, parent.height)
+                        sourceImage: ui.viewer ? ui.viewer.imageA : ui.blankImage
                         zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: ui.viewer ? ui.viewer.panX : 0.0
-                        panY: ui.viewer ? ui.viewer.panY : 0.0
+                        panX: canvas.tileApx
+                        panY: canvas.tileApy
                     }
 
-                    // 同一个位置的 CPU 版（只在 `cpuScale` 时可见）——几何用同一份 makePlan
+                    // 同一个切片的 CPU 版（只在 `cpuScale` 时可见）——几何用同一份 makePlan
                     CpuScalerItem {
-                        anchors.centerIn: parent
-                        anchors.horizontalCenterOffset: root.twoUp ? (parent.width - width) / 2 : 0
                         objectName: "imgAcpu"
+                        anchors.fill: parent
                         visible: root.cpuScale
-                        viewport: Qt.size(canvas.boxW, canvas.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageA : null
+                        viewport: Qt.size(parent.width, parent.height)
+                        sourceImage: ui.viewer ? ui.viewer.imageA : ui.blankImage
                         zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: ui.viewer ? ui.viewer.panX : 0.0
-                        panY: ui.viewer ? ui.viewer.panY : 0.0
+                        panX: canvas.tileApx
+                        panY: canvas.tileApy
                     }
                 }
+
                 Item {
-                    width: canvas.boxW
-                    height: canvas.height
-                    visible: root.twoUp              // 单幅 / 只有一格：没有第二个盒子
+                    objectName: "tileB"        // 用例侧定位（几何断言）
+                    visible: canvas.tileBw > 0
+                    x: canvas.tileBx
+                    y: canvas.tileBy
+                    width: canvas.tileBw
+                    height: canvas.tileBh
 
                     GpuScalerItem {
                         id: imgB
-                        anchors.centerIn: parent
-                        anchors.horizontalCenterOffset: root.twoUp ? -(parent.width - width) / 2 : 0
+                        anchors.fill: parent
                         objectName: "imgB"
                         visible: !root.cpuScale
                         algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
-                        viewport: Qt.size(canvas.boxW, canvas.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageB : null
+                        viewport: Qt.size(parent.width, parent.height)
+                        sourceImage: ui.viewer ? ui.viewer.imageB : ui.blankImage
                         zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: ui.viewer ? ui.viewer.panX : 0.0
-                        panY: ui.viewer ? ui.viewer.panY : 0.0
+                        panX: canvas.tileBpx
+                        panY: canvas.tileBpy
                     }
 
                     CpuScalerItem {
-                        anchors.centerIn: parent
-                        anchors.horizontalCenterOffset: root.twoUp ? -(parent.width - width) / 2 : 0
                         objectName: "imgBcpu"
+                        anchors.fill: parent
                         visible: root.cpuScale
-                        viewport: Qt.size(canvas.boxW, canvas.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageB : null
+                        viewport: Qt.size(parent.width, parent.height)
+                        sourceImage: ui.viewer ? ui.viewer.imageB : ui.blankImage
                         zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: ui.viewer ? ui.viewer.panX : 0.0
-                        panY: ui.viewer ? ui.viewer.panY : 0.0
+                        panX: canvas.tileBpx
+                        panY: canvas.tileBpy
                     }
                 }
             }

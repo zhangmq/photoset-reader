@@ -486,6 +486,56 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑩ 自由缩放后改窗口：倍率不动（%1 → %2）").arg(zf).arg(vm.zoom()));
     }
 
+    // ══ ⑪ 双幅 = **一张画布**：尺寸 = 两页拼接，fit / pan 都按整幅算 ══
+    //   用户 2026-12-08：以前按"半宽的盒子"分别算，两页各自夹在自己的半幅里，
+    //   永远拼不到一起（看着就是"两张分开的"）。
+    {
+        const QString rootP = tmp.filePath(QStringLiteral("paircanvas"));
+        bool made = QDir().mkpath(rootP);
+        const QSize sz[2] = { QSize(400, 800), QSize(600, 800) };
+        for (int i = 0; made && i < 2; ++i) {
+            QImage img(sz[i], QImage::Format_RGB32);
+            img.fill(QColor::fromHsv((i * 90) % 360, 140, 200));
+            made = img.save(QStringLiteral("%1/p%2.png").arg(rootP).arg(i), "PNG");
+        }
+        check(made, QStringLiteral("⑪ 夹具：两张不同宽度的竖图写入成功"));
+
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootP);
+        const int  n = sq.count();
+        check(scanned && n == 2, QStringLiteral("⑪ 夹具：扫描到 2 条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setDoublePage(true);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.keyCount() == 2 && !vm.imageA().isNull()
+                                   && !vm.imageB().isNull(); }, 30000),
+              QStringLiteral("⑪ 双幅两页都上屏"));
+
+        check(vm.canvasWidth() == 1000 && vm.canvasHeight() == 800,
+              QStringLiteral("⑪ 画布 = 两页拼接（%1×%2，期望 1000×800）")
+                  .arg(vm.canvasWidth()).arg(vm.canvasHeight()));
+
+        vm.setFitMode(1);                        // 适应窗口：整幅塞进 200×200
+        check(qAbs(vm.zoom() - 0.2) < 1e-6,
+              QStringLiteral("⑪ 适应窗口按**整幅**算：zoom 0.2（实际 %1）").arg(vm.zoom()));
+
+        vm.setFitMode(3);                        // 适应高度：200/800 = 0.25 ⇒ 画布 250×200
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑪ 适应高度按整幅算：zoom 0.25（实际 %1）").arg(vm.zoom()));
+        vm.panBy(-1000, 0);                      // 往左拖到头 ⇒ 横向余量 = 250-200 = 50
+        check(qAbs(vm.panX() - 50) < 1.0,
+              QStringLiteral("⑪ 横向余量按**整幅**算（期望 50，实际 %1）").arg(vm.panX()));
+
+        //   单幅：画布就只是那一条（同样是这一个口径）
+        vm.setDoublePage(false);
+        check(waitUntil([&] { return vm.keyCount() == 1; }, 10000),
+              QStringLiteral("⑪ 单幅：一屏一条"));
+        check(vm.canvasWidth() == 400,
+              QStringLiteral("⑪ 单幅画布 = 那一条的宽（%1，期望 400）").arg(vm.canvasWidth()));
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {

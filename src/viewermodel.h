@@ -82,6 +82,23 @@ class ViewerModel : public QObject
     //   ★ QML 边界的那一份**投影**（界面只要"是不是双幅"这一个布尔）：
     //     概念本身 = `app::Layout`（`appsettings.h`）＝ 库里 `reading_layout` 存的那份。
     Q_PROPERTY(bool doublePage READ doublePage WRITE setDoublePage NOTIFY doublePageChanged)  // 写 = 换版面
+    //   每个条目在窗口里的**可见切片**（几何全在模型里算，QML 只照着摆）：
+    //   `x/y/w/h` = 逻辑像素的窗口坐标；`panX/panY` = 切片在缩放后图像里的起点（设备像素）。
+    //   ★ 为什么是 12 个标量而不是一个 map：QML 对 `QObject*`（`ui.viewer`）上的
+    //     **对象/容器属性**不登记依赖（实测绑定停在第一次求值），标量属性才跟着 changed 走。
+    //   ★ 为什么不让 QML 自己算：`QImage` 在 JS 里没有 `width`/`height`（不是 QML 值类型）。
+    Q_PROPERTY(qreal tileAX READ tileAX NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileAY READ tileAY NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileAW READ tileAW NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileAH READ tileAH NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileAPanX READ tileAPanX NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileAPanY READ tileAPanY NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileBX READ tileBX NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileBY READ tileBY NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileBW READ tileBW NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileBH READ tileBH NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileBPanX READ tileBPanX NOTIFY tilesChanged)
+    Q_PROPERTY(qreal tileBPanY READ tileBPanY NOTIFY tilesChanged)
     //   循环（到头怎么办）＝ 会话级、不写盘：0 不循环 / 1 全部循环 / 2 文件夹循环
     //   （**值就是界面的菜单下标**，一份表示）
     Q_PROPERTY(int loopMode READ loopMode WRITE setLoopMode NOTIFY loopModeChanged)
@@ -231,6 +248,20 @@ public:
     QImage imageB() const { return m_imageB; }      // 单幅 / 坏的空位：空图
     int  keyCount() const { return m_keyCount; }
     bool doublePage() const { return m_layout == app::Layout::Double; }
+    int  canvasWidth() const { return canvasSize().width(); }
+    int  canvasHeight() const { return canvasSize().height(); }
+    qreal tileAX() const { return m_tile[0].x; }
+    qreal tileAY() const { return m_tile[0].y; }
+    qreal tileAW() const { return m_tile[0].w; }
+    qreal tileAH() const { return m_tile[0].h; }
+    qreal tileAPanX() const { return m_tile[0].panX; }
+    qreal tileAPanY() const { return m_tile[0].panY; }
+    qreal tileBX() const { return m_tile[1].x; }
+    qreal tileBY() const { return m_tile[1].y; }
+    qreal tileBW() const { return m_tile[1].w; }
+    qreal tileBH() const { return m_tile[1].h; }
+    qreal tileBPanX() const { return m_tile[1].panX; }
+    qreal tileBPanY() const { return m_tile[1].panY; }
     void setDoublePage(bool on);                    // 换版面（保留当前位置，屏重算）
     int  loopMode() const { return int(m_loop); }
     void setLoopMode(int mode);                     // 写 = 换循环模式（不写盘；进沉浸视图回默认）
@@ -253,6 +284,7 @@ Q_SIGNALS:
     void doublePageChanged();
     void fitModeChanged();
     void zoomChanged();
+    void tilesChanged();          // 切片的几何变了（zoom / pan / 视口 / 画布内容）
     //   ★ 解码失败且原因是密码：`item` = 条目下标，`level` = 层号（0 = 最外层容器）
     void passwordRequired(int item, int level);
     //   ★ 预览批次的**完成通知**（用户 2026-11-06）：一批跑完 = **组件回到空闲**。
@@ -476,7 +508,11 @@ private:
     int      m_intervalMs = 300;              // 间隔（初值由上层从全局默认下发；UI 改动不回写）
 
     // ── 视图态（viewer 领域）──
-    QImage geometryImage() const;             // 双幅取有图的那一张
+    QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页拼成的一张画布
+    //   一个条目的可见切片（逻辑像素 + 设备像素的 pan）
+    struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panX = 0, panY = 0; };
+    TileGeom m_tile[2];
+    void recalcTiles();                       // 重算 m_tile[0..1] 并发 tilesChanged
     int    m_fitMode = 1;                     // 0 原始 / 1 适应窗口 / 2 适应宽度 / 3 适应高度
     qreal  m_zoom = 1.0, m_panX = 0.0, m_panY = 0.0;
     QSize  m_viewport;                        // 设备像素

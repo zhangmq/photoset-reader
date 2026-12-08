@@ -675,6 +675,83 @@ int main(int argc, char *argv[])
             check(goneImg.isNull(), QStringLiteral("⑤ 缺图 ⇒ 进度预览留空（不画占位）"));
         }
 
+        //   ── ⑨ 双幅 = **一张画布**（用户 2026-12-08）─────────────────────────
+        //   两页要像一张长图那样一起缩放/拖拽：并排、无缝、一起滑。
+        //   以前是两个"半宽的盒子"，各页夹在自己的半幅里，永远拼不到一起。
+        //   ★ 读的是**切片容器**（`tileA`/`tileB`），不是里面的 `GpuScalerItem` ——
+        //     软件后端下 GPU 项不可见、几何不更新（用例读到的是上一次的陈旧值）。
+        {
+            QQuickWindow *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            const QString src = tmp.filePath(QStringLiteral("paircanvas"));
+            QDir().mkpath(src);
+            const QSize sz[2] = { QSize(400, 800), QSize(600, 800) };
+            for (int i = 0; i < 2; ++i) {
+                QImage img(sz[i], QImage::Format_RGB32);
+                img.fill(QColor(60 + i * 80, 90, 180));
+                img.save(QStringLiteral("%1/c%2.png").arg(src).arg(i), "PNG");
+            }
+            //   ★ `openPath` 是**异步**的：旧来源可能也 ≥2 条 ⇒ 必须等**换了 viewer 对象**
+            //     后面那两页都上屏，否则读到的是上一个来源的几何（实测就是这么假失败的）。
+            ui.openPath(QUrl::fromLocalFile(src));
+            auto vm = [&]() { return qobject_cast<fetch::ViewerModel *>(ui.viewer()); };
+            //   ★ 判据用**夹具特征**（画布 1000 = 400+600）而不是"换了对象"：
+            //     openPath 是异步的，旧来源可能也 ≥2 条。
+            bool ok = testsupport::waitFor([&] {
+                return vm() && vm()->totalPages() == 2 && vm()->canvasWidth() == 1000;
+            }, 3000);
+            if (vm()) vm()->setDoublePage(true);
+            ok = ok && testsupport::waitFor([&] {
+                return vm() && vm()->keyCount() == 2 && vm()->canvasWidth() == 1000
+                       && vm()->tileAW() > 0 && vm()->tileBW() > 0;
+            }, 10000);
+            testsupport::waitFor([] { return false; }, 400);
+
+            QObject *ta = win ? win->findChild<QObject *>(QStringLiteral("tileA")) : nullptr;
+            QObject *tb = win ? win->findChild<QObject *>(QStringLiteral("tileB")) : nullptr;
+            if (vm()) vm()->setDoublePage(true);
+            testsupport::waitFor([&] { return vm() && vm()->keyCount() == 2
+                                              && vm()->tileAW() > 0 && vm()->tileBW() > 0; }, 10000);
+
+            check(ta && tb, QStringLiteral("⑨ 双幅：两个切片都在"));
+            if (ta && tb) {
+                auto num = [](QObject *o, const char *n) { return o->property(n).toDouble(); };
+                const qreal ax = num(ta, "x"), aw = num(ta, "width");
+                const qreal bx = num(tb, "x"), bw = num(tb, "width");
+                const qreal ah = num(ta, "height"), bh = num(tb, "height");
+                //   ① 并排**无缝**：A 的右沿 == B 的左沿
+                check(qAbs(ax + aw - bx) < 0.6,
+                      QStringLiteral("⑨ 两页无缝并排（A 右沿 %1，B 左沿 %2）")
+                          .arg(ax + aw).arg(bx));
+                //   ② 各自保持比例（400×800 / 600×800）
+                check(qAbs(aw / ah - 400.0 / 800.0) < 1e-3 && qAbs(bw / bh - 600.0 / 800.0) < 1e-3,
+                      QStringLiteral("⑨ 两页各自保持宽高比（A %1，B %2）").arg(aw / ah).arg(bw / bh));
+                //   ③ 放大到 3 倍：A 铺满左段，B 接在 A 右边、被窗口裁到剩余宽度
+                //   ★ 期望值要除 dpr：`zoom` 是"设备像素/源像素"，切片是**逻辑像素**（HiDPI 用例）。
+                const qreal dpr = win->devicePixelRatio();
+                vm()->setZoom(3.0);
+                testsupport::waitFor([] { return false; }, 400);
+                const qreal aw3 = num(ta, "width"), bx3 = num(tb, "x");
+                const qreal bw3 = num(tb, "width");
+                const qreal want3 = 1200.0 / dpr;
+                check(qAbs(aw3 - want3) < 1.0 && qAbs(bx3 - want3) < 1.0,
+                      QStringLiteral("⑨ 3 倍：A 宽 %1、B 左沿 %2（期望 %3 / %3，dpr %4）")
+                          .arg(aw3).arg(bx3).arg(want3).arg(dpr));
+                check(qAbs(bw3 + bx3 - win->width()) < 1.0,
+                      QStringLiteral("⑨ 3 倍：B 被窗口右边裁掉（右沿 %1，窗口 %2）")
+                          .arg(bw3 + bx3).arg(win->width()));
+                //   ④ 拖拽：两页**一起**滑（A 被左沿裁掉、B 顶上来）
+                vm()->panBy(-100, 0);          // 逻辑像素位移 ⇒ 设备像素 = 100*dpr
+                testsupport::waitFor([] { return false; }, 400);
+                const qreal wantPan = 100.0 * dpr;
+                check(qAbs(num(ta, "width") - (want3 - 100.0)) < 1.0
+                          && qAbs(num(tb, "x") - (want3 - 100.0)) < 1.0
+                          && qAbs(vm()->panX() - wantPan) < 1.0,
+                      QStringLiteral("⑨ 拖 100：A 宽 %1、B 左沿 %2、panX %3（期望 %4 / %4 / %5）")
+                          .arg(num(ta, "width")).arg(num(tb, "x")).arg(vm()->panX())
+                          .arg(want3 - 100.0).arg(wantPan));
+            }
+        }
+
         return check.finish();
     });
 }

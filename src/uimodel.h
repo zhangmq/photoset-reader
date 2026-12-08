@@ -31,6 +31,7 @@
 #include "progressfile.h"
 #include "progresslock.h"
 
+#include <QImage>
 #include <QObject>
 #include <QHash>
 #include <memory>
@@ -58,6 +59,10 @@ class UiModel : public QObject
 public:
     // ── viewer（只读指针；属性一律 `ui.viewer.*` 直绑；没有来源时 = null）──
     Q_PROPERTY(QObject *viewer READ viewer NOTIFY viewerChanged)
+    //   给 QML 用的**空图**：没有来源时 `sourceImage: ui.viewer ? … : blankImage`。
+    //   ★ 为什么不是 `null`：给 QImage 属性赋 JS `null` 会打 "Unable to assign null to QImage"
+    //     （用例的"零 QML 警告"会红）。1×1 透明图最省事。
+    Q_PROPERTY(QImage blankImage READ blankImage CONSTANT)
 
     // ── ★ 瞬时提示：**不占位浮层** ──────────────────────────────────────────
     //   刻意**不是**持久状态：`notificationSeq` 每次 +1 ⇒ 同一条文案重复出现也能重新触发动画。
@@ -143,6 +148,7 @@ public:
     UiModel &operator=(const UiModel &) = delete;
 
     QObject *viewer() const;            // 定义在 .cpp（ViewerModel 只前向声明 ⇒ 需要完整类型转换）
+    QImage   blankImage() const;        // 1×1 透明图：QML 里代替 `null` 赋给 QImage 属性
     // C++ 侧（调试入口 / 用例）拿具体类型；QML 只认上面那个 QObject*
     fetch::ViewerModel *viewerCore() const { return m_src.vm; }
     //   时间轴预览的位置表（provider 在它这里读；生命周期 = UiModel）
