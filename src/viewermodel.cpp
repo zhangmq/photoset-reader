@@ -713,9 +713,10 @@ void ViewerModel::applyFit()
 }
 
 //   换屏后**位置**归位（用户 2026-12-08 / issue #9）：
-//     · 向前翻 ⇒ 新一页的**顶部**（这一页是读完了才翻的，接着从上往下读）；
-//     · 向后翻 ⇒ 上一页的**底部**（退回去接着看它末尾）；
-//     · 横向一律回左端 —— 页宽通常不超视口，横向"读到哪"没有对应语义。
+//     · 向前翻 ⇒ 新一页的**左上角**（这一页是读完了才翻的，接着从头读）；
+//     · 向后翻 ⇒ 上一页的**右下角**（退回去接着看它尾巴）；
+//     · 横向与纵向**同一个规则**：`panX` / `panY` 都按 `m_dir` 取 0 或该方向的余量
+//       （2026-12-08 用户实测：只归位 y 不够，放大到左右也有余量时 x 会停在原位）。
 //   ★ 「锁定缩放」只锁 `zoom`，**不锁 pan**：以前锁定把 pan 一起原样带过去，于是从页尾
 //     翻到下一页还停在页尾（issue #9 报的就是这个）。锁定的语义是"别按 fit 重算倍率"，
 //     不是"冻结视图位置"。
@@ -724,9 +725,11 @@ void ViewerModel::placePanForNewScreen()
     const QImage img = geometryImage();
     if (img.isNull() || m_viewport.isEmpty()) return;
     const QSize full(qRound(img.width() * m_zoom), qRound(img.height() * m_zoom));
+    const qreal slackX = qMax(0, full.width() - m_viewport.width());
     const qreal slackY = qMax(0, full.height() - m_viewport.height());
-    setPanX(0.0);
-    setPanY(m_dir > 0 ? 0.0 : slackY);
+    const bool forward = m_dir > 0;
+    setPanX(forward ? 0.0 : slackX);
+    setPanY(forward ? 0.0 : slackY);
 }
 
 //   把 pan 夹回"当前 zoom × 视口"允许的范围内。
