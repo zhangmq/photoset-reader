@@ -404,7 +404,7 @@ Item {
             NavBtn {   // 切换速度（幻灯片间隔）：预设 + 自定义 + 加减速
                 id: intervalBtn
                 anchors.verticalCenter: parent.verticalCenter
-                visible: !root.webtoon   // 条漫里没有这个概念
+                //   ★ 条漫里**保留**：它现在控的是"滚动速度"（一屏用多久）
                 glyph: Theme.icInterval
                 //   ★ 说明"0 = 不设最小间隔"（用户 2026-11-03）：实际速度受解码 / 刷新率限制
                 tooltip: root.webtoon

@@ -248,6 +248,9 @@ public:
     qreal webtoonTotalH() const;
     qreal webtoonZoom() const { return m_wtScale; }
     void  setWebtoonZoom(qreal s);
+    //   条漫缩放的**唯一范围**：屏宽的 1/4 ～ 4 倍（用户 2026-12-08 定）
+    static constexpr qreal kWebtoonMinZoom = 0.25;
+    static constexpr qreal kWebtoonMaxZoom = 4.0;
     int   webtoonIndex() const;
     QObject *slot0() const { return m_slots[0]; }
     QObject *slot1() const { return m_slots[1]; }
@@ -263,6 +266,8 @@ public:
     Q_INVOKABLE void webtoonSeek(int item);
     //   条漫：按**屏的比例**滚动（↑↓ = 0.25，PgUp/PgDn = 1）
     Q_INVOKABLE void webtoonScrollStep(qreal screens);
+    //   条漫：倍率乘一个系数（滚轮 / +/-；连续，不是档位表）
+    Q_INVOKABLE void webtoonZoomBy(qreal factor);
     //   条漫存档：当前位置的"条目内**源像素** y" / 按它恢复（视口还没到就先记着）
     qreal webtoonItemOffsetPx() const;
     void  webtoonSeekOffset(int item, qreal srcOffsetPx);

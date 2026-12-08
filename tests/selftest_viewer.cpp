@@ -633,6 +633,21 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.webtoonScrollY()) < 0.5,
               QStringLiteral("⑫ 反向 ¼ 屏回到 0（实际 %1）").arg(vm.webtoonScrollY()));
 
+        //   ←→ = 按 index 精确跳一条（顶部对齐）；倍率下限 = 屏宽 1/4
+        vm.setWebtoonScrollY(0);
+        vm.webtoonSeek(1);
+        check(vm.cursor() == 1 && qAbs(vm.webtoonScrollY() - 400.0) < 1.0,
+              QStringLiteral("⑫ seek 到下一条 ⇒ cursor 1、滚动 400（实际 %1 / %2）")
+                  .arg(vm.cursor()).arg(vm.webtoonScrollY()));
+        vm.setWebtoonZoom(0.05);             // 低于下限 ⇒ 夹到 0.25
+        check(qAbs(vm.webtoonZoom() - 0.25) < 1e-6,
+              QStringLiteral("⑫ 列宽倍率下限 = 屏宽 1/4（实际 %1）").arg(vm.webtoonZoom()));
+        vm.webtoonZoomBy(1.1);
+        check(vm.webtoonZoom() > 0.25 && vm.webtoonZoom() < 0.3,
+              QStringLiteral("⑫ 倍率按 1.1 连续步进（实际 %1）").arg(vm.webtoonZoom()));
+        vm.setWebtoonZoom(1.0);
+        vm.setWebtoonScrollY(0);
+
         //   自动滚动：每帧推进（速度 = 一屏 / intervalMs）
         vm.setWebtoonScrollY(0);
         vm.setPlaying(true);

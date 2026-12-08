@@ -71,6 +71,8 @@ Item {
             case Qt.Key_Down:       ui.viewer.webtoonScrollStep(0.25);  return true
             case Qt.Key_PageUp:     ui.viewer.webtoonScrollStep(-1);    return true
             case Qt.Key_PageDown:   ui.viewer.webtoonScrollStep(1);     return true
+            case Qt.Key_Left:       ui.viewer.webtoonSeek(ui.viewer.cursor - 1); return true
+            case Qt.Key_Right:      ui.viewer.webtoonSeek(ui.viewer.cursor + 1); return true
             case Qt.Key_Space:      ui.viewer.togglePlaying();          return true
             case Qt.Key_I:          ui.viewer.osdVisible = !ui.viewer.osdVisible; return true
             case Qt.Key_F11:

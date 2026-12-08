@@ -29,9 +29,9 @@ QtObject {
         //   ⚠️ 序列名只能用 Qt 认得的：**`PgUp` / `PgDown`**，不是 `PageUp` / `PageDown`
         //     （后者 `QKeySequence::fromString` 解成无效键 ⇒ 快捷键从来没生效过，2026-12-08 实测）。
         { seq: "Left",      key: Qt.Key_Left,        label: qsTr("Previous page"),        group: qsTr("Browsing"),
-          wtSeq: "", wtLabel: "" },
+          wtSeq: "Left", wtLabel: qsTr("Previous image") },
         { seq: "Right",     key: Qt.Key_Right,       label: qsTr("Next page"),            group: qsTr("Browsing"),
-          wtSeq: "", wtLabel: "" },
+          wtSeq: "Right", wtLabel: qsTr("Next image") },
         { seq: "PgUp",      key: Qt.Key_PageUp,      label: qsTr("Previous page"),        group: qsTr("Browsing"),
           wtSeq: "PgUp", wtLabel: qsTr("Scroll up (one screen)") },
         { seq: "PgDown",    key: Qt.Key_PageDown,    label: qsTr("Next page"),            group: qsTr("Browsing"),

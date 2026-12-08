@@ -991,9 +991,16 @@ void ViewerModel::webtoonSeekOffset(int item, qreal srcOffsetPx)
 }
 
 //   列宽倍率（条漫）：只改列宽，位置按"条目 + 偏移"保持不动
+//   范围：**屏宽的 1/4**（用户 2026-12-08 定）～ 4 倍
+void ViewerModel::webtoonZoomBy(qreal factor)
+{
+    if (!(factor > 0)) return;
+    setWebtoonZoom(m_wtScale * factor);
+}
+
 void ViewerModel::setWebtoonZoom(qreal s)
 {
-    const qreal v = qBound(qreal(0.1), s, qreal(6.0));
+    const qreal v = qBound(kWebtoonMinZoom, s, qreal(4.0));
     if (qFuzzyCompare(v + 1.0, m_wtScale + 1.0)) return;
     m_wtScale = v;
     m_wtYsValid = false;               // 高度全变了 ⇒ 前缀和作废
@@ -1113,16 +1120,9 @@ void ViewerModel::zoomStep(int dir)
 {
     //   条漫：`zoom` 是列宽倍率 ⇒ 同一档位表当倍率用（0.25×…5×），只改列宽、不动 pan
     if (m_webtoon) {
-        static const qreal mult[] = {0.25, 0.33, 0.50, 0.67, 0.75, 1.00, 1.25, 1.50, 2.00, 3.00, 4.00};
-        const int n = int(sizeof(mult) / sizeof(mult[0]));
-        qreal target = m_wtScale;
-        if (dir > 0) {
-            for (int i = 0; i < n; ++i) if (mult[i] > m_zoom * 1.001) { target = mult[i]; break; }
-        } else {
-            for (int i = n - 1; i >= 0; --i) if (mult[i] < m_zoom * 0.999) { target = mult[i]; break; }
-        }
-        if (qFuzzyCompare(target, m_wtScale)) return;
-        setWebtoonZoom(target);
+        //   ★ 连续倍率而不是档位表（用户 2026-12-08："档位太少"）：
+        //     每按一次 ×1.1（与页模式滚轮同一手感），下限 = **屏宽的 1/4**。
+        webtoonZoomBy(dir > 0 ? 1.1 : (1.0 / 1.1));
         return;
     }
     static const qreal steps[] = {0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90, 1.00,
