@@ -81,12 +81,15 @@ namespace fetch {
 class WebtoonSlot : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(QImage image READ image NOTIFY changed)
-    Q_PROPERTY(qreal  y READ y NOTIFY changed)        // 窗口坐标（逻辑像素）
-    Q_PROPERTY(qreal  h READ h NOTIFY changed)        // 显示高度（逻辑像素）
-    Q_PROPERTY(qreal  zoom READ zoom NOTIFY changed)  // 设备像素/源像素（每条可能不同）
-    Q_PROPERTY(int    index READ index NOTIFY changed) // 条目下标（-1 = 空槽）
-    Q_PROPERTY(bool   used READ used NOTIFY changed)
+    //   ★ **每个属性各带一个 changed 信号**（2026-12-08）：滚动时 `y` 每帧都在变，
+    //     若所有属性共用一个信号，QML 的 `sourceImage` 绑定也会跟着重算 ⇒ 每帧把同一张图
+    //     再赋一次（格式转换 + 重传纹理），就是"滚动卡顿 + 闪"的来源。
+    Q_PROPERTY(QImage image READ image NOTIFY imageChanged)
+    Q_PROPERTY(qreal  y READ y NOTIFY yChanged)        // 窗口坐标（逻辑像素）
+    Q_PROPERTY(qreal  h READ h NOTIFY yChanged)        // 显示高度（逻辑像素）
+    Q_PROPERTY(qreal  zoom READ zoom NOTIFY zoomChanged)  // 设备像素/源像素（每条可能不同）
+    Q_PROPERTY(int    index READ index NOTIFY indexChanged) // 条目下标（-1 = 空槽）
+    Q_PROPERTY(bool   used READ used NOTIFY indexChanged)
 public:
     explicit WebtoonSlot(QObject *parent = nullptr) : QObject(parent) {}
     QImage image() const { return m_image; }
@@ -97,17 +100,31 @@ public:
     bool   used() const { return m_index >= 0; }
     void setTile(int index, const QImage &img, qreal y, qreal h, qreal zoom)
     {
-        m_index = index; m_image = img; m_y = y; m_h = h; m_zoom = zoom;
-        emit changed();
+        const bool idxNew  = (index != m_index);
+        //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
+        const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
+        const bool geomNew = idxNew || !qFuzzyCompare(m_y + 1.0, y + 1.0)
+                             || !qFuzzyCompare(m_h + 1.0, h + 1.0);
+        const bool zoomNew = idxNew || !qFuzzyCompare(m_zoom + 1.0, zoom + 1.0);
+        if (imgNew)  { m_image = img;  emit imageChanged(); }
+        if (geomNew) { m_y = y; m_h = h; emit yChanged(); }
+        if (zoomNew) { m_zoom = zoom; emit zoomChanged(); }
+        if (idxNew)  { m_index = index; emit indexChanged(); }
     }
     void clear()
     {
         if (m_index < 0 && m_image.isNull()) return;
         m_index = -1; m_image = QImage(); m_y = m_h = 0; m_zoom = 1;
-        emit changed();
+        emit imageChanged();
+        emit yChanged();
+        emit zoomChanged();
+        emit indexChanged();
     }
 signals:
-    void changed();
+    void imageChanged();
+    void yChanged();
+    void zoomChanged();
+    void indexChanged();
 private:
     QImage m_image;
     qreal  m_y = 0, m_h = 0, m_zoom = 1;
@@ -640,6 +657,8 @@ private:
     mutable QVector<qreal> m_wtYs;
     mutable bool           m_wtYsValid = false;
     void webtoonEnsureYs() const;
+    //   可见区间首条目（前缀和二分）：滚动时不再从头扫全表
+    int  webtoonFirstVisible(qreal top) const;
     static constexpr int kSlotCount = 4;
     WebtoonSlot *m_slots[kSlotCount] = { nullptr, nullptr, nullptr, nullptr };
     //   列宽（逻辑像素）= 视口宽 × zoom

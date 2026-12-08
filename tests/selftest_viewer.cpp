@@ -612,6 +612,22 @@ int runViewerSelfTest(const QString &realDir)
         check(vm.webtoonIndex() == 1,
               QStringLiteral("⑫ 滚过 400 ⇒ 当前条目变第 1 条（实际 %1）").arg(vm.webtoonIndex()));
 
+        //   ★ 条漫里 OSD 只讲**当前条目**（不进双幅那套"两列"逻辑）
+        vm.setDoublePage(true);
+        vm.setWebtoon(true);
+        vm.setWebtoonScrollY(0);
+        {
+            const QVariantList cols = vm.osdRows();
+            check(cols.size() == 1,
+                  QStringLiteral("⑫ 条漫 OSD 只有一列（双幅进入也是；实际 %1）").arg(cols.size()));
+        }
+        vm.setWebtoon(false);
+        vm.setDoublePage(false);
+        check(waitUntil([&] { return vm.cursor() == 0; }, 20000),
+              QStringLiteral("⑫ 回到单幅"));
+        vm.setWebtoon(true);                 // 后面的断言都在条漫里跑
+        vm.setWebtoonScrollY(0);
+
         //   到底：1200 - 视口 200 = 1000
         vm.setWebtoonScrollY(99999);
         check(qAbs(vm.webtoonScrollY() - 1000.0) < 0.5,

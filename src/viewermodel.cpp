@@ -909,13 +909,35 @@ void ViewerModel::setWebtoonScrollY(qreal y)
     const qreal offPx = (k > 0) ? inItem / k : 0.0;        // 换回**源像素**
 
     const int oldItem = m_pos;
+    const qreal oldTop = webtoonScrollY();
     m_pos = item;
     m_wtOffsetPx = offPx;
     recalcSlots();
     emit webtoonScrollYChanged();
     //   顶栏（文件名 / 进度）与 OSD 都以位置为准 ⇒ 跨条目时通知一次
     if (item != oldItem) emit currentChanged();
-    reconcile();                    // 滚动 ⇒ 解码窗口跟着换（旧的备好就释放）
+    //   ★ 解码窗口只在**可见集合变了**才重拍：`reconcile()` 要遍历条目表 / 算并发上限，
+    //     每帧跑一次就是自动滚动时的卡顿源（2026-12-08）。
+    const int oldFirst = qMax(0, webtoonFirstVisible(oldTop));
+    const int newFirst = qMax(0, webtoonFirstVisible(v));
+    if (oldFirst != newFirst || item != oldItem)
+        reconcile();
+}
+
+//   可见区间的首条目：前缀和二分（`m_wtYs` 单调）。没有可见条目 ⇒ -1
+int ViewerModel::webtoonFirstVisible(qreal top) const
+{
+    webtoonEnsureYs();
+    const int n = m_seq ? m_seq->count() : 0;
+    if (n <= 0 || m_wtYs.size() < n + 1) return -1;
+    int lo = 0, hi = n - 1, item = 0;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (m_wtYs.at(mid) <= top) { item = mid; lo = mid + 1; }
+        else hi = mid - 1;
+    }
+    //   `item` 的顶边 <= top；它自己可能已经整条滚过去了 ⇒ 不加判断，调用方按"底边 > top"过滤
+    return item;
 }
 
 //   窗口里"该画的那几条"摊到固定槽位（只算可见的，不加余量）
@@ -930,9 +952,10 @@ void ViewerModel::recalcSlots()
     const qreal top = webtoonScrollY();
     const qreal bottom = top + vh;
 
+    const int start = qMax(0, webtoonFirstVisible(top));
     int slot = 0;
-    qreal y = 0;
-    for (int i = 0; i < m_seq->count() && slot < kSlotCount; ++i) {
+    qreal y = webtoonItemY(start);
+    for (int i = start; i < m_seq->count() && slot < kSlotCount; ++i) {
         const qreal h = webtoonItemH(i);
         if (y + h > top && y < bottom) {
             const QSize sz = m_seq->at(i).size;
@@ -2029,7 +2052,10 @@ QVariantList ViewerModel::osdRows()
 {
     QVariantList cols;
     if (!m_seq || m_seq->count() <= 0) return cols;
-    const QVector<int> items = screenItems(screenStart(m_pos));
+    //   ★ 条漫：OSD 只讲**当前条目**（窗口顶部那一条）—— 不进双幅那套"两列"逻辑，
+    //     从单幅还是双幅进都一样（用户 2026-12-08 明确）。
+    const QVector<int> items = m_webtoon ? QVector<int>{ cursor() }
+                                         : screenItems(screenStart(m_pos));
     for (int idx : items) {
         const QVariantList col = osdColumn(idx);
         if (col.isEmpty()) continue;
