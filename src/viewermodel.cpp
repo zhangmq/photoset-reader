@@ -609,9 +609,58 @@ void ViewerModel::setIntervalMs(int ms)
 
 // ══ 视图态（viewer 领域）：fit 只是命令，状态只有 zoom + pan ════════════════
 //   几何全部走 `gpuscale`（`zoomForFit` / `panForAnchoredZoom` / `makePlan`），本类只持有状态。
-QImage ViewerModel::geometryImage() const
+//   重算每个条目在窗口里的**可见切片**（几何**只有这一处**；QML 照着摆）。
+//   `x/y/w/h` 逻辑像素（窗口坐标）；`panX/panY` 设备像素（= 切片在缩放后图像里的起点，
+//   与 `GpuScalerItem::pan*` 同一口径）。看不见的条目 ⇒ 宽高为 0。
+void ViewerModel::recalcTiles()
 {
-    return !m_imageA.isNull() ? m_imageA : m_imageB;
+    for (int i = 0; i < 2; ++i) {
+        m_tile[i] = TileGeom{};
+        const QImage img = (i == 0) ? m_imageA : m_imageB;
+        if (img.isNull() || m_viewport.isEmpty() || !(m_zoom > 0)) continue;
+        const QSize  c   = canvasSize();
+        const qreal  dpr = (m_dpr > 0) ? m_dpr : 1.0;
+        const qreal  k   = m_zoom / dpr;              // 源像素 → 逻辑像素
+        const qreal  cw  = c.width() * k, ch = c.height() * k;
+        const qreal  w   = img.width() * k, h = img.height() * k;
+        //   成对时：A 在左，B 接在 A 右边（A 是空位 ⇒ B 占右半，空位仍占一半）
+        const qreal  cx  = (i == 0) ? 0.0 : (m_imageA.isNull() ? cw / 2 : m_imageA.width() * k);
+        const qreal  winW = m_viewport.width() / dpr, winH = m_viewport.height() / dpr;
+        const qreal  offX = qMax<qreal>(0, (winW - cw) / 2);   // 画布比窗口小 ⇒ 居中
+        const qreal  offY = qMax<qreal>(0, (winH - ch) / 2);
+        const qreal  sx  = offX + cx - m_panX / dpr;
+        const qreal  sy  = offY + (ch - h) / 2 - m_panY / dpr; // 成对时按画布高垂直居中
+        const qreal  l = qMax<qreal>(0, sx), t = qMax<qreal>(0, sy);
+        const qreal  r = qMin<qreal>(winW, sx + w), b = qMin<qreal>(winH, sy + h);
+        if (r - l < 0.5 || b - t < 0.5) continue;
+        m_tile[i].x = l;
+        m_tile[i].y = t;
+        m_tile[i].w = r - l;
+        m_tile[i].h = b - t;
+        m_tile[i].panX = (l - sx) * dpr;
+        m_tile[i].panY = (t - sy) * dpr;
+    }
+    emit tilesChanged();
+}
+
+//   画布尺寸（源像素口径，还没乘 zoom）：**双幅 = 两页拼成一张画布**。
+//     · 单幅 = 那一条；
+//     · 双幅 = 宽相加、高取大（两页不等高时按高的那个当画布，各自垂直居中）；
+//     · 双幅但只有一页有图（另一格是坏的 / 还没到）= **空位照样占一半**，
+//       否则有图那页会突然占满整幅（设计：坏的那一格留空，另一页不失位）。
+//   ★ 用户 2026-12-08：双幅必须当成**一个画布**一起缩放/拖拽 —— 以前按"半宽的盒子"
+//     分别算，两页各自夹在自己的半幅里，永远拼不到一起（看着就是"两张分开的"）。
+QSize ViewerModel::canvasSize() const
+{
+    const QSize a = m_imageA.size();
+    const QSize b = m_imageB.size();
+    if (a.isEmpty() && b.isEmpty()) return QSize();
+    const bool twoUp = (m_layout == app::Layout::Double) && m_keyCount > 1;
+    if (a.isEmpty() || b.isEmpty()) {
+        const QSize one = a.isEmpty() ? b : a;
+        return twoUp ? QSize(one.width() * 2, one.height()) : one;
+    }
+    return QSize(a.width() + b.width(), qMax(a.height(), b.height()));
 }
 
 void ViewerModel::setFitMode(int m)
@@ -629,6 +678,7 @@ void ViewerModel::setZoom(qreal v)
     if (!(v > 0) || qFuzzyCompare(m_zoom, v)) return;
     m_zoom = v;
     emit zoomChanged();
+    recalcTiles();
 }
 
 void ViewerModel::setPanX(qreal v)
@@ -636,6 +686,7 @@ void ViewerModel::setPanX(qreal v)
     if (qFuzzyCompare(m_panX, v)) return;
     m_panX = v;
     emit panChanged();
+    recalcTiles();
 }
 
 void ViewerModel::setPanY(qreal v)
@@ -643,6 +694,7 @@ void ViewerModel::setPanY(qreal v)
     if (qFuzzyCompare(m_panY, v)) return;
     m_panY = v;
     emit panChanged();
+    recalcTiles();
 }
 
 void ViewerModel::setZoomLocked(bool on)
@@ -703,13 +755,14 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
     //     但 VM 里若留着越界的 pan，拖拽第一次就会把"差量"一次性补出来 = **画面跳变**
     //     （用户 2026-11-03 报的"放大后切换窗口再拖，画面会跳"就是这个）。
     clampPan();
+    recalcTiles();                // 视口 / dpr 变了 ⇒ 切片几何与居中偏移都变了
 }
 
 void ViewerModel::applyFit()
 {
-    const QImage img = geometryImage();
-    if (img.isNull() || m_viewport.isEmpty()) return;
-    const qreal z = gpuscale::zoomForFit(img.size(), m_viewport, gpuscale::Fit(m_fitMode));
+    const QSize c = canvasSize();
+    if (c.isEmpty() || m_viewport.isEmpty()) return;
+    const qreal z = gpuscale::zoomForFit(c, m_viewport, gpuscale::Fit(m_fitMode));
     m_freeZoom = false;
     setZoom(z);
     setPanX(0.0);
@@ -726,9 +779,9 @@ void ViewerModel::applyFit()
 //     不是"冻结视图位置"。
 void ViewerModel::placePanForNewScreen()
 {
-    const QImage img = geometryImage();
-    if (img.isNull() || m_viewport.isEmpty()) return;
-    const QSize full(qRound(img.width() * m_zoom), qRound(img.height() * m_zoom));
+    const QSize c = canvasSize();
+    if (c.isEmpty() || m_viewport.isEmpty()) return;
+    const QSize full(qRound(c.width() * m_zoom), qRound(c.height() * m_zoom));
     const qreal slackX = qMax(0, full.width() - m_viewport.width());
     const qreal slackY = qMax(0, full.height() - m_viewport.height());
     const bool forward = m_dir > 0;
@@ -742,9 +795,9 @@ void ViewerModel::placePanForNewScreen()
 //   ⚠️ 单位：`m_zoom` 与 `m_viewport` 都是**设备像素** ⇒ 这里的 slack 也是设备像素。
 void ViewerModel::clampPan()
 {
-    const QImage img = geometryImage();
-    if (img.isNull() || m_viewport.isEmpty()) return;
-    const QSize full(qRound(img.width() * m_zoom), qRound(img.height() * m_zoom));
+    const QSize c = canvasSize();
+    if (c.isEmpty() || m_viewport.isEmpty()) return;
+    const QSize full(qRound(c.width() * m_zoom), qRound(c.height() * m_zoom));
     const qreal slackX = qMax(0, full.width() - m_viewport.width());
     const qreal slackY = qMax(0, full.height() - m_viewport.height());
     setPanX(qBound(qreal(0), m_panX, slackX));
@@ -753,9 +806,9 @@ void ViewerModel::clampPan()
 
 void ViewerModel::panBy(qreal dx, qreal dy)
 {
-    const QImage img = geometryImage();
-    if (img.isNull() || m_viewport.isEmpty()) return;
-    const QSize full(qRound(img.width() * m_zoom), qRound(img.height() * m_zoom));
+    const QSize c = canvasSize();
+    if (c.isEmpty() || m_viewport.isEmpty()) return;
+    const QSize full(qRound(c.width() * m_zoom), qRound(c.height() * m_zoom));
     const qreal slackX = qMax(0, full.width() - m_viewport.width());
     const qreal slackY = qMax(0, full.height() - m_viewport.height());
     // 先把旧 pan 夹回当前范围，再叠加本次位移 ⇒ 不会"空走一段"
@@ -771,12 +824,12 @@ void ViewerModel::panBy(qreal dx, qreal dy)
 void ViewerModel::zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY)
 {
     if (!(factor > 0)) return;
-    const QImage img = geometryImage();
-    if (img.isNull() || m_viewport.isEmpty()) return;
+    const QSize c = canvasSize();
+    if (c.isEmpty() || m_viewport.isEmpty()) return;
     const qreal oldZoom = m_zoom;
     const qreal newZoom = qBound(qreal(0.02), oldZoom * factor, qreal(64.0));
     if (qFuzzyCompare(newZoom, oldZoom)) return;
-    const QPointF np = gpuscale::panForAnchoredZoom(img.size(), m_viewport, oldZoom, newZoom,
+    const QPointF np = gpuscale::panForAnchoredZoom(c, m_viewport, oldZoom, newZoom,
                                                     m_panX, m_panY,
                                                     anchorX * m_dpr, anchorY * m_dpr);
     m_freeZoom = true;              // 只有 **zoom** 变化才让 fit 让位
@@ -810,8 +863,8 @@ void ViewerModel::zoomStep(int dir)
 void ViewerModel::zoomToRatio(qreal ratio)
 {
     if (!(ratio > 0)) return;
-    const QImage img = geometryImage();
-    if (img.isNull() || m_viewport.isEmpty()) return;
+    const QSize c = canvasSize();
+    if (c.isEmpty() || m_viewport.isEmpty()) return;
     m_freeZoom = true;
     setZoom(qBound(qreal(0.02), ratio, qreal(64.0)));
     setPanX(0);
@@ -1521,6 +1574,7 @@ void ViewerModel::updateDisplay(int start, const QVector<int> &items)
     if (screenChanged) {
         if (!m_zoomLocked) applyFit();
         placePanForNewScreen();
+        recalcTiles();
     }
 }
 

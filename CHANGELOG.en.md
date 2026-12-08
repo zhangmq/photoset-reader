@@ -14,11 +14,11 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Fixed
 
-- **Turning the page with zoom locked kept the previous page's scroll position** ([#9](https://github.com/zhangmq/photoset-reader/issues/9)):
-  after reading to the bottom, the next page also opened at the bottom. "Lock zoom" used to keep
-  both `zoom` **and** `pan`; the lock now only keeps the zoom level and the position follows the turn
-  direction — **forward lands at the top-left, backward at the bottom-right** (same rule on both axes).
-  With the lock off, fit still recomputes the zoom and the position still follows the direction.
+- **Double-page mode did not treat the pair as one canvas**: each page sat in its own half-width box,
+  so zooming and panning kept each page clamped inside its own half and the two never slid together.
+  They are now **stitched into a single canvas** (widths summed, height = max), and fit / zoom / pan all
+  work on that canvas: at high zoom the left page slides out and the right one comes in. An empty slot
+  still keeps its half.
 - **Turning the page with zoom locked kept the previous page's scroll position** ([#9](https://github.com/zhangmq/photoset-reader/issues/9)):
   after reading to the bottom, the next page also opened at the bottom. "Lock zoom" used to keep
   both `zoom` **and** `pan`; the lock now only keeps the zoom level and the position follows the turn
