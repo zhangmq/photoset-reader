@@ -712,6 +712,23 @@ void ViewerModel::applyFit()
     setPanY(0.0);
 }
 
+//   换屏后**位置**归位（用户 2026-12-08 / issue #9）：
+//     · 向前翻 ⇒ 新一页的**顶部**（这一页是读完了才翻的，接着从上往下读）；
+//     · 向后翻 ⇒ 上一页的**底部**（退回去接着看它末尾）；
+//     · 横向一律回左端 —— 页宽通常不超视口，横向"读到哪"没有对应语义。
+//   ★ 「锁定缩放」只锁 `zoom`，**不锁 pan**：以前锁定把 pan 一起原样带过去，于是从页尾
+//     翻到下一页还停在页尾（issue #9 报的就是这个）。锁定的语义是"别按 fit 重算倍率"，
+//     不是"冻结视图位置"。
+void ViewerModel::placePanForNewScreen()
+{
+    const QImage img = geometryImage();
+    if (img.isNull() || m_viewport.isEmpty()) return;
+    const QSize full(qRound(img.width() * m_zoom), qRound(img.height() * m_zoom));
+    const qreal slackY = qMax(0, full.height() - m_viewport.height());
+    setPanX(0.0);
+    setPanY(m_dir > 0 ? 0.0 : slackY);
+}
+
 //   把 pan 夹回"当前 zoom × 视口"允许的范围内。
 //   `panBy` 里也夹，但那是**拖拽时**才夹；窗口/dpr 变化后不夹的话，VM 状态与渲染结果不一致
 //   （渲染侧 makePlan 会夹），下一次拖拽就会跳。
@@ -1489,8 +1506,15 @@ void ViewerModel::updateDisplay(int start, const QVector<int> &items)
     if (bChanged) emit imageBChanged();
     if (!imageChanged && !screenChanged && !metaChanged) return;
     emit currentChanged();
-    // 换画面 ⇒ 视图态复位（未锁定时按当前 fit 重算 zoom；锁定 ⇒ 保留 zoom/pan）
-    if (!m_zoomLocked && (imageChanged || screenChanged)) applyFit();
+    //   换画面 ⇒ 视图态复位：
+    //     · 未锁定：按当前 fit 重算 zoom；已锁定：**只保留 zoom**（不重算）。
+    //     · pan 两种情况下都按**翻页方向**归位（`placePanForNewScreen`）。
+    //   ★ 判据用 `screenChanged`（真的换了一屏），不用 `imageChanged`：同一屏里图晚到、
+    //     或密码重试后换了图，不该把用户已经滚到的位置打回顶部（旧实现会）。
+    if (screenChanged) {
+        if (!m_zoomLocked) applyFit();
+        placePanForNewScreen();
+    }
 }
 
 // ══ OSD 信息行（**按需读取**，无状态；用户 2026-10-21 定案）═════════════════

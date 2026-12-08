@@ -325,6 +325,73 @@ int runViewerSelfTest(const QString &realDir)
         }
     }
 
+    // ══ ⑧ 换屏后的位置：向前 ⇒ 页顶，向后 ⇒ 页底；「锁定缩放」只锁 zoom ══
+    //   issue #9：锁定缩放后翻页，新一页还停在同一位置（读到页尾 ⇒ 下一页也显示页尾）。
+    //   根因 = 锁定把 `pan` 一起原样带过去了。这里钉住三件事：
+    //     · 锁定后 zoom 不变（0.5 而不是 fit 出来的 0.25）；
+    //     · 向前翻 ⇒ pan 回到页顶；向后翻 ⇒ pan 到页底；
+    //     · 未锁定时 zoom 仍按 fit 重算，pan 同样按方向归位。
+    {
+        const QString rootC = tmp.filePath(QStringLiteral("pan"));
+        //   p0 400×800 ⇒ 适应宽度 zoom 0.5、纵向余量 200；p1 800×800 ⇒ 适应宽度 zoom 0.25。
+        //   用"锁定后仍是 0.5"来区分"锁住了 zoom"和"没锁、被 fit 重算成 0.25"。
+        const QSize sizes[3] = { QSize(400, 800), QSize(800, 800), QSize(400, 800) };
+        bool made = QDir().mkpath(rootC);
+        for (int i = 0; made && i < 3; ++i) {
+            QImage img(sizes[i], QImage::Format_RGB32);
+            img.fill(QColor::fromHsv((i * 80) % 360, 150, 190));
+            made = img.save(QStringLiteral("%1/p%2.png").arg(rootC).arg(i), "PNG");
+        }
+        check(made, QStringLiteral("⑧ 夹具：三张不同尺寸的图写入成功"));
+
+        Sequence sq;
+        //   ★ 先落成变量再断言：`check(expr, msg)` 的两个实参求值顺序未定义，
+        //     在 `msg` 里读 `sq.count()` 会读到扫描前的 0（日志会自相矛盾）。
+        const bool scanned = scanAll(sq, rootC);
+        const int  scannedCount = sq.count();
+        check(scanned && scannedCount == 3,
+              QStringLiteral("⑧ 夹具：扫描到 3 条（实际 %1）").arg(scannedCount));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);            // 设备像素 200×200
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑧ 第一屏上屏"));
+        vm.setFitMode(2);                          // 适应宽度
+        check(qAbs(vm.zoom() - 0.5) < 1e-6 && qAbs(vm.panY()) < 1e-6,
+              QStringLiteral("⑧ 适应宽度：zoom=0.5、位置在顶部（zoom %1，panY %2）")
+                  .arg(vm.zoom()).arg(vm.panY()));
+
+        // ① 锁定 + 向前翻：zoom 保留，位置回到**新一页顶部**
+        vm.setPanY(200);                           // 模拟已经读到页尾
+        vm.setZoomLocked(true);
+        vm.stepPage(+1);
+        check(waitUntil([&] { return vm.cursor() == 1; }, 30000),
+              QStringLiteral("⑧ 锁定 + 向前：翻到第 2 屏"));
+        check(qAbs(vm.zoom() - 0.5) < 1e-6,
+              QStringLiteral("⑧ 锁定保住 zoom（期望 0.5，实际 %1）").arg(vm.zoom()));
+        check(qAbs(vm.panY()) < 1e-6,
+              QStringLiteral("⑧ 锁定 + 向前：位置回到页顶（panY %1）").arg(vm.panY()));
+
+        // ② 锁定 + 向后翻：位置到**上一页底部**
+        vm.stepPage(-1);
+        check(waitUntil([&] { return vm.cursor() == 0; }, 30000),
+              QStringLiteral("⑧ 锁定 + 向后：退回第 1 屏"));
+        check(qAbs(vm.panY() - 200) < 1.0,
+              QStringLiteral("⑧ 锁定 + 向后：位置到页底（期望 200，实际 %1）").arg(vm.panY()));
+
+        // ③ 未锁定：zoom 由 fit 重算（0.25），位置同样按方向归位
+        vm.setPanY(200);
+        vm.setZoomLocked(false);
+        vm.stepPage(+1);
+        check(waitUntil([&] { return vm.cursor() == 1; }, 30000),
+              QStringLiteral("⑧ 未锁定 + 向前：翻到第 2 屏"));
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑧ 未锁定：zoom 按 fit 重算（期望 0.25，实际 %1）").arg(vm.zoom()));
+        check(qAbs(vm.panY()) < 1e-6,
+              QStringLiteral("⑧ 未锁定 + 向前：位置在页顶（panY %1）").arg(vm.panY()));
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
