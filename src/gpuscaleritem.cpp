@@ -4,6 +4,7 @@
 #include "gpuscale.h"
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QQuickWindow>
 #include <QtGui/rhi/qrhi.h>
 
@@ -100,11 +101,18 @@ void GpuScalerItem::setSourceImage(const QImage &img)
     // 上传口径：**RGBA8888 预乘**（2026-12-05 修正：以前是直通 alpha 且 shader 把 alpha 写成 1，
     //   ⇒ 带透明通道的图（图标 / 截图）被当成不透明画出来，透明处变黑边/脏边）。
     //   预乘是 Qt 场景图的硬要求（`qquickrhiitem.cpp`："expect pre-multiplied alpha"）。
-    //   解码侧已经把格式转成 `RGBA8888_Premultiplied`（工作线程做的，见 `ViewerModel::preload`）
-    //   ⇒ 这里通常**不再拷贝**；只有旁路（占位图 / 测试）才走到转换那一支。
+    //   ★ 诊断（`--log-level debug` 才打）：换源 = 一次格式转换 + 纹理上传，
+    //     滚动时的偶发卡顿常常就发生在这里（新一页进视口那一帧）。
+    QElapsedTimer upClock;
+    upClock.start();
     m_source = (img.format() == QImage::Format_RGBA8888_Premultiplied)
                    ? img
                    : img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    const qint64 upMs = upClock.nsecsElapsed() / 1000000;
+    if (upMs > 2)
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] source set %1x%2: %3ms (convert)").arg(img.width())
+                   .arg(img.height()).arg(upMs);
     //   ★ 有 alpha 才开混合：照片（无 alpha）保持原来的**不透明快路径**，
     //     图标 / 截图才让 Qt 给 SG 纹理加 alpha 通道并做预乘混合。
     setAlphaBlending(img.hasAlphaChannel());
