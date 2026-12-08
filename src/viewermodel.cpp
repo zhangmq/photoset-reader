@@ -470,7 +470,11 @@ void ViewerModel::onStatTick()
 
     int pending = 0;
     if (m_seq) {
-        for (int i : screenItems(screenStart(m_pos))) {
+        //   ★ 条漫没有"屏"：pending 要按**窗口里那几条**算（以前用页模式的 `screenItems`，
+        //     条漫里那只是"当前 index 所在的那一对"，并发上限算错）
+        const QVector<int> here = m_webtoon ? webtoonVisibleItems()
+                                            : screenItems(screenStart(m_pos));
+        for (int i : here) {
             if (!inLoopScope(i)) continue;
             if (isMissing(i)) continue;
             if (waitsPassword(i) && !passwordDeclined(i)) continue;
@@ -936,6 +940,7 @@ void ViewerModel::setWebtoonScrollY(qreal y)
 
     const int oldItem = m_pos;
     const qreal oldTop = webtoonScrollY();
+    if (item != oldItem) m_wtDir = (item > oldItem) ? +1 : -1;   // 预取份额按方向分
     m_pos = item;
     m_wtOffsetPx = offPx;
     recalcSlots();
@@ -964,6 +969,26 @@ int ViewerModel::webtoonFirstVisible(qreal top) const
     }
     //   `item` 的顶边 <= top；它自己可能已经整条滚过去了 ⇒ 不加判断，调用方按"底边 > top"过滤
     return item;
+}
+
+//   窗口里可见的条目（按顺序）。滚动方向、解码窗口、并发上限都用这一份。
+QVector<int> ViewerModel::webtoonVisibleItems() const
+{
+    QVector<int> vis;
+    if (!m_seq || m_seq->count() <= 0) return vis;
+    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
+    const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
+    const qreal top = webtoonScrollY();
+    const qreal bottom = top + vh;
+    const int start = qMax(0, webtoonFirstVisible(top));
+    qreal y = webtoonItemY(start);
+    for (int i = start; i < m_seq->count(); ++i) {
+        const qreal h = webtoonItemH(i);
+        if (y + h > top && y < bottom) vis << i;
+        if (y >= bottom) break;
+        y += h;
+    }
+    return vis;
 }
 
 //   窗口里"该画的那几条"摊到固定槽位（只算可见的，不加余量）
@@ -1080,6 +1105,7 @@ void ViewerModel::webtoonScrollStep(qreal screens)
 void ViewerModel::webtoonSeek(int item)
 {
     if (!m_webtoon || !m_seq) return;
+    if (item != m_pos) m_wtDir = (item > m_pos) ? +1 : -1;
     m_wtOffsetPx = 0;
     m_pos = qBound(0, item, qMax(0, m_seq->count() - 1));
     recalcSlots();
@@ -1332,20 +1358,17 @@ void ViewerModel::reconcile()
     if (m_webtoon) {
         QVector<int> order;
         QSet<int>    want;
-        const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-        const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
-        const qreal top = webtoonScrollY();
-        const qreal bottom = top + vh;
-        QVector<int> vis;
-        qreal y = 0;
-        for (int i = 0; i < n; ++i) {
-            const qreal h = webtoonItemH(i);
-            if (y + h > top && y < bottom) vis << i;
-            y += h;
-        }
+        const QVector<int> vis = webtoonVisibleItems();
         const int first = vis.isEmpty() ? m_pos : vis.first();
         const int last  = vis.isEmpty() ? first : vis.last();
-        for (int i = qMax(0, first - m_length); i <= qMin(n - 1, last + m_length); ++i) {
+        //   ★ 与页模式**同一条规则**：预取额度按**行进方向**分（前方多、后方只留保险）。
+        //     以前这里写成**对称 ±L** —— L=8 时一次要解 18 条、每条 25 MB，
+        //     CPU/内存一下子打满，滚动的长帧就是那么来的（2026-12-09）。
+        const int insurance = (m_length >= 4) ? qMax(1, m_length / 4) : 0;
+        const int ahead = m_length - insurance;
+        const int lo = (m_wtDir > 0) ? qMax(0, first - insurance) : qMax(0, first - ahead);
+        const int hi = (m_wtDir > 0) ? qMin(n - 1, last + ahead) : qMin(n - 1, last + insurance);
+        for (int i = lo; i <= hi; ++i) {
             const Sequence::Item &it = m_seq->at(i);
             if (m_missing.contains(i) || m_needsPassword.contains(i) || it.missing) continue;
             if (!inLoopScope(i)) continue;

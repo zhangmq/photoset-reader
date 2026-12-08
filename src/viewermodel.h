@@ -650,7 +650,8 @@ private:
     //      跟 QML 的 Flickable 同一口径，省一次换算）。
     bool   m_webtoon = false;
     qreal  m_wtScale = 1.0;
-    int    m_wtSpeedPx = 120;            // 条漫自动滚动：**逻辑像素/秒**              // 条漫：**列宽倍率**（1 = 满宽；与页模式 `m_zoom` 无关）
+    int    m_wtSpeedPx = 120;            // 条漫自动滚动：**逻辑像素/秒**
+    int    m_wtDir = +1;                 // 条漫滚动方向（+1 往下）：预取额度按它分前后
     qreal  m_wtOffsetPx = 0;             // 条漫：**条目内源像素 y**（页模式恒 0）——位置的一半
     qint64 m_wtLastMs = 0;               // 自动滚动：上一帧的时刻（算 dt）
     //   条漫条目前缀和（滚动是 O(log n)）；列宽 / 视口 / 序列一变就作废
@@ -659,6 +660,8 @@ private:
     void webtoonEnsureYs() const;
     //   可见区间首条目（前缀和二分）：滚动时不再从头扫全表
     int  webtoonFirstVisible(qreal top) const;
+    //   窗口里可见的条目（滚动方向、解码窗口、并发上限都用这一份）
+    QVector<int> webtoonVisibleItems() const;
     static constexpr int kSlotCount = 4;
     WebtoonSlot *m_slots[kSlotCount] = { nullptr, nullptr, nullptr, nullptr };
     //   列宽（逻辑像素）= 视口宽 × zoom
