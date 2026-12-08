@@ -258,7 +258,8 @@ Item {
                 id: prevBtn
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: Theme.icPrev
-                tooltip: qsTr("Previous page (←); hold for continuous rewind")
+                tooltip: root.webtoon ? qsTr("Scroll up one screen; hold to keep scrolling")
+                                      : qsTr("Previous page (←); hold for continuous rewind")
                 enabled: root.overlaysVisible && root.hasSource
                 onTriggered: root.prevRequested()          // 单击 = 一张
                 onPressedChanged: {                        // ★ 长按**对称**：连续后退（用户 2026-10-12）
@@ -274,7 +275,11 @@ Item {
             NavBtn {
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: root.playing ? Theme.icPause : Theme.icPlay
-                tooltip: root.playing ? qsTr("Pause slideshow (Space)") : qsTr("Play slideshow (Space)")
+                tooltip: root.webtoon
+                         ? (root.playing ? qsTr("Stop auto-scroll (Space)")
+                                         : qsTr("Start auto-scroll (Space)"))
+                         : (root.playing ? qsTr("Pause slideshow (Space)")
+                                         : qsTr("Play slideshow (Space)"))
                 enabled: root.overlaysVisible && root.hasSource
                 onTriggered: root.playToggled()
             }
@@ -282,7 +287,8 @@ Item {
                 id: nextBtn
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: Theme.icNext
-                tooltip: qsTr("Next page (→); hold for continuous fast-forward")
+                tooltip: root.webtoon ? qsTr("Scroll down one screen; hold to keep scrolling")
+                                      : qsTr("Next page (→); hold for continuous fast-forward")
                 enabled: root.overlaysVisible && root.hasSource
                 onTriggered: root.nextRequested()          // 单击 = 一张
                 onPressedChanged: {                        // 长按 = 连续快进（设计 §3.5）
@@ -401,8 +407,12 @@ Item {
                 visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: Theme.icInterval
                 //   ★ 说明"0 = 不设最小间隔"（用户 2026-11-03）：实际速度受解码 / 刷新率限制
-                tooltip: (root.intervalIsPreset ? qsTr("Speed: %1 ms").arg(root.intervalMs)
-                                                : qsTr("Speed: %1 ms (custom)").arg(root.intervalMs))
+                tooltip: root.webtoon
+                         ? (root.intervalIsPreset
+                            ? qsTr("Scroll speed: one screen per %1 ms").arg(root.intervalMs)
+                            : qsTr("Scroll speed: one screen per %1 ms (custom)").arg(root.intervalMs))
+                         : (root.intervalIsPreset ? qsTr("Speed: %1 ms").arg(root.intervalMs)
+                                                  : qsTr("Speed: %1 ms (custom)").arg(root.intervalMs))
                          + " · " + qsTr("no minimum (0 = fastest); limited by decoding and refresh rate")
                 enabled: root.overlaysVisible
                 onTriggered: intervalMenu.visible ? intervalMenu.close() : intervalMenu.open()

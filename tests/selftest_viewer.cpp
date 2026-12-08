@@ -621,10 +621,72 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.webtoonScrollY() - 800.0) < 0.5,
               QStringLiteral("⑫ seek 到第 2 条 ⇒ 800（实际 %1）").arg(vm.webtoonScrollY()));
 
-        //   退出：位置回到"当前条目"
+        //   ↑↓ = ¼ 屏；文件夹另给键（这里只验几何入口）
+        vm.setWebtoonScrollY(0);
+        vm.webtoonScrollStep(0.25);
+        check(qAbs(vm.webtoonScrollY() - 50.0) < 0.5,
+              QStringLiteral("⑫ ↑↓ 滚 ¼ 屏 = 50（实际 %1）").arg(vm.webtoonScrollY()));
+        vm.webtoonScrollStep(-0.25);
+        check(qAbs(vm.webtoonScrollY()) < 0.5,
+              QStringLiteral("⑫ 反向 ¼ 屏回到 0（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   自动滚动：每帧推进（速度 = 一屏 / intervalMs）
+        vm.setWebtoonScrollY(0);
+        vm.setPlaying(true);
+        check(vm.playing(), QStringLiteral("⑫ 条漫里能开自动滚动"));
+        vm.framePresented();
+        {
+            const qreal before = vm.webtoonScrollY();
+            QThread::msleep(30);
+            vm.framePresented();
+            check(vm.webtoonScrollY() > before + 0.5,
+                  QStringLiteral("⑫ 自动滚动推进了（%1 → %2）").arg(before).arg(vm.webtoonScrollY()));
+        }
+        vm.setPlaying(false);
+
+        //   退出：位置回到"当前条目"（先回到第 2 条）
+        vm.webtoonSeek(2);
         vm.setWebtoon(false);
         check(!vm.webtoon() && vm.cursor() == 2,
               QStringLiteral("⑫ 退出条漫 ⇒ 落在第 2 条（cursor %1）").arg(vm.cursor()));
+    }
+
+    // ══ ⑬ 条漫与页模式的视图态交接：zoom 口径不同，别互相污染 ══
+    {
+        const QString rootH = tmp.filePath(QStringLiteral("wt-handover"));
+        QDir().mkpath(rootH);
+        for (int i = 0; i < 2; ++i) {
+            QImage img(QSize(400, 800), QImage::Format_RGB32);
+            img.fill(Qt::darkCyan);
+            img.save(QStringLiteral("%1/h%2.png").arg(rootH).arg(i), "PNG");
+        }
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootH);
+        const int  n = sq.count();
+        check(scanned && n == 2, QStringLiteral("⑬ 夹具：2 条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑬ 第一屏上屏"));
+
+        vm.setZoom(0.75);                       // 页模式：绝对倍率 0.75
+        const qreal pageZoom = vm.zoom();
+        vm.setWebtoon(true);
+        check(qAbs(vm.zoom() - 1.0) < 1e-6,
+              QStringLiteral("⑬ 进条漫 ⇒ 倍率回到满宽 1.0（实际 %1）").arg(vm.zoom()));
+
+        //   条漫里改窗口大小：**不许**按 fit 重算倍率（那会把列宽按"适应窗口"算坏）
+        vm.setViewport(300, 300, 1.0);
+        check(qAbs(vm.zoom() - 1.0) < 1e-6,
+              QStringLiteral("⑬ 条漫里改窗口不改倍率（实际 %1）").arg(vm.zoom()));
+
+        vm.setPlaying(true);
+        vm.setWebtoon(false);
+        check(!vm.playing(), QStringLiteral("⑬ 退出条漫会停掉自动滚动"));
+        check(qAbs(vm.zoom() - pageZoom) < 1e-6,
+              QStringLiteral("⑬ 退出条漫 ⇒ 页模式倍率还原（%1 → %2）").arg(pageZoom).arg(vm.zoom()));
     }
 
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══

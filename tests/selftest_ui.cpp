@@ -600,10 +600,13 @@ int main(int argc, char *argv[])
                             .contains(QStringLiteral("Shortcut")))
                         ++created;
                 }
-                const int expected = sc->property("catalogSize").toInt();
-                check(expected > 0 && created == expected,
-                      QStringLiteral("⑤ ★ 清单 %1 条 == 实际创建 %2 个 Shortcut")
-                          .arg(expected).arg(created));
+                //   ★ 期望值 = `bindings` 的长度（条漫变体各多一条），不是清单条目数；
+                //     同时钉住"清单非空"，避免两边都是 0 的假绿。
+                const int expected = sc->property("bindingCount").toInt();
+                const int catalog  = sc->property("catalogSize").toInt();
+                check(catalog > 0 && expected >= catalog && created == expected,
+                      QStringLiteral("⑤ ★ 清单 %1 条 / 绑定 %2 条 == 实际创建 %3 个 Shortcut")
+                          .arg(catalog).arg(expected).arg(created));
             }
         }
 

@@ -255,6 +255,8 @@ public:
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
     //   条漫：滚到第 i 条顶部（时间轴 / 跳转用）
     Q_INVOKABLE void webtoonSeek(int item);
+    //   条漫：按**屏的比例**滚动（↑↓ = 0.25，PgUp/PgDn = 1）
+    Q_INVOKABLE void webtoonScrollStep(qreal screens);
     //   条漫存档：当前位置的"条目内**源像素** y" / 按它恢复（视口还没到就先记着）
     qreal webtoonItemOffsetPx() const;
     void  webtoonSeekOffset(int item, qreal srcOffsetPx);
@@ -337,7 +339,8 @@ public:
     int  loopMode() const { return int(m_loop); }
     void setLoopMode(int mode);                     // 写 = 换循环模式（不写盘；进沉浸视图回默认）
     QString currentName() const;
-    QString relativePath() const { return m_screenPath; }
+    //   条漫里"当前位置"是窗口顶部那一条 ⇒ 文件名 / 路径 / OSD 都跟它
+    QString relativePath() const { return m_webtoon ? relativePathOf(cursor()) : m_screenPath; }
     QString prevFolderName() const;
     QString nextFolderName() const;
     bool loading() const { return m_loading; }
@@ -598,6 +601,10 @@ private:
     //      跟 QML 的 Flickable 同一口径，省一次换算）。
     bool   m_webtoon = false;
     qreal  m_wtScrollY = 0;
+    qint64 m_wtLastMs = 0;               // 自动滚动：上一帧的时刻（算 dt）
+    //   进条漫前页模式的 zoom / 自由缩放状态：退出时原样还回去
+    qreal  m_zoomBeforeWebtoon = 1.0;
+    bool   m_freeZoomBeforeWebtoon = false;
     //   恢复用：视口还没推上来时先记着（列宽依赖视口），到 `setViewport` 再落
     int    m_wtPendingItem = -1;
     qreal  m_wtPendingOffset = 0;

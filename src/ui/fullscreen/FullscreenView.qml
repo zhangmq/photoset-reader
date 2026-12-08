@@ -489,8 +489,8 @@ Item {
         nextFolderName: ui.viewer ? ui.viewer.nextFolderName : ""
         zoomLocked: ui.viewer ? ui.viewer.zoomLocked : false
         windowFullscreen: ui.windowFullscreen
-        //   条漫模式下不显示 OSD（用户 2026-12-08：条漫里"当前图"不明确，信息面板没有意义）
-        osdVisible: (ui.viewer ? ui.viewer.osdVisible : false) && !root.webtoon
+        //   条漫也保留 OSD：位置仍是"条目 + 条目内偏移"，窗口顶部那一条 = 当前图
+        osdVisible: ui.viewer ? ui.viewer.osdVisible : false
         overlaysVisible: root.showUi
         previewEnabled: ui.previewStrip
         //   ★ 预览条的调度归它自己（用户 2026-11-06）：这里只把 viewer 交出去，
