@@ -14,6 +14,11 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Fixed
 
+- **Turning the page with zoom locked kept the previous page's scroll position** ([#9](https://github.com/zhangmq/photoset-reader/issues/9)):
+  after reading to the bottom, the next page also opened at the bottom. "Lock zoom" used to keep
+  both `zoom` **and** `pan`; the lock now only keeps the zoom level and the position follows the turn
+  direction — **forward lands at the top-left, backward at the bottom-right** (same rule on both axes).
+  With the lock off, fit still recomputes the zoom and the position still follows the direction.
 - **The desktop entry in the install tree pointed at the packaging staging path**: the CI tarball is
   built with `cmake --install --prefix dist`, so `Exec=` became `dist/bin/photoset-reader` (a relative
   path) and the menu entry always failed after extracting into `~/.local`. The tree now ships the bare
