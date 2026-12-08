@@ -200,6 +200,11 @@ Item {
             onWheel: (w) => {
                 root.wakeUi()
                 if (!ui.viewer) return
+                //   ★ Ctrl+滚轮 = 缩列宽（`zoom` 在条漫里是倍率）；不按 = 滚动
+                if (w.modifiers & Qt.ControlModifier) {
+                    ui.viewer.zoomStep(w.angleDelta.y > 0 ? +1 : -1)
+                    return
+                }
                 //   触控板的像素级滚动直接用；鼠标滚轮一格按 ~3 行算
                 const dy = (w.pixelDelta.y !== 0) ? w.pixelDelta.y : w.angleDelta.y * 0.6
                 ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy

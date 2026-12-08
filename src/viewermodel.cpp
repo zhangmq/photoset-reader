@@ -760,7 +760,14 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
     clampPan();
     recalcTiles();                // 视口 / dpr 变了 ⇒ 切片几何与居中偏移都变了
     if (m_webtoon) {              // 条漫：列宽跟着视口变 ⇒ 槽位重算
-        setWebtoonScrollY(m_wtScrollY);
+        if (m_wtPendingItem >= 0) {          // 存档恢复：视口到齐了才落位
+            const int   it = m_wtPendingItem;
+            const qreal off = m_wtPendingOffset;
+            m_wtPendingItem = -1;
+            webtoonSeekOffset(it, off);
+        } else {
+            setWebtoonScrollY(m_wtScrollY);
+        }
         recalcSlots();
         emit webtoonScrollYChanged();
         reconcile();
@@ -885,6 +892,34 @@ void ViewerModel::setWebtoon(bool on)
     reconcile();
 }
 
+//   当前条目内、滚动线以下的**源像素** y（存档用；与列宽/倍率无关 —— 换分辨率也能恢复）
+qreal ViewerModel::webtoonItemOffsetPx() const
+{
+    if (!m_webtoon || !m_seq || m_seq->count() <= 0) return 0;
+    const int i = webtoonIndex();
+    const qreal colW = webtoonColumnW();
+    if (colW <= 0) return 0;
+    const QSize sz = m_seq->at(i).size;
+    const qreal inItem = m_wtScrollY - webtoonItemY(i);
+    return (sz.isValid() && sz.width() > 0) ? inItem * qreal(sz.width()) / colW : inItem;
+}
+
+void ViewerModel::webtoonSeekOffset(int item, qreal srcOffsetPx)
+{
+    if (!m_seq || m_seq->count() <= 0) return;
+    item = qBound(0, item, m_seq->count() - 1);
+    const qreal colW = webtoonColumnW();
+    if (colW <= 0 || m_viewport.isEmpty()) {     // 视口还没到 ⇒ 先记着，`setViewport` 里再落
+        m_wtPendingItem = item;
+        m_wtPendingOffset = srcOffsetPx;
+        return;
+    }
+    m_wtPendingItem = -1;
+    const QSize sz = m_seq->at(item).size;
+    const qreal k = (sz.isValid() && sz.width() > 0) ? colW / qreal(sz.width()) : 1.0;
+    setWebtoonScrollY(webtoonItemY(item) + srcOffsetPx * k);
+}
+
 void ViewerModel::webtoonSeek(int item)
 {
     if (!m_webtoon || !m_seq) return;
@@ -977,6 +1012,20 @@ void ViewerModel::zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY)
 //   而不是按倍率连乘 —— 这样从 43%（fit）按一次“放大”会落到 50%，符合预期。
 void ViewerModel::zoomStep(int dir)
 {
+    //   条漫：`zoom` 是列宽倍率 ⇒ 同一档位表当倍率用（0.25×…5×），只改列宽、不动 pan
+    if (m_webtoon) {
+        static const qreal mult[] = {0.25, 0.33, 0.50, 0.67, 0.75, 1.00, 1.25, 1.50, 2.00, 3.00, 4.00};
+        const int n = int(sizeof(mult) / sizeof(mult[0]));
+        qreal target = m_zoom;
+        if (dir > 0) {
+            for (int i = 0; i < n; ++i) if (mult[i] > m_zoom * 1.001) { target = mult[i]; break; }
+        } else {
+            for (int i = n - 1; i >= 0; --i) if (mult[i] < m_zoom * 0.999) { target = mult[i]; break; }
+        }
+        if (qFuzzyCompare(target, m_zoom)) return;
+        setZoom(qBound(qreal(0.1), target, qreal(6.0)));
+        return;
+    }
     static const qreal steps[] = {0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90, 1.00,
                                   1.10, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00};
     const int n = int(sizeof(steps) / sizeof(steps[0]));
@@ -996,6 +1045,7 @@ void ViewerModel::zoomStep(int dir)
 void ViewerModel::zoomToRatio(qreal ratio)
 {
     if (!(ratio > 0)) return;
+    if (m_webtoon) { setZoom(qBound(qreal(0.1), ratio, qreal(6.0))); return; }
     const QSize c = canvasSize();
     if (c.isEmpty() || m_viewport.isEmpty()) return;
     m_freeZoom = true;

@@ -78,6 +78,8 @@ static int runProgressSelfTest()
     d.meta.depth = 5;
     d.meta.innerArchiveMaxMb = 512;
     d.meta.layout = 1;                                  // 双幅
+    d.meta.mode = 1;                                    // 条漫
+    d.meta.offset = 1234;                               // 条目内源像素 y
     d.meta.chain = seq.chainAt(cursor);
     d.meta.page = seq.pageAt(cursor);
     d.meta.done = cursor + 1;
@@ -95,6 +97,9 @@ static int runProgressSelfTest()
           QStringLiteral("② 头字段一致（title=%1）").arg(back.meta.title));
     check(back.meta.sourceKind == Sequence::Kind::Folder && back.meta.layout == 1,
           QStringLiteral("② 来源种类 / 版面一致（layout=%1）").arg(back.meta.layout));
+    check(back.meta.mode == 1 && back.meta.offset == 1234,
+          QStringLiteral("② 条漫模式 / 条目内偏移一致（mode=%1 offset=%2）")
+              .arg(back.meta.mode).arg(back.meta.offset));
     check(back.meta.chain == d.meta.chain && back.meta.page == d.meta.page,
           QStringLiteral("② 位置一致（链 %1 页 %2）")
               .arg(back.meta.chain.join(QLatin1Char('/'))).arg(back.meta.page));

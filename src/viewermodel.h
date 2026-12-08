@@ -255,6 +255,9 @@ public:
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
     //   条漫：滚到第 i 条顶部（时间轴 / 跳转用）
     Q_INVOKABLE void webtoonSeek(int item);
+    //   条漫存档：当前位置的"条目内**源像素** y" / 按它恢复（视口还没到就先记着）
+    qreal webtoonItemOffsetPx() const;
+    void  webtoonSeekOffset(int item, qreal srcOffsetPx);
     Q_INVOKABLE void applyFit();
     Q_INVOKABLE void panBy(qreal dx, qreal dy);
     //   ★ 加密压缩包（设计 22 §5.3）：用户提交了密码 ⇒ 把**所有"等密码"的结论**清掉再重取。
@@ -339,11 +342,12 @@ public:
     QString nextFolderName() const;
     bool loading() const { return m_loading; }
     bool screenNeedsPassword() const;               // 本屏有空着等密码的图（派生）
-    int  cursor() const { return m_cursor; }        // 上屏那一屏的起点（写 = 跳转）
+    //   条漫里没有"屏"：`cursor` / `currentPage` 就是**窗口顶部那一条**（顶栏进度、存档据此）
+    int  cursor() const { return m_webtoon ? webtoonIndex() : m_cursor; }
     void setCursor(int index) { jump(index); }
     int  itemCount() const { return m_seq ? m_seq->count() : 0; }
     int  totalPages() const { return itemCount(); } // 口径不变：按条目
-    int  currentPage() const { return m_cursor; }
+    int  currentPage() const { return cursor(); }
 
 Q_SIGNALS:
     void currentChanged();
@@ -594,6 +598,9 @@ private:
     //      跟 QML 的 Flickable 同一口径，省一次换算）。
     bool   m_webtoon = false;
     qreal  m_wtScrollY = 0;
+    //   恢复用：视口还没推上来时先记着（列宽依赖视口），到 `setViewport` 再落
+    int    m_wtPendingItem = -1;
+    qreal  m_wtPendingOffset = 0;
     static constexpr int kSlotCount = 4;
     WebtoonSlot *m_slots[kSlotCount] = { nullptr, nullptr, nullptr, nullptr };
     //   列宽（逻辑像素）= 视口宽 × zoom

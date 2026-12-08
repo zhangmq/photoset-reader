@@ -589,6 +589,19 @@ int runViewerSelfTest(const QString &realDir)
         check(vm.webtoonIndex() == 0,
               QStringLiteral("⑫ 视口顶部仍在第 0 条里（index %1）").arg(vm.webtoonIndex()));
 
+        //   存档口径：条目内**源像素** y（350 逻辑 / 0.5 倍 = 700 源像素）
+        check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0,
+              QStringLiteral("⑫ 条目内源像素偏移 = 700（实际 %1）").arg(vm.webtoonItemOffsetPx()));
+        vm.webtoonSeekOffset(0, 200);        // 恢复：第 0 条、源像素 200 ⇒ 滚动 100
+        check(qAbs(vm.webtoonScrollY() - 100.0) < 0.5,
+              QStringLiteral("⑫ 按偏移恢复 ⇒ 滚动 100（实际 %1）").arg(vm.webtoonScrollY()));
+        vm.setWebtoonScrollY(350);
+        vm.setZoom(2.0);                     // 列宽 400 ⇒ 每条 400×800（等比）
+        check(qAbs(vm.webtoonItemOffsetPx() - 350.0) < 1.0,
+              QStringLiteral("⑫ 倍率 2× 后同一位置 = 350 源像素（实际 %1）")
+                  .arg(vm.webtoonItemOffsetPx()));
+        vm.setZoom(1.0);
+
         //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
         vm.setWebtoonScrollY(420);
         check(vm.webtoonIndex() == 1,
