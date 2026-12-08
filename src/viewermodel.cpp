@@ -693,8 +693,12 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
     }
     m_viewport = vp;
     m_dpr = dpr;
-    // 视口变了（窗口/版面/dpr）：还没自由缩放、也没锁定 ⇒ 按当前 fit 重算
-    if (!m_freeZoom && !m_zoomLocked) applyFit();
+    //   视口变了（窗口/版面/dpr）：**还没自由缩放** ⇒ 按当前 fit 重算。
+    //   ★ 与「锁定缩放」**无关**（2026-12-08 修）：锁定的语义是"换页不重算倍率"，
+    //     不是"窗口大小变了也不管" —— 否则「适应宽度 / 适应高度」在改窗口大小后就不再
+    //     适应了（用户实测：放大窗口，图仍停在旧尺寸，两边留白）。
+    //     真·自由缩放（滚轮 / 档位改过 zoom）才让 fit 让位，保持用户定的那个倍率。
+    if (!m_freeZoom) applyFit();
     //   ★ **自由缩放/锁定时也要把 pan 夹回新范围**：渲染侧（`gpuscale::makePlan`）会自己夹，
     //     但 VM 里若留着越界的 pan，拖拽第一次就会把"差量"一次性补出来 = **画面跳变**
     //     （用户 2026-11-03 报的"放大后切换窗口再拖，画面会跳"就是这个）。

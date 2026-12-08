@@ -12,6 +12,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+### Fixed
+
+- **With zoom locked, resizing the window stopped "Fit width / Fit height" from re-fitting**: enlarging
+  the window left the image at its old size with empty margins. "Lock zoom" means "don't recompute the
+  zoom on page turns", not "ignore window resizes" — the check in `setViewport()` is now `!m_freeZoom`
+  only. A zoom the user set with the wheel or the zoom steps is still preserved across resizes.
+
 ## [0.1.0-beta.6] — 2026-12-05
 
 After `0.1.0-beta.5`: **the GPU scaling path no longer drops alpha** — images with a transparency
