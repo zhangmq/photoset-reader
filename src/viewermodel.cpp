@@ -76,6 +76,19 @@ ViewerModel::~ViewerModel()
 //   尺寸规则也变了（用户定）：有原图尺寸 ⇒ 等比装进 1920×1080；没有 ⇒ 1080×1080 方图。
 //   ★ 只读入参、不碰 `this` ⇒ 仍在**工作线程**里调（GUI 线程不做像素活）。
 
+//   ★ **解码专用线程池**（2026-12-09）：不能用 `QThreadPool::globalInstance()` ——
+//     缩略图预览走 `QtConcurrent::mapped`，用的也是那个池；两边共用会互相饿死
+//     （预览占满 ⇒ 解码排队 ⇒ 上屏等图）。这里给它自己一份，线程数与核数一致。
+static QThreadPool *decodePool()
+{
+    static QThreadPool *pool = [] {
+        auto *p = new QThreadPool;                      // 故意不析构（进程结束时随进程走）
+        p->setMaxThreadCount(qMax(2, QThread::idealThreadCount()));
+        return p;
+    }();
+    return pool;
+}
+
 // ══ 工作线程：加载并解码 → post 回主线程 ════════════════════════════════════
 //   只做三件：`imageread::load`（唯一解码实现）；**解码失败但字节在 ⇒ 画占位图**；
 //   解完把结果 post 回主线程。
@@ -119,7 +132,7 @@ void ViewerModel::preload(const Sequence::Item &imageMeta, int item)
             poster->target->onLoaded(epoch, item, image, passwordLevel, passwordUsed);
         }, Qt::QueuedConnection);
     });
-    QThreadPool::globalInstance()->start(job);
+    decodePool()->start(job);
 }
 
 //   设置里改「预取窗口」：**即时生效**，不重建 viewmodel、不重扫。
