@@ -100,6 +100,8 @@ void GpuScalerItem::setSourceImage(const QImage &img)
     // 上传口径：**RGBA8888 预乘**（2026-12-05 修正：以前是直通 alpha 且 shader 把 alpha 写成 1，
     //   ⇒ 带透明通道的图（图标 / 截图）被当成不透明画出来，透明处变黑边/脏边）。
     //   预乘是 Qt 场景图的硬要求（`qquickrhiitem.cpp`："expect pre-multiplied alpha"）。
+    //   解码侧已经把格式转成 `RGBA8888_Premultiplied`（工作线程做的，见 `ViewerModel::preload`）
+    //   ⇒ 这里通常**不再拷贝**；只有旁路（占位图 / 测试）才走到转换那一支。
     m_source = (img.format() == QImage::Format_RGBA8888_Premultiplied)
                    ? img
                    : img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);

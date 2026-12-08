@@ -557,6 +557,11 @@ int runViewerSelfTest(const QString &realDir)
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑫ 第一屏上屏"));
+        //   ★ 上传格式在**工作线程**就转好（GUI 线程不再整图 `convertToFormat`，
+        //     那是"新一页进入视口卡一下"的来源）
+        check(vm.imageA().format() == QImage::Format_RGBA8888_Premultiplied,
+              QStringLiteral("⑫ 解码结果已是上传格式（RGBA8888 预乘，实际 %1）")
+                  .arg(int(vm.imageA().format())));
 
         vm.setWebtoon(true);
         check(vm.webtoon(), QStringLiteral("⑫ 进入条漫模式"));
@@ -611,6 +616,17 @@ int runViewerSelfTest(const QString &realDir)
         vm.setWebtoonScrollY(420);
         check(vm.webtoonIndex() == 1,
               QStringLiteral("⑫ 滚过 400 ⇒ 当前条目变第 1 条（实际 %1）").arg(vm.webtoonIndex()));
+
+        //   ★ 槽位粘条目：滚动只挪位置，不换图 / 不换槽（换图 = 一次纹理上传 = 卡顿）
+        vm.setWebtoonScrollY(0);
+        {
+            const int idx0 = vm.slot0()->property("index").toInt();
+            const quint64 key0 = vm.slot0()->property("image").value<QImage>().cacheKey();
+            vm.setWebtoonScrollY(120);
+            check(vm.slot0()->property("index").toInt() == idx0
+                      && vm.slot0()->property("image").value<QImage>().cacheKey() == key0,
+                  QStringLiteral("⑫ 滚动只挪位置（槽位条目与图都不变）"));
+        }
 
         //   ★ 条漫里 OSD 只讲**当前条目**（不进双幅那套"两列"逻辑）
         vm.setDoublePage(true);

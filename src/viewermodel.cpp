@@ -102,6 +102,12 @@ void ViewerModel::preload(const Sequence::Item &imageMeta, int item)
         //   ★ 有字节、解不出图、也不是密码问题 ⇒ **占位图**（结论 = "这一条有图"）。
         //     只在这里做（工作线程）：GUI 线程不该为一张占位图刷几百万像素。
         if (image.isNull() && passwordLevel < 0 && r.hasBytes) image = placeholder::forScreen(meta.size);
+        //   ★ 上传口径在**工作线程**做好（2026-12-09，滚动卡顿）：`GpuScalerItem` 收到不是
+        //     `RGBA8888_Premultiplied` 的图会在 GUI 线程 `convertToFormat` 一次（一页
+        //     1500×2200 就是几个毫秒的整图拷贝）—— 那正是"新一页进入视口时卡一下"。
+        //     ⇒ 在这里转好，GUI 线程只做纹理上传。
+        if (!image.isNull() && image.format() != QImage::Format_RGBA8888_Premultiplied)
+            image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
         //   ★ 工作线程到此为止：只投递、不看任何共享标志。丢掉与否在主线程判。
         QMetaObject::invokeMethod(sink, [poster, epoch, item, image, passwordLevel, passwordUsed] {
             //   ★★ **第一步**：这份结果所属的那个 `ViewerModel` 还在不在？
@@ -953,9 +959,10 @@ void ViewerModel::recalcSlots()
     const qreal bottom = top + vh;
 
     const int start = qMax(0, webtoonFirstVisible(top));
-    int slot = 0;
+    struct Vis { int item; qreal y, h, zoom; };
+    QVector<Vis> vis;
     qreal y = webtoonItemY(start);
-    for (int i = start; i < m_seq->count() && slot < kSlotCount; ++i) {
+    for (int i = start; i < m_seq->count() && vis.size() < kSlotCount + 2; ++i) {
         const qreal h = webtoonItemH(i);
         if (y + h > top && y < bottom) {
             const QSize sz = m_seq->at(i).size;
@@ -963,12 +970,45 @@ void ViewerModel::recalcSlots()
             //   `GpuScalerItem::zoom` 是**设备像素/源像素**：列宽（设备）÷ 源宽
             const qreal z = (sz.isValid() && sz.width() > 0) ? (w * dpr) / qreal(sz.width())
                                                              : (w * dpr) / 1000.0;
-            m_slots[slot]->setTile(i, imageOf(i), y - top, h, z);
-            ++slot;
+            vis.append(Vis{ i, y - top, h, z });
         }
         y += h;
     }
-    for (; slot < kSlotCount; ++slot) m_slots[slot]->clear();
+
+    //   ★ **槽位粘条目**：还看得见的槽位**不动**（只挪 y），只有新进来的那条才占空槽。
+    //     按"从上到下"重新分配会让一条滑出时**所有槽位一起换图**（4 次纹理上传/帧），
+    //     那正是滚动时周期性的一下卡顿。`assigned` 必须按 `vis.size()` 开（以前写成
+    //     kSlotCount 是**越界写**，踩坏内存导致过整窗乱掉——2026-12-09 教训）。
+    QVector<int> assigned(vis.size(), -1);
+    bool taken[kSlotCount] = { false, false, false, false };
+    int  freeCount = kSlotCount;
+    for (int k = 0; k < kSlotCount; ++k) {
+        const int idx = m_slots[k]->index();
+        if (idx < 0) continue;
+        for (int v = 0; v < vis.size(); ++v) {
+            if (vis.at(v).item == idx) {
+                taken[k] = true;
+                assigned[v] = k;
+                --freeCount;
+                m_slots[k]->setPos(vis.at(v).y);
+                break;
+            }
+        }
+    }
+    for (int v = 0; v < vis.size() && freeCount > 0; ++v) {
+        if (assigned[v] >= 0) continue;
+        for (int k = 0; k < kSlotCount; ++k) {
+            if (taken[k]) continue;
+            taken[k] = true;
+            --freeCount;
+            assigned[v] = k;
+            const Vis &e = vis.at(v);
+            m_slots[k]->setTile(e.item, imageOf(e.item), e.y, e.h, e.zoom);
+            break;
+        }
+    }
+    for (int k = 0; k < kSlotCount; ++k)
+        if (!taken[k]) m_slots[k]->clear();
 }
 
 //   切模式：**只切开关**。位置是同一份（`m_pos` + 偏移），缩放各有各的基准 ⇒ 没有要同步的东西。
