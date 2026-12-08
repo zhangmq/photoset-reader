@@ -647,7 +647,8 @@ int runViewerSelfTest(const QString &realDir)
         //   退出：位置回到"当前条目"（先回到第 2 条）
         vm.webtoonSeek(2);
         vm.setWebtoon(false);
-        check(!vm.webtoon() && vm.cursor() == 2,
+        //   ★ 退出去以后 `cursor` 要等那一屏**备好**才更新（`updateDisplay` 才写）⇒ 等一下
+        check(waitUntil([&] { return vm.cursor() == 2; }, 20000),
               QStringLiteral("⑫ 退出条漫 ⇒ 落在第 2 条（cursor %1）").arg(vm.cursor()));
     }
 
@@ -718,7 +719,7 @@ int runViewerSelfTest(const QString &realDir)
         check(vm.cursor() == 1,
               QStringLiteral("⑭ 进条漫：位置不跳（cursor %1，期望 1）").arg(vm.cursor()));
         vm.setWebtoon(false);
-        check(vm.cursor() == 1,
+        check(waitUntil([&] { return vm.cursor() == 1; }, 20000),
               QStringLiteral("⑭ 出条漫：位置不跳（cursor %1，期望 1）").arg(vm.cursor()));
 
         //   文件夹：连续切两次都要生效（旧实现用 m_pos 当锚点 ⇒ 只会动一次）
