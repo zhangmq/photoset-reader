@@ -12,6 +12,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+### Fixed
+
+- **Turning the page with zoom locked kept the previous page's scroll position** ([#9](https://github.com/zhangmq/photoset-reader/issues/9)):
+  after reading to the bottom, the next page also opened at the bottom. "Lock zoom" used to keep
+  both `zoom` **and** `pan`; the lock now only keeps the zoom level, and the position follows the
+  turn direction — **forward goes to the top, backward goes to the bottom**. With the lock off,
+  fit still recomputes the zoom and the position still follows the direction. An in-place image
+  refresh (late arrival / password retry) no longer resets the position either.
+
 ## [0.1.0-beta.6] — 2026-12-05
 
 After `0.1.0-beta.5`: **the GPU scaling path no longer drops alpha** — images with a transparency
