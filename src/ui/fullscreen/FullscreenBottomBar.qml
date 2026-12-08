@@ -341,7 +341,7 @@ Item {
             NavBtn {   // 条漫（纵向连续）：整套 UI 的另一半（用户 2026-12-08）
                 id: webtoonBtn
                 anchors.verticalCenter: parent.verticalCenter
-                glyph: Theme.icFitHeight      // 纵向（条漫）
+                glyph: Theme.icWebtoon       // pan-vertical：与"适应高度"区分（用户 2026-12-08 选定）
                 tooltip: root.webtoon ? qsTr("Exit webtoon mode") : qsTr("Webtoon mode (vertical scroll)")
                 highlighted: root.webtoon
                 enabled: root.overlaysVisible && root.hasSource
