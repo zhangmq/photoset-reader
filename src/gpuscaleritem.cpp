@@ -64,21 +64,31 @@ public:
         }
         const QRhiRenderPassDescriptor *rp = rt->renderPassDescriptor();
         int drawn = 0;
+        qint64 midBytes = 0;
+        Q_UNUSED(midBytes);
         for (int i = 0; i < plans.size(); ++i) {
             if (!plans[i].valid() || surf[i].image.isNull())
-                continue;                       // 缺图：这一条先不画（图到了会再来一次）
+                continue;                       // 缺图/不可见：不画（图到了会再来一次）
+            ++drawn;
             m_pipes[i]->setSourceImage(surf[i].image);
             QRhiResourceUpdateBatch *rub = rhi()->nextResourceUpdateBatch();
             const bool ok = m_pipes[i]->prepare(cb, rub, plans[i],
                                               const_cast<QRhiRenderPassDescriptor *>(rp));
-            if (ok)
-                ++drawn;
+            if (ok) {
+                midBytes += qint64(m_pipes[i]->linearTextureSize().width())
+                                * m_pipes[i]->linearTextureSize().height() * 8
+                            + qint64(m_pipes[i]->hTextureSize().width())
+                                * m_pipes[i]->hTextureSize().height() * 8
+                                * (plans[i].useAR ? 3 : 1);
+            }
             else if (!m_canvasWarned) {
                 m_canvasWarned = true;
                 qCWarning(lcGpu).noquote()
                     << QStringLiteral("[gpu] canvas prepare failed: %1").arg(m_pipes[i]->error());
             }
         }
+        m_lastDrawn = drawn;
+        m_lastMidMb = midBytes / 1048576;
         if (drawn == 0) {                        // 一张都没有 ⇒ 清成透明
             m_pipe->clear(cb, rt);
             return;
@@ -131,7 +141,8 @@ public:
         struct RtLog {
             QElapsedTimer *c;
             QRhi *rhi;
-            int n, band;
+            int n, band;      // n = **真正画的张数**（不是清单条数）
+            qint64 mb = 0;    // 这一帧用到的中间纹理总量
             ~RtLog()
             {
                 if (qEnvironmentVariableIsSet("PHOTOSET_GPU_SYNC"))
@@ -139,11 +150,11 @@ public:
                 const qint64 us = c->nsecsElapsed() / 1000;
                 if (us > 3000)
                     qCDebug(lcGpu).noquote()
-                        << QStringLiteral("[gpu] render %1us (n=%2 band=%3 sync=%4)")
-                               .arg(us).arg(n).arg(band)
+                        << QStringLiteral("[gpu] render %1us (drawn=%2 mid=%3MB sync=%4)")
+                               .arg(us).arg(n).arg(mb)
                                .arg(qEnvironmentVariableIsSet("PHOTOSET_GPU_SYNC") ? 1 : 0);
             }
-        } rtLog{ &rtClock, rhi(), int(m_plans.size()), 0 };
+        } rtLog{ &rtClock, rhi(), m_lastDrawn, m_lastMidMb };
         //   ★ 画布模式先走（它不靠 `m_have` —— 图在清单里，可能一张都没有）
         if (m_canvasMode) {
             renderCanvas(cb, rt, m_surf, m_plans);
@@ -173,6 +184,8 @@ private:
     QVector<gpuscale::Plan> m_plans;
     QVector<gpuscale::Pipeline *> m_pipes;      // 每条一份（留存、只增不减）
     bool m_canvasMode = false;
+    int  m_lastDrawn = 0;      // 上一帧真正画的张数（诊断）
+    qint64 m_lastMidMb = 0;    // 上一帧中间纹理总量 MB（诊断）
     bool m_canvasWarned = false;
     bool m_have = false;
     bool m_sizeWarned = false;

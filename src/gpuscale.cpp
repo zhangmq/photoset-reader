@@ -313,6 +313,7 @@ Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const Imag
     Plan out = planCore(srcSize, full, target, srcLeftFull - im.dstRect.left(),
                         srcTopFull - im.dstRect.top(), im.srcRect.top(), im.srcRect.height(), p);
     out.dstRect = im.dstRect;        // 画在目标的这一块（四边形铺这一块）
+    //   缩小 ⇒ 趟序反过来（先垂直把行数降下来，再做水平）；放大保持"H 先"
     return out;
 }
 
