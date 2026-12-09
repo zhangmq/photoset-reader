@@ -102,6 +102,9 @@ public:
 
     // ── 全局默认（设置页写盘；不是当前阅读态）──
     Q_PROPERTY(int   fitMode       READ fitMode       WRITE setFitMode       NOTIFY fitModeChanged)
+    //   条漫自动滚动速度的**全局默认**（逻辑像素/秒）；当前值在 `ui.viewer.webtoonSpeed`
+    Q_PROPERTY(int   webtoonSpeedPx READ webtoonSpeedPx WRITE setWebtoonSpeedPx
+                                    NOTIFY webtoonSpeedPxChanged)
     Q_PROPERTY(int   defaultLayout READ defaultLayout WRITE setDefaultLayout NOTIFY defaultLayoutChanged)
     Q_PROPERTY(int   defaultLoop   READ defaultLoop   WRITE setDefaultLoop   NOTIFY defaultLoopChanged)
 
@@ -259,6 +262,10 @@ public:
 
     // ── 全局默认 ──
     int   fitMode() const;
+    int   webtoonSpeedPx() const;
+    void  setWebtoonSpeedPx(int v);
+    //   加速 / 减速：走**档位网格**（与 `stepSlideshowInterval` 同一套：加减速严格互逆）
+    Q_INVOKABLE void stepWebtoonSpeed(int dir);
     void  setFitMode(int m);
     int   defaultLayout() const;
     void  setDefaultLayout(int v);
@@ -306,6 +313,7 @@ Q_SIGNALS:
     void progressReadOnlyChanged();
     void notificationChanged();        // ★ 瞬时提示（浮层）
     void fitModeChanged();
+    void webtoonSpeedPxChanged();
     void defaultLayoutChanged();
     void defaultLoopChanged();
     void windowFullscreenChanged();

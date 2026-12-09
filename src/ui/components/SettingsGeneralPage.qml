@@ -91,6 +91,37 @@ Item {
         }
 
         SettingsRow {
+            label: qsTr("Webtoon auto-scroll speed")
+            description: qsTr("Logical pixels per second (independent of the slideshow interval)")
+            Row {
+                spacing: Theme.spaceXs
+                NumberField {
+                    value: ui.settingsDraft.webtoonSpeedPx
+                    from: 10           // 与 app::kMinWebtoonSpeedPx 一致
+                    to: 2000           // 与 app::kMaxWebtoonSpeedPx 一致
+                    step: 10
+                    suffix: "px/s"
+                    onEdited: function (v) { ui.settingsDraft.webtoonSpeedPx = v }
+                }
+                // 预设只做快速输入（与图像查看界面那个菜单的预设一致）
+                DropdownButton {
+                    label: qsTr("Presets")
+                    menuItems: [
+                        { text: "30px/s",  selected: ui.settingsDraft.webtoonSpeedPx === 30 },
+                        { text: "60px/s",  selected: ui.settingsDraft.webtoonSpeedPx === 60 },
+                        { text: "120px/s", selected: ui.settingsDraft.webtoonSpeedPx === 120 },
+                        { text: "200px/s", selected: ui.settingsDraft.webtoonSpeedPx === 200 },
+                        { text: "400px/s", selected: ui.settingsDraft.webtoonSpeedPx === 400 },
+                        { text: "800px/s", selected: ui.settingsDraft.webtoonSpeedPx === 800 }
+                    ]
+                    onItemTriggered: function (i) {
+                        ui.settingsDraft.webtoonSpeedPx = [30, 60, 120, 200, 400, 800][i]
+                    }
+                }
+            }
+        }
+
+        SettingsRow {
             label: qsTr("Timeline hover preview")
             description: qsTr("Show neighbouring pages above the progress bar while hovering it")
             Switch {

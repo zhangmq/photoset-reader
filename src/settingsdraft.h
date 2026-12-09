@@ -19,6 +19,8 @@ class SettingsDraft : public QObject
 
     Q_PROPERTY(int themeMode READ themeMode WRITE setThemeMode NOTIFY changed)
     Q_PROPERTY(int slideshowIntervalMs READ slideshowIntervalMs WRITE setSlideshowIntervalMs NOTIFY changed)
+    //   条漫自动滚动速度的默认值（逻辑像素/秒）
+    Q_PROPERTY(int webtoonSpeedPx READ webtoonSpeedPx WRITE setWebtoonSpeedPx NOTIFY changed)
     Q_PROPERTY(int fitMode READ fitMode WRITE setFitMode NOTIFY changed)
     Q_PROPERTY(int defaultLayout READ defaultLayout WRITE setDefaultLayout NOTIFY changed)
     Q_PROPERTY(int defaultLoop READ defaultLoop WRITE setDefaultLoop NOTIFY changed)
@@ -41,6 +43,7 @@ public:
 
     int themeMode() const { return m_settings.themeMode(); }
     int slideshowIntervalMs() const { return m_settings.intervalMs(); }
+    int webtoonSpeedPx() const { return m_settings.webtoonSpeedPx(); }
     int fitMode() const { return m_settings.defaultFitMode(); }
     int defaultLayout() const { return m_settings.defaultLayout(); }
     int defaultLoop() const { return m_settings.defaultLoop(); }
@@ -56,6 +59,7 @@ public:
 
     void setThemeMode(int v) { m_settings.setThemeMode(v); emit changed(); }
     void setSlideshowIntervalMs(int v) { m_settings.setIntervalMs(v); emit changed(); }
+    void setWebtoonSpeedPx(int v) { m_settings.setWebtoonSpeedPx(v); emit changed(); }
     void setFitMode(int v) { m_settings.setDefaultFitMode(v); emit changed(); }
     void setDefaultLayout(int v) { m_settings.setDefaultLayout(v); emit changed(); }
     void setDefaultLoop(int v) { m_settings.setDefaultLoop(v); emit changed(); }

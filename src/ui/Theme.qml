@@ -338,4 +338,6 @@ QtObject {
     readonly property string icFitHeight:  String.fromCodePoint(0xF084F)  // arrow-expand-vertical（适应高度）
     readonly property string icSinglePage: String.fromCodePoint(0xF0EB0)  // file-image-outline（单幅，用户选定）
     readonly property string icDoublePage: String.fromCodePoint(0xF14F7)  // book-open-variant（双幅）
+    //   条漫（Webtoon）模式（用户 2026-12-08 选定 pan-vertical：上下箭头 + 点 = 纵向"读下去"）
+    readonly property string icWebtoon:    String.fromCodePoint(0xF0BBE)
 }

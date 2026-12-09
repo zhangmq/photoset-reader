@@ -44,9 +44,16 @@ Item {
             shownKey = ""
             return
         }
-        shownKey = root.screenKey()
-        columns = ui.viewer.osdRows()
-        keyColumnWidth = measureKeyWidth(columns)
+        //   ★ **内容没变就不重建**（2026-12-08 卡顿调查）：每次 `imageAChanged` /
+        //     预取完成都会来一次刷新，而 OSD 的行**只跟位置/版面/总数**有关，与解码无关。
+        //     以前每次都整棵树重建（Repeater 全毁全建 + 描边文字重新栅格化）⇒ 条漫里
+        //     预取一连串完成时就是可感知的卡顿。
+        const k = root.screenKey()
+        if (k === root.shownKey && root.columns.length > 0)
+            return
+        root.shownKey = k
+        root.columns = ui.viewer.osdRows()
+        root.keyColumnWidth = measureKeyWidth(root.columns)
     }
     onOsdVisibleChanged: if (root.osdVisible) root.refresh()
     Component.onCompleted: if (root.osdVisible) root.refresh()
@@ -58,13 +65,18 @@ Item {
         interval: 40
         onTriggered: root.refresh()
     }
+    //   ★ **不 restart，只在没跑时启动**：条漫里条目可能 < 40 ms 就换一条，
+    //     每来一个信号就重起定时器 ⇒ 永远轮不到触发 ⇒ OSD 停在旧内容（实测"不跟随"）。
+    //     定时器到点时读的是**当时**的状态，所以不 restart 也不会漏。
     function schedule() {
-        if (root.osdVisible) refreshDebounce.restart()
+        if (root.osdVisible && !refreshDebounce.running) refreshDebounce.restart()
     }
     //   "这一屏长什么样"的标识：起点 + 位置数 + 版面（三个都在换屏/换版面时变）
     function screenKey() {
         if (!ui.viewer) return ""
+        //   再带上总数（换来源 / 扫描长进 ⇒ 进度分母变了）与语言（行文字是现拼的）
         return ui.viewer.cursor + "/" + ui.viewer.keyCount + "/" + ui.viewer.doublePage
+               + "/" + ui.viewer.count + "/" + Qt.locale().name
     }
 
     //   ★ 兜底轮询（**只在 OSD 显示期间跑**）：每 200ms 对一次"本屏起点"。
@@ -85,7 +97,7 @@ Item {
         //   ★ 语言一变就重读：OSD 的行是 `osdRows()` 在 JS 里**算出来的**（不是绑定），
         //     引擎重算 `qsTr` 绑定管不到它 ⇒ 不重读会一直停在旧语言（用户 2026-11-02 实测到）。
         target: ui
-        function onLanguageChanged() { root.refresh() }
+        function onLanguageChanged() { root.shownKey = ""; root.refresh() }
     }
 
     Connections {

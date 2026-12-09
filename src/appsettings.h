@@ -19,6 +19,9 @@ enum class Layout { Single = 0, Double = 1 };
 //   · 所以干脆放到 0：语义仍是"**间隔是下限**"（`到期 = 请求时刻 + 间隔`，到点没备好就等，
 //     不堆积、不跳页）⇒ 0 的实际效果 = **每备好一张就立刻翻**，速度由解码 / 上屏 / 屏幕刷新率决定。
 inline constexpr int kMinSlideshowIntervalMs = 0;
+//   条漫自动滚动速度的范围（逻辑像素/秒）：10 太慢没意义，2000 已经是"冲过去"
+inline constexpr int kMinWebtoonSpeedPx = 10;
+inline constexpr int kMaxWebtoonSpeedPx = 2000;
 //   上限（与设置页 `NumberField.to` 一致）：连点"减速"不会跑到天上去
 inline constexpr int kMaxSlideshowIntervalMs = 60000;
 
@@ -41,11 +44,27 @@ inline const QList<int> &slideshowLadder()
     return grid;
 }
 
+//   条漫**自动滚动速度**的档位网格（逻辑像素/秒）—— 与幻灯片间隔同一套做法：
+//   网格 ⇒ 加速/减速严格互逆，且 UI 的预设全落在网格上（用户 2026-12-08 要求"细一点"）。
+inline const QList<int> &webtoonSpeedLadder()
+{
+    static const QList<int> grid = [] {
+        QList<int> g;
+        for (int v = 10; v <= 100; v += 10)  g << v;     // 10..100 步 10
+        for (int v = 120; v <= 400; v += 20) g << v;     // 120..400 步 20
+        for (int v = 450; v <= 1000; v += 50) g << v;    // 450..1000 步 50
+        for (int v = 1200; v <= 2000; v += 100) g << v;  // 1200..2000 步 100
+        return g;
+    }();
+    return grid;
+}
+
 //   在网格上移动一格（dir > 0 加速 / < 0 减速）。当前值不在网格上（用户手填）⇒ 先**吸附**
 //   到相邻那一格：加速取"大于当前的最小格"，减速取"小于当前的最大格"。到头停在两端。
-inline int slideshowNextInterval(int cur, int dir)
+//   ★ 三个"阶梯"共用这一份"在网格上移动一格"（算法单一事实源）：
+//     幻灯片间隔 / 条漫滚动速度 / 以后再有同类控件都调它。
+inline int ladderNext(const QList<int> &g, int cur, int dir)
 {
-    const QList<int> &g = slideshowLadder();
     if (g.isEmpty()) return cur;
     if (dir > 0) {
         for (int v : g) if (v > cur) return v;
@@ -53,6 +72,16 @@ inline int slideshowNextInterval(int cur, int dir)
     }
     for (int i = g.size() - 1; i >= 0; --i) if (g.at(i) < cur) return g.at(i);
     return g.first();
+}
+
+inline int slideshowNextInterval(int cur, int dir)
+{
+    return ladderNext(slideshowLadder(), cur, dir);
+}
+
+inline int webtoonNextSpeed(int cur, int dir)
+{
+    return ladderNext(webtoonSpeedLadder(), cur, dir);
 }
 
 // ══ 应用设置（配置文件）════════════════════════════════════════
@@ -90,6 +119,9 @@ struct AppSettings
     //     UI（底栏）上的调整只改 viewer，不回写这里。只有设置对话框才落盘。
     int  themeMode() const { return m_themeMode; }              // 0 跟随系统 / 1 浅 / 2 深
     int  intervalMs() const { return m_intervalMs; }            // 幻灯片间隔默认（0–60000 ms）
+    //   条漫**自动滚动速度**（逻辑像素/秒）——与幻灯片间隔是**两个量**，不共用：
+    //   一个是"一屏停多久"，一个是"每秒滚多少像素"（用户 2026-12-08 定）。
+    int  webtoonSpeedPx() const { return m_webtoonSpeedPx; }
     int  defaultFitMode() const { return m_fitMode; }           // 0 原始 1 适应窗口 2 适应宽度 3 适应高度
     int  defaultLayout() const { return m_layout; }             // 0 单幅 / 1 双幅
     int  defaultLoop() const { return m_loop; }                 // 0 不循环 / 1 全部循环 / 2 文件夹循环
@@ -123,6 +155,7 @@ struct AppSettings
 
     void setThemeMode(int v) { m_themeMode = v; m_dirty = true; }
     void setIntervalMs(int v) { m_intervalMs = qMax(kMinSlideshowIntervalMs, v); m_dirty = true; }
+    void setWebtoonSpeedPx(int v) { m_webtoonSpeedPx = qBound(kMinWebtoonSpeedPx, v, kMaxWebtoonSpeedPx); m_dirty = true; }
     void setDefaultFitMode(int v) { m_fitMode = qBound(0, v, 3); m_dirty = true; }
     void setDefaultLayout(int v) { m_layout = qBound(0, v, 1); m_dirty = true; }
     void setDefaultLoop(int v) { m_loop = qBound(0, v, 2); m_dirty = true; }
@@ -141,6 +174,7 @@ struct AppSettings
 private:
     int  m_themeMode = 0;
     int  m_intervalMs = 1000;
+    int  m_webtoonSpeedPx = 120;
     int  m_fitMode = 1;
     int  m_layout = 0;                  // 默认版面：单幅
     int  m_loop = 0;                    // 默认循环：不循环

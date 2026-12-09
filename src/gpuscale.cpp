@@ -2,6 +2,7 @@
 #include "logging.h"
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QtGui/rhi/qrhi.h>
 #include <QtGui/rhi/qshader.h>
@@ -491,9 +492,21 @@ bool Pipeline::ensureSource(QRhiResourceUpdateBatch *rub)
         return false;
     if (!m_srcTex || m_srcTexSize != m_srcSize) {
         if (m_srcTex) { m_srcTex->destroy(); delete m_srcTex; m_srcTex = nullptr; }
+        //   ★ 诊断（`--log-level debug`）：新纹理 = VRAM 分配，一张 2900×2200 就是 25 MB；
+        //     条漫里同时挂着 3~4 块 ⇒ 上传/分配那一下就是"滚着滚着卡一下"（2026-12-09 实测）。
+        QElapsedTimer texClock;
+        texClock.start();
         m_srcTex = m_rhi->newTexture(QRhiTexture::RGBA8, m_srcSize, 1, QRhiTexture::UsedAsTransferSource);
         m_srcTex->setName(QByteArrayLiteral("gpuscale.src"));
-        if (!m_srcTex->create()) {
+        const bool texOk = m_srcTex->create();
+        const qint64 texMs = texClock.nsecsElapsed() / 1000000;
+        if (texMs > 2)
+            qCDebug(lcGpu).noquote()
+                << QStringLiteral("[gpu] src texture %1x%2 (%3 MB): %4ms")
+                       .arg(m_srcSize.width()).arg(m_srcSize.height())
+                       .arg(qint64(m_srcSize.width()) * m_srcSize.height() * 4 / 1048576)
+                       .arg(texMs);
+        if (!texOk) {
             m_lastErr = QStringLiteral("source texture creation failed %1x%2").arg(m_srcSize.width()).arg(m_srcSize.height());
             return false;
         }

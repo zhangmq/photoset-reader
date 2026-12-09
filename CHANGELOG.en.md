@@ -12,6 +12,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+### Added
+
+- **Webtoon mode**: an independent reading interaction (bottom-bar toggle) that switches the whole
+  view to **continuous vertical scrolling** — every item is scaled to the column width (1× = full
+  width, can zoom out) and stacked with **no gaps**. Wheel / drag / page keys all scroll, `PgUp/PgDn`
+  scroll one screen, and the timeline jumps by item. This mode has no layout / zoom-lock / loop /
+  speed / slideshow / OSD controls.
+
 ### Fixed
 
 - **Double-page mode did not treat the pair as one canvas**: each page sat in its own half-width box,

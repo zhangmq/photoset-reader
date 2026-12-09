@@ -67,10 +67,69 @@ template <typename T> class QFutureWatcher;
 class QTimer;
 
 #include "appsettings.h"   // ★ app::Layout：阅读版面 = 一份枚举（本类只"持有并投影"，不定义）
+#include "exifmeta.h"     // OSD 的 EXIF 行（缓存成员需要完整类型）
 #include "sequence.h"
 #include "previewprovider.h"
 
 namespace fetch {
+
+// ══ 条漫（Webtoon）模式的**渲染槽**（2026-12-08）══════════════════════════
+//   纵向连续滚动时，一屏里可能同时露出好几条（页高通常 < 1 屏，但条漫切片更短）。
+//   模型把"当前窗口里要画的每一条"摊到这个固定槽位上（`kSlotCount` 个），
+//   QML 只照着摆 —— 槽位数量固定 ⇒ 不随滚动创建/销毁缩放项（那是 RHI 资源的抖）。
+//   ★ 为什么不是 map/list 属性：QML 对 `ui.viewer` 上的容器属性不跟 changed 走（实测）。
+class WebtoonSlot : public QObject
+{
+    Q_OBJECT
+    //   ★ **每个属性各带一个 changed 信号**（2026-12-08）：滚动时 `y` 每帧都在变，
+    //     若所有属性共用一个信号，QML 的 `sourceImage` 绑定也会跟着重算 ⇒ 每帧把同一张图
+    //     再赋一次（格式转换 + 重传纹理），就是"滚动卡顿 + 闪"的来源。
+    Q_PROPERTY(QImage image READ image NOTIFY imageChanged)
+    Q_PROPERTY(qreal  y READ y NOTIFY yChanged)        // 窗口坐标（逻辑像素）
+    Q_PROPERTY(qreal  h READ h NOTIFY yChanged)        // 显示高度（逻辑像素）
+    Q_PROPERTY(qreal  zoom READ zoom NOTIFY zoomChanged)  // 设备像素/源像素（每条可能不同）
+    Q_PROPERTY(int    index READ index NOTIFY indexChanged) // 条目下标（-1 = 空槽）
+    Q_PROPERTY(bool   used READ used NOTIFY indexChanged)
+public:
+    explicit WebtoonSlot(QObject *parent = nullptr) : QObject(parent) {}
+    QImage image() const { return m_image; }
+    qreal  y() const { return m_y; }
+    qreal  h() const { return m_h; }
+    qreal  zoom() const { return m_zoom; }
+    int    index() const { return m_index; }
+    bool   used() const { return m_index >= 0; }
+    void setTile(int index, const QImage &img, qreal y, qreal h, qreal zoom)
+    {
+        const bool idxNew  = (index != m_index);
+        //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
+        const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
+        const bool geomNew = idxNew || !qFuzzyCompare(m_y + 1.0, y + 1.0)
+                             || !qFuzzyCompare(m_h + 1.0, h + 1.0);
+        const bool zoomNew = idxNew || !qFuzzyCompare(m_zoom + 1.0, zoom + 1.0);
+        if (imgNew)  { m_image = img;  emit imageChanged(); }
+        if (geomNew) { m_y = y; m_h = h; emit yChanged(); }
+        if (zoomNew) { m_zoom = zoom; emit zoomChanged(); }
+        if (idxNew)  { m_index = index; emit indexChanged(); }
+    }
+    void clear()
+    {
+        if (m_index < 0 && m_image.isNull()) return;
+        m_index = -1; m_image = QImage(); m_y = m_h = 0; m_zoom = 1;
+        emit imageChanged();
+        emit yChanged();
+        emit zoomChanged();
+        emit indexChanged();
+    }
+signals:
+    void imageChanged();
+    void yChanged();
+    void zoomChanged();
+    void indexChanged();
+private:
+    QImage m_image;
+    qreal  m_y = 0, m_h = 0, m_zoom = 1;
+    int    m_index = -1;
+};
 
 class ViewerModel : public QObject
 {
@@ -127,6 +186,25 @@ class ViewerModel : public QObject
     Q_PROPERTY(qreal panX READ panX WRITE setPanX NOTIFY panChanged)
     Q_PROPERTY(qreal panY READ panY WRITE setPanY NOTIFY panChanged)
     Q_PROPERTY(bool  zoomLocked READ zoomLocked WRITE setZoomLocked NOTIFY zoomLockedChanged)
+    //   ── 条漫（Webtoon）模式（2026-12-08）──────────────────────────────────
+    //     独立的阅读交互：整套 UI 换掉、纵向连续滚动、无间隙；
+    //     `zoom` 在这一模式下是**列宽倍率**（1 = 满宽，可 < 1），不是"设备像素/源像素"。
+    //     位置仍是"条目 + 条目内源像素 y"（`scrollY`）。
+    Q_PROPERTY(bool webtoon READ webtoon WRITE setWebtoon NOTIFY webtoonChanged)
+    Q_PROPERTY(qreal webtoonScrollY READ webtoonScrollY WRITE setWebtoonScrollY
+                             NOTIFY webtoonScrollYChanged)
+    //   条漫的缩放**独立于**页模式 `zoom`（后者是"设备像素/源像素"，这里是列宽倍率）
+    Q_PROPERTY(qreal webtoonZoom READ webtoonZoom WRITE setWebtoonZoom
+                             NOTIFY webtoonZoomChanged)
+    //   条漫**自动滚动速度**（逻辑像素/秒）：与幻灯片间隔是**两个量**（不共用、不换算）
+    Q_PROPERTY(int webtoonSpeed READ webtoonSpeed WRITE setWebtoonSpeed
+                             NOTIFY webtoonSpeedChanged)
+    Q_PROPERTY(qreal webtoonTotalH READ webtoonTotalH NOTIFY webtoonScrollYChanged)
+    Q_PROPERTY(int webtoonIndex READ webtoonIndex NOTIFY webtoonScrollYChanged)
+    Q_PROPERTY(QObject *slot0 READ slot0 CONSTANT)
+    Q_PROPERTY(QObject *slot1 READ slot1 CONSTANT)
+    Q_PROPERTY(QObject *slot2 READ slot2 CONSTANT)
+    Q_PROPERTY(QObject *slot3 READ slot3 CONSTANT)
     Q_PROPERTY(bool  osdVisible READ osdVisible WRITE setOsdVisible NOTIFY osdVisibleChanged)
     Q_PROPERTY(QString scaleAlgorithm READ scaleAlgorithm WRITE setScaleAlgorithm
                                     NOTIFY scaleAlgorithmChanged)
@@ -134,6 +212,7 @@ class ViewerModel : public QObject
     Q_PROPERTY(int count READ itemCount NOTIFY currentChanged)             // 条目总数
     Q_PROPERTY(int totalPages READ totalPages NOTIFY currentChanged)       // = count（口径不变：按条目）
     Q_PROPERTY(int currentPage READ currentPage NOTIFY currentChanged)     // = cursor（本屏起点）
+
 
 public:
     explicit ViewerModel(int prefetchLength, QObject *parent = nullptr);
@@ -181,12 +260,41 @@ public:
     qreal panY() const { return m_panY; }
     void  setPanY(qreal v);
     bool  zoomLocked() const { return m_zoomLocked; }
+    //   ── 条漫 ──
+    bool  webtoon() const { return m_webtoon; }
+    void  setWebtoon(bool on);
+    qreal webtoonScrollY() const;                      // **派生**：itemY(pos) + 偏移
+    void  setWebtoonScrollY(qreal y);
+    qreal webtoonTotalH() const;
+    qreal webtoonZoom() const { return m_wtScale; }
+    int   webtoonSpeed() const { return m_wtSpeedPx; }
+    void  setWebtoonSpeed(int pxPerSec);
+    void  setWebtoonZoom(qreal s);
+    //   条漫缩放的**唯一范围**：屏宽的 1/4 ～ **1 倍**（用户 2026-12-08 定）。
+    //   ★ 上限就是窗口宽：列宽超过窗口就要横向 pan，而"纵向流 + 横向 pan"这套逻辑
+    //     会把滚动/位置/切片全搅在一起 —— 索性不允许（要看细节用页模式）。
+    static constexpr qreal kWebtoonMinZoom = 0.25;
+    static constexpr qreal kWebtoonMaxZoom = 1.0;
+    int   webtoonIndex() const;
+    QObject *slot0() const { return m_slots[0]; }
+    QObject *slot1() const { return m_slots[1]; }
+    QObject *slot2() const { return m_slots[2]; }
+    QObject *slot3() const { return m_slots[3]; }
     void  setZoomLocked(bool on);
     bool  osdVisible() const { return m_osdVisible; }
     void  setOsdVisible(bool on);
     QString scaleAlgorithm() const { return m_scaleAlgorithm; }
     void  setScaleAlgorithm(const QString &key);   // 键串（nearest|smooth|bicubic|lanczos2|lanczos3）
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
+    //   条漫：滚到第 i 条顶部（时间轴 / 跳转用）
+    Q_INVOKABLE void webtoonSeek(int item);
+    //   条漫：按**屏的比例**滚动（↑↓ = 0.25，PgUp/PgDn = 1）
+    Q_INVOKABLE void webtoonScrollStep(qreal screens);
+    //   条漫：倍率乘一个系数（滚轮 / +/-；连续，不是档位表）
+    Q_INVOKABLE void webtoonZoomBy(qreal factor);
+    //   条漫存档：当前位置的"条目内**源像素** y" / 按它恢复（视口还没到就先记着）
+    qreal webtoonItemOffsetPx() const;
+    void  webtoonSeekOffset(int item, qreal srcOffsetPx);
     Q_INVOKABLE void applyFit();
     Q_INVOKABLE void panBy(qreal dx, qreal dy);
     //   ★ 加密压缩包（设计 22 §5.3）：用户提交了密码 ⇒ 把**所有"等密码"的结论**清掉再重取。
@@ -266,16 +374,18 @@ public:
     int  loopMode() const { return int(m_loop); }
     void setLoopMode(int mode);                     // 写 = 换循环模式（不写盘；进沉浸视图回默认）
     QString currentName() const;
-    QString relativePath() const { return m_screenPath; }
+    //   条漫里"当前位置"是窗口顶部那一条 ⇒ 文件名 / 路径 / OSD 都跟它
+    QString relativePath() const { return m_webtoon ? relativePathOf(cursor()) : m_screenPath; }
     QString prevFolderName() const;
     QString nextFolderName() const;
     bool loading() const { return m_loading; }
     bool screenNeedsPassword() const;               // 本屏有空着等密码的图（派生）
-    int  cursor() const { return m_cursor; }        // 上屏那一屏的起点（写 = 跳转）
+    //   条漫里没有"屏"：`cursor` / `currentPage` 就是**窗口顶部那一条**（顶栏进度、存档据此）
+    int  cursor() const { return m_webtoon ? webtoonIndex() : m_cursor; }
     void setCursor(int index) { jump(index); }
     int  itemCount() const { return m_seq ? m_seq->count() : 0; }
     int  totalPages() const { return itemCount(); } // 口径不变：按条目
-    int  currentPage() const { return m_cursor; }
+    int  currentPage() const { return cursor(); }
 
 Q_SIGNALS:
     void currentChanged();
@@ -284,7 +394,11 @@ Q_SIGNALS:
     void doublePageChanged();
     void fitModeChanged();
     void zoomChanged();
-    void tilesChanged();          // 切片的几何变了（zoom / pan / 视口 / 画布内容）
+    void tilesChanged();
+    void webtoonChanged();
+    void webtoonScrollYChanged();
+    void webtoonZoomChanged();
+    void webtoonSpeedChanged();          // 切片的几何变了（zoom / pan / 视口 / 画布内容）
     //   ★ 解码失败且原因是密码：`item` = 条目下标，`level` = 层号（0 = 最外层容器）
     void passwordRequired(int item, int level);
     //   ★ 预览批次的**完成通知**（用户 2026-11-06）：一批跑完 = **组件回到空闲**。
@@ -310,6 +424,7 @@ private:
         State  state  = State::InFlight;
         bool   pinned = false;              // 属于当前屏 ⇒ 独立槽位（不占 `L`、不淘汰）
         QImage image;                       // 只有"备好"才有
+        qint64 requestedMs = 0;             // 派活时刻（诊断：排队 + 解码耗时）
     };
 
     //   ★ **post 交接点没有锁**：工作线程**完全不碰 `ViewerModel`**，也**不读**下面两个字段
@@ -509,6 +624,18 @@ private:
 
     // ── 视图态（viewer 领域）──
     QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页拼成的一张画布
+    //   OSD 的"贵"部分（probe + EXIF）按条目缓存：OSD 开着滚动态会每 40 ms 读一次，
+    //   不缓存的话每次都要开文件 / 从容器里取成员（实测可感知卡顿）。
+    struct OsdProbe {
+        int     item = -1;
+        quint64 stamp = 0;                 // 条目修改序号（换来源 / 重扫时作废）
+        imageread::Probe    pb;
+        exifmeta::Info      info;
+        bool    valid = false;
+    };
+    mutable OsdProbe m_osdProbe[2];        // 单幅/双幅最多同时看两条 ⇒ 两格足够
+    mutable int      m_osdProbeNext = 0;   // 轮换替换
+
     //   一个条目的可见切片（逻辑像素 + 设备像素的 pan）
     struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panX = 0, panY = 0; };
     TileGeom m_tile[2];
@@ -519,6 +646,33 @@ private:
     qreal  m_dpr = 1.0;
     bool   m_freeZoom = false;                // zoom 被用户改过 ⇒ fit 不再接管（pan 不算）
     bool   m_zoomLocked = false;
+    //   ── 条漫（Webtoon）模式状态 ──────────────────────────────────────────
+    //     `zoom` 在条漫里是**列宽倍率**（1 = 满宽）；滚动量 = `m_wtScrollY`（**逻辑像素**，
+    //      跟 QML 的 Flickable 同一口径，省一次换算）。
+    bool   m_webtoon = false;
+    qreal  m_wtScale = 1.0;
+    int    m_wtSpeedPx = 120;            // 条漫自动滚动：**逻辑像素/秒**
+    int    m_wtDir = +1;                 // 条漫滚动方向（+1 往下）：预取额度按它分前后
+    qreal  m_wtOffsetPx = 0;             // 条漫：**条目内源像素 y**（页模式恒 0）——位置的一半
+    qint64 m_wtLastMs = 0;               // 自动滚动：上一帧的时刻（算 dt）
+    //   条漫条目前缀和（滚动是 O(log n)）；列宽 / 视口 / 序列一变就作废
+    mutable QVector<qreal> m_wtYs;
+    mutable bool           m_wtYsValid = false;
+    void webtoonEnsureYs() const;
+    //   可见区间首条目（前缀和二分）：滚动时不再从头扫全表
+    int  webtoonFirstVisible(qreal top) const;
+    //   窗口里可见的条目（滚动方向、解码窗口、并发上限都用这一份）
+    QVector<int> webtoonVisibleItems() const;
+    static constexpr int kSlotCount = 4;
+    WebtoonSlot *m_slots[kSlotCount] = { nullptr, nullptr, nullptr, nullptr };
+    //   列宽（逻辑像素）= 视口宽 × zoom
+    qreal webtoonColumnW() const;
+    //   条目 i 的显示高度（逻辑像素）：等比缩放到列宽
+    qreal webtoonItemH(int i) const;
+    //   条目 i 的顶边（逻辑像素，未减滚动量）
+    qreal webtoonItemY(int i) const;
+    void  recalcSlots();                 // 重算 4 个槽位（窗口里的那几条）
+    void  webtoonScrollBy(qreal dyLogical);
     bool   m_osdVisible = false;
     QString m_scaleAlgorithm = QStringLiteral("lanczos3");
     QString m_screenName;                     // 当前这一屏的文件名（上屏时按真实条目算）

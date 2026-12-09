@@ -20,6 +20,8 @@ Item {
     // 本屏是不是**双幅**（两个位置 → 并排两张图）；`keyCount` = 本屏位置数（1 或 2）。
     //   ★ 坏的位置**留空位**：`keyCount` 仍是 2（两格都占着），那一格只是没图。
     readonly property bool twoUp: ui.viewer ? ui.viewer.keyCount > 1 : false
+    //   条漫（Webtoon）模式：整套阅读交互的另一半（用户 2026-12-08）
+    readonly property bool webtoon: ui.viewer ? ui.viewer.webtoon : false
 
     // 这一屏的画面**由 CPU 项出**还是由 GPU 项出（设计 16 §五）：
     //   ① 选了 `Smooth (Qt)` —— 这一项本来就是 Qt 的实现（GPU 管线不实现它）；
@@ -123,6 +125,94 @@ Item {
         color: Theme.bgBase                 // 画布底（跟随主题；用 DSH alias 令牌）
     }
 
+    // ── 条漫（Webtoon）画布：**纵向连续滚动**（用户 2026-12-08）──────────────
+    //   一屏里可能同时露出好几条（页高通常 < 1 屏，条漫切片更短）：模型把它们摊到
+    //   4 个**固定槽位**（`slot0..3`），这里只照着摆 —— 槽位数固定 ⇒ 滚动不创建/销毁缩放项。
+    //   列宽 = 视口宽 × 倍率（1 = 满宽，可 < 1）；条目等比缩放到列宽、无间隙堆叠。
+    Item {
+        id: webtoonCanvas
+        anchors.fill: parent
+        visible: root.webtoon
+        clip: true
+
+        //   列宽倍率是**条漫自己的**（与页模式的 `zoom` 无关，见 ViewerModel 的注释）
+        readonly property real colW: width * (ui.viewer ? ui.viewer.webtoonZoom : 1.0)
+        readonly property real offX: Math.max(0, (width - colW) / 2)
+
+        Repeater {
+            model: 4
+            delegate: Item {
+                readonly property var slot: !ui.viewer ? null
+                      : index === 0 ? ui.viewer.slot0
+                      : index === 1 ? ui.viewer.slot1
+                      : index === 2 ? ui.viewer.slot2 : ui.viewer.slot3
+                visible: slot !== null && slot.used
+                x: webtoonCanvas.offX
+                y: slot ? slot.y : 0
+                width: webtoonCanvas.colW
+                height: slot ? slot.h : 0
+
+                GpuScalerItem {
+                    anchors.fill: parent
+                    visible: !root.cpuScale
+                    algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
+                    viewport: Qt.size(parent.width, parent.height)
+                    sourceImage: parent.slot ? parent.slot.image : ui.blankImage
+                    zoom: parent.slot ? parent.slot.zoom : 1.0
+                    panX: 0
+                    panY: 0
+                }
+                CpuScalerItem {
+                    anchors.fill: parent
+                    visible: root.cpuScale
+                    viewport: Qt.size(parent.width, parent.height)
+                    sourceImage: parent.slot ? parent.slot.image : ui.blankImage
+                    zoom: parent.slot ? parent.slot.zoom : 1.0
+                    panX: 0
+                    panY: 0
+                }
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            property bool dragging: false
+            property real lastY: 0
+            cursorShape: dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+            onClicked: (m) => {
+                root.wakeUi()
+                if (m.button === Qt.RightButton) root.openContextMenu(webtoonCanvas, m.x, m.y)
+            }
+            onPressed: (m) => {
+                root.wakeUi()
+                if (m.button !== Qt.LeftButton) return
+                dragging = true
+                lastY = m.y
+            }
+            onReleased: dragging = false
+            onCanceled: dragging = false
+            onPositionChanged: (m) => {
+                root.wakeUi()
+                if (!dragging || !ui.viewer) return
+                ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - (m.y - lastY)
+                lastY = m.y
+            }
+            onWheel: (w) => {
+                root.wakeUi()
+                if (!ui.viewer) return
+                //   ★ Ctrl+滚轮 = 缩列宽（`zoom` 在条漫里是倍率）；不按 = 滚动
+                if (w.modifiers & Qt.ControlModifier) {
+                    ui.viewer.zoomStep(w.angleDelta.y > 0 ? +1 : -1)
+                    return
+                }
+                //   触控板的像素级滚动直接用；鼠标滚轮一格按 ~3 行算
+                const dy = (w.pixelDelta.y !== 0) ? w.pixelDelta.y : w.angleDelta.y * 0.6
+                ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy
+            }
+        }
+    }
+
     // ── 画面：当前屏的条目摆在一张**画布**上（双幅 = 两页拼成一张）──
     //   ★ 用户 2026-12-08：双幅必须当成**一个画布**一起缩放 / 拖拽。以前是两个"半宽的盒子"，
     //     各页夹在自己的半幅里，永远拼不到一起（看着就是"两张分开的"）。
@@ -132,6 +222,7 @@ Item {
     Item {
         id: canvas
         anchors.fill: parent
+        visible: !root.webtoon
         clip: true                          // 画布是一个整体：放大后要能滑出窗口
 
         //   每个条目在窗口里的**可见切片**由模型算好（`ViewerModel::tileA*/tileB*`）：
@@ -399,6 +490,7 @@ Item {
         nextFolderName: ui.viewer ? ui.viewer.nextFolderName : ""
         zoomLocked: ui.viewer ? ui.viewer.zoomLocked : false
         windowFullscreen: ui.windowFullscreen
+        //   条漫也保留 OSD：位置仍是"条目 + 条目内偏移"，窗口顶部那一条 = 当前图
         osdVisible: ui.viewer ? ui.viewer.osdVisible : false
         overlaysVisible: root.showUi
         previewEnabled: ui.previewStrip
@@ -429,6 +521,14 @@ Item {
         onPrevFolderRequested: { if (ui.viewer) ui.viewer.stepFolder(-1) }
         onNextFolderRequested: { if (ui.viewer) ui.viewer.stepFolder(1) }
         onZoomLockToggled: { if (ui.viewer) ui.viewer.zoomLocked = !ui.viewer.zoomLocked }
+        webtoon: root.webtoon
+        webtoonSpeed: ui.viewer ? ui.viewer.webtoonSpeed : ui.webtoonSpeedPx
+        onWebtoonToggled: { if (ui.viewer) ui.viewer.webtoon = !ui.viewer.webtoon }
+        onWebtoonSpeedSelected: function (px) {
+            if (ui.viewer) ui.viewer.webtoonSpeed = px
+            else ui.webtoonSpeedPx = px                     // 没有来源 ⇒ 改全局默认
+        }
+        onWebtoonSpeedStep: function (dir) { ui.stepWebtoonSpeed(dir) }   // 档位网格在 C++（唯一实现）
         onWindowFullscreenToggled: ui.windowFullscreen = !ui.windowFullscreen
         onOsdToggled: { if (ui.viewer) ui.viewer.osdVisible = !ui.viewer.osdVisible }
         onSeeked: function (i) { if (ui.viewer) ui.viewer.cursor = i }

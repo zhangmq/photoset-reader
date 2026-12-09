@@ -536,6 +536,257 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑪ 单幅画布 = 那一条的宽（%1，期望 400）").arg(vm.canvasWidth()));
     }
 
+    // ══ ⑫ 条漫（Webtoon）：纵向流 = 等比缩放到列宽、无间隙、滚动 / 位置 ══
+    {
+        const QString rootW = tmp.filePath(QStringLiteral("webtoon"));
+        bool made = QDir().mkpath(rootW);
+        for (int i = 0; made && i < 3; ++i) {
+            QImage img(QSize(400, 800), QImage::Format_RGB32);
+            img.fill(QColor::fromHsv((i * 70) % 360, 140, 190));
+            made = img.save(QStringLiteral("%1/w%2.png").arg(rootW).arg(i), "PNG");
+        }
+        check(made, QStringLiteral("⑫ 夹具：三张 400×800 写入成功"));
+
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootW);
+        const int  n = sq.count();
+        check(scanned && n == 3, QStringLiteral("⑫ 夹具：扫描到 3 条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑫ 第一屏上屏"));
+
+        vm.setWebtoon(true);
+        check(vm.webtoon(), QStringLiteral("⑫ 进入条漫模式"));
+        //   窗口里的条目要真的被派活/解码（`reconcile` 的条漫分支），槽位里才有图
+        check(waitUntil([&] {
+                  QObject *q = vm.slot0();
+                  return q && q->property("used").toBool()
+                         && !q->property("image").value<QImage>().isNull();
+              }, 30000),
+              QStringLiteral("⑫ 槽位 0 拿到图（解码窗口已按条漫派活）"));
+        //   满宽：列宽 200 ⇒ 每条 400×800 → 200×400；三条总高 1200
+        check(qAbs(vm.webtoonTotalH() - 1200.0) < 1.0,
+              QStringLiteral("⑫ 总高 = 3 × 400 = 1200（实际 %1）").arg(vm.webtoonTotalH()));
+
+        vm.setWebtoonScrollY(0);
+        check(vm.webtoonIndex() == 0, QStringLiteral("⑫ 顶部 ⇒ 第 0 条"));
+        QObject *s0 = vm.slot0();
+        check(s0 && s0->property("used").toBool() && qAbs(s0->property("index").toInt()) == 0,
+              QStringLiteral("⑫ 槽位 0 装的是第 0 条"));
+        check(qAbs(s0->property("h").toDouble() - 400.0) < 0.5,
+              QStringLiteral("⑫ 槽 0 高 400（实际 %1）").arg(s0->property("h").toDouble()));
+
+        //   滚到 350：第 0 条还剩 50 在屏上，第 1 条从 50 开始 —— 两条同时在窗口里
+        vm.setWebtoonScrollY(350);
+        check(qAbs(vm.slot0()->property("y").toDouble() + 350.0) < 0.5,
+              QStringLiteral("⑫ 滚动后槽 0 的 y = -350（实际 %1）")
+                  .arg(vm.slot0()->property("y").toDouble()));
+        check(vm.slot1()->property("used").toBool() && qAbs(vm.slot1()->property("y").toDouble() - 50.0) < 0.5,
+              QStringLiteral("⑫ 第 1 条接在第 0 条后面（y = 50）"));
+        check(vm.webtoonIndex() == 0,
+              QStringLiteral("⑫ 视口顶部仍在第 0 条里（index %1）").arg(vm.webtoonIndex()));
+
+        //   存档口径：条目内**源像素** y（350 逻辑 / 0.5 倍 = 700 源像素）
+        check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0,
+              QStringLiteral("⑫ 条目内源像素偏移 = 700（实际 %1）").arg(vm.webtoonItemOffsetPx()));
+        vm.webtoonSeekOffset(0, 200);        // 恢复：第 0 条、源像素 200 ⇒ 滚动 100
+        check(qAbs(vm.webtoonScrollY() - 100.0) < 0.5,
+              QStringLiteral("⑫ 按偏移恢复 ⇒ 滚动 100（实际 %1）").arg(vm.webtoonScrollY()));
+        vm.setWebtoonScrollY(350);
+        //   ★ 上限 = 窗口宽（1.0）：再大就要横向 pan，滚动模式不做
+        vm.setWebtoonZoom(2.0);
+        check(qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
+              QStringLiteral("⑫ 倍率上限 = 窗口宽（实际 %1）").arg(vm.webtoonZoom()));
+        //   ★ 位置是 (条目, 源像素偏移) 这一份事实 ⇒ 改倍率**不移动阅读位置**
+        vm.setWebtoonZoom(0.5);              // 列宽 100 ⇒ 每条 100×200
+        check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0,
+              QStringLiteral("⑫ 改倍率后位置不动：偏移 %1（该是 700）")
+                  .arg(vm.webtoonItemOffsetPx()));
+        vm.setWebtoonZoom(1.0);
+
+        //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
+        vm.setWebtoonScrollY(420);
+        check(vm.webtoonIndex() == 1,
+              QStringLiteral("⑫ 滚过 400 ⇒ 当前条目变第 1 条（实际 %1）").arg(vm.webtoonIndex()));
+
+        //   ★ 条漫里 OSD 只讲**当前条目**（不进双幅那套"两列"逻辑）
+        vm.setDoublePage(true);
+        vm.setWebtoon(true);
+        vm.setWebtoonScrollY(0);
+        {
+            const QVariantList cols = vm.osdRows();
+            check(cols.size() == 1,
+                  QStringLiteral("⑫ 条漫 OSD 只有一列（双幅进入也是；实际 %1）").arg(cols.size()));
+        }
+        vm.setWebtoon(false);
+        vm.setDoublePage(false);
+        check(waitUntil([&] { return vm.cursor() == 0; }, 20000),
+              QStringLiteral("⑫ 回到单幅"));
+        vm.setWebtoon(true);                 // 后面的断言都在条漫里跑
+        vm.setWebtoonScrollY(0);
+
+        //   到底：1200 - 视口 200 = 1000
+        vm.setWebtoonScrollY(99999);
+        check(qAbs(vm.webtoonScrollY() - 1000.0) < 0.5,
+              QStringLiteral("⑫ 滚到底被夹到 1000（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   翻页动作 = 滚一屏；seek = 滚到某条顶部
+        vm.setWebtoonScrollY(0);
+        vm.stepPage(1);
+        check(qAbs(vm.webtoonScrollY() - 200.0) < 0.5,
+              QStringLiteral("⑫ stepPage(1) = 滚一屏（200，实际 %1）").arg(vm.webtoonScrollY()));
+        vm.webtoonSeek(2);
+        check(qAbs(vm.webtoonScrollY() - 800.0) < 0.5,
+              QStringLiteral("⑫ seek 到第 2 条 ⇒ 800（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   ↑↓ = ¼ 屏；文件夹另给键（这里只验几何入口）
+        vm.setWebtoonScrollY(0);
+        vm.webtoonScrollStep(0.25);
+        check(qAbs(vm.webtoonScrollY() - 50.0) < 0.5,
+              QStringLiteral("⑫ ↑↓ 滚 ¼ 屏 = 50（实际 %1）").arg(vm.webtoonScrollY()));
+        vm.webtoonScrollStep(-0.25);
+        check(qAbs(vm.webtoonScrollY()) < 0.5,
+              QStringLiteral("⑫ 反向 ¼ 屏回到 0（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   自动滚动速度 = **逻辑像素/秒**（与幻灯片间隔是两个量）
+        vm.setWebtoonSpeed(300);
+        check(vm.webtoonSpeed() == 300,
+              QStringLiteral("⑫ 滚动速度 300 px/s（实际 %1）").arg(vm.webtoonSpeed()));
+        //   档位网格：加速 / 减速严格互逆（与幻灯片间隔同一套 `ladderNext`）
+        {
+            const int up = app::webtoonNextSpeed(120, +1);
+            const int back = app::webtoonNextSpeed(up, -1);
+            check(up > 120 && back <= 120,
+                  QStringLiteral("⑫ 速度档位互逆（120 → %1 → %2）").arg(up).arg(back));
+        }
+        vm.setWebtoonSpeed(1);               // 低于下限 ⇒ 夹到 10
+        check(vm.webtoonSpeed() == 10,
+              QStringLiteral("⑫ 速度下限 10 px/s（实际 %1）").arg(vm.webtoonSpeed()));
+        vm.setWebtoonSpeed(300);
+
+        //   ←→ = 按 index 精确跳一条（顶部对齐）；倍率下限 = 屏宽 1/4
+        vm.setWebtoonScrollY(0);
+        vm.webtoonSeek(1);
+        check(vm.cursor() == 1 && qAbs(vm.webtoonScrollY() - 400.0) < 1.0,
+              QStringLiteral("⑫ seek 到下一条 ⇒ cursor 1、滚动 400（实际 %1 / %2）")
+                  .arg(vm.cursor()).arg(vm.webtoonScrollY()));
+        vm.setWebtoonZoom(0.05);             // 低于下限 ⇒ 夹到 0.25
+        check(qAbs(vm.webtoonZoom() - 0.25) < 1e-6,
+              QStringLiteral("⑫ 列宽倍率下限 = 屏宽 1/4（实际 %1）").arg(vm.webtoonZoom()));
+        vm.webtoonZoomBy(1.1);
+        check(vm.webtoonZoom() > 0.25 && vm.webtoonZoom() < 0.3,
+              QStringLiteral("⑫ 倍率按 1.1 连续步进（实际 %1）").arg(vm.webtoonZoom()));
+        vm.setWebtoonZoom(1.0);
+        vm.setWebtoonScrollY(0);
+
+        //   自动滚动：每帧推进 = `速度(px/s) × dt`
+        vm.setWebtoonScrollY(0);
+        vm.setPlaying(true);
+        check(vm.playing(), QStringLiteral("⑫ 条漫里能开自动滚动"));
+        vm.framePresented();
+        {
+            const qreal before = vm.webtoonScrollY();
+            QThread::msleep(30);
+            vm.framePresented();
+            check(vm.webtoonScrollY() > before + 0.5,
+                  QStringLiteral("⑫ 自动滚动推进了（%1 → %2）").arg(before).arg(vm.webtoonScrollY()));
+        }
+        vm.setPlaying(false);
+
+        //   退出：位置回到"当前条目"（先回到第 2 条）
+        vm.webtoonSeek(2);
+        vm.setWebtoon(false);
+        //   ★ 退出去以后 `cursor` 要等那一屏**备好**才更新（`updateDisplay` 才写）⇒ 等一下
+        check(waitUntil([&] { return vm.cursor() == 2; }, 20000),
+              QStringLiteral("⑫ 退出条漫 ⇒ 落在第 2 条（cursor %1）").arg(vm.cursor()));
+    }
+
+    // ══ ⑬ 条漫与页模式的视图态交接：zoom 口径不同，别互相污染 ══
+    {
+        const QString rootH = tmp.filePath(QStringLiteral("wt-handover"));
+        QDir().mkpath(rootH);
+        for (int i = 0; i < 2; ++i) {
+            QImage img(QSize(400, 800), QImage::Format_RGB32);
+            img.fill(Qt::darkCyan);
+            img.save(QStringLiteral("%1/h%2.png").arg(rootH).arg(i), "PNG");
+        }
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootH);
+        const int  n = sq.count();
+        check(scanned && n == 2, QStringLiteral("⑬ 夹具：2 条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑬ 第一屏上屏"));
+
+        vm.setZoom(0.75);                       // 页模式：绝对倍率 0.75
+        const qreal pageZoom = vm.zoom();
+        vm.setWebtoon(true);
+        //   ★ 单一事实源：两个倍率**各存各的**，切模式不拷贝 ⇒ 页模式那个原封不动
+        check(qAbs(vm.zoom() - pageZoom) < 1e-6 && qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
+              QStringLiteral("⑬ 进条漫：页模式倍率不动（%1）、列宽倍率独立（%2）")
+                  .arg(vm.zoom()).arg(vm.webtoonZoom()));
+
+        //   条漫里改窗口大小：列宽倍率不跟着变（fit 与它无关）
+        vm.setViewport(300, 300, 1.0);
+        check(qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
+              QStringLiteral("⑬ 条漫里改窗口不改列宽倍率（实际 %1）").arg(vm.webtoonZoom()));
+
+        vm.setPlaying(true);
+        vm.setWebtoon(false);
+        check(!vm.playing(), QStringLiteral("⑬ 退出条漫会停掉自动滚动"));
+        check(qAbs(vm.zoom() - pageZoom) < 1e-6,
+              QStringLiteral("⑬ 退出条漫 ⇒ 页模式倍率还原（%1 → %2）").arg(pageZoom).arg(vm.zoom()));
+    }
+
+    // ══ ⑭ 条漫的"进来 / 出去"与文件夹：进度不跳、文件夹能反复切 ══
+    {
+        const QString rootF = tmp.filePath(QStringLiteral("wt-folder"));
+        QDir().mkpath(rootF + QStringLiteral("/a"));
+        QDir().mkpath(rootF + QStringLiteral("/b"));
+        for (const QString &sub : { QStringLiteral("a"), QStringLiteral("b") }) {
+            QImage img(QSize(400, 800), QImage::Format_RGB32);
+            img.fill(Qt::darkMagenta);
+            img.save(QStringLiteral("%1/%2/p.png").arg(rootF, sub), "PNG");
+        }
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootF);
+        const int  n = sq.count();
+        check(scanned && n == 2, QStringLiteral("⑭ 夹具：两个文件夹各一条（实际 %1）").arg(n));
+
+        fetch::ViewerModel vm(2);
+        vm.setSequence(&sq);
+        vm.setViewport(200, 200, 1.0);
+        check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑭ 第一屏上屏"));
+
+        vm.setZoom(0.4);                        // 页模式倍率 ≠ 1（正是"进度会跳"的那个条件）
+        vm.jump(1);                             // ★ 从**第 1 条**进条漫：第 0 条的 y 恒为 0，测不出跳
+        check(waitUntil([&] { return vm.cursor() == 1; }, 10000),
+              QStringLiteral("⑭ 页模式跳到第 1 条"));
+        vm.setWebtoon(true);
+        check(vm.cursor() == 1,
+              QStringLiteral("⑭ 进条漫：位置不跳（cursor %1，期望 1）").arg(vm.cursor()));
+        vm.setWebtoon(false);
+        check(waitUntil([&] { return vm.cursor() == 1; }, 20000),
+              QStringLiteral("⑭ 出条漫：位置不跳（cursor %1，期望 1）").arg(vm.cursor()));
+
+        //   文件夹：连续切两次都要生效（旧实现用 m_pos 当锚点 ⇒ 只会动一次）
+        vm.setWebtoon(true);
+        vm.stepFolder(+1);
+        check(vm.cursor() == 1, QStringLiteral("⑭ 条漫 +1 文件夹 ⇒ 第 1 条（%1）").arg(vm.cursor()));
+        vm.stepFolder(-1);
+        check(vm.cursor() == 0, QStringLiteral("⑭ 条漫 -1 文件夹 ⇒ 回第 0 条（%1）").arg(vm.cursor()));
+        vm.stepFolder(+1);
+        check(vm.cursor() == 1, QStringLiteral("⑭ 再 +1 仍生效 ⇒ 第 1 条（%1）").arg(vm.cursor()));
+        vm.setWebtoon(false);
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
@@ -653,6 +904,12 @@ int runViewerSelfTest(const QString &realDir)
                       QStringLiteral("⑥ 设置：经 UiModel 改也不自动写盘（文件仍是 6，实际 %1）")
                           .arg(unwritten.prefetchWindow()));
             }
+
+            //   ★ 底栏的「加速 / 减速」调的是 `ui.stepWebtoonSpeed(dir)`：
+            //     它必须是 **Q_INVOKABLE**，否则 QML 那边调不到（静默失败，2026-12-08 踩到）
+            check(QMetaObject::invokeMethod(&ui, "stepWebtoonSpeed", Q_ARG(int, +1))
+                      && QMetaObject::invokeMethod(&ui, "stepSlideshowInterval", Q_ARG(int, -1)),
+                  QStringLiteral("⑥ 加速 / 减速在 QML 侧可达（Q_INVOKABLE）"));
 
             ui.beginSettingsEdit();
             ui.settingsDraft()->setPrefetchWindow(4);
