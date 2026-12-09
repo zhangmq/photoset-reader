@@ -114,6 +114,18 @@ public:
         }
         //   ★ 每帧渲染耗时诊断（2026-12-09）：CPU 侧 = 命令提交 + 纹理上传；
         //     `PHOTOSET_GPU_SYNC=1` 时再 `finish()` 一次把 GPU 也等完（慢，但能分清谁贵）。
+        //   帧间隔（渲染线程侧）：与 GUI 侧 `[ui] webtoon frame: dt=` 对照，
+        //   用来分辨"我们提交得晚"还是"显示端（vsync / 合成器）在等"。
+        {
+            static QElapsedTimer gapClock;      // 只在渲染线程用
+            static qint64 lastUs = 0;
+            if (!gapClock.isValid()) gapClock.start();
+            const qint64 nowUs = gapClock.nsecsElapsed() / 1000;
+            if (lastUs > 0 && nowUs - lastUs > 20000)
+                qCDebug(lcGpu).noquote()
+                    << QStringLiteral("[gpu] frame gap %1ms").arg((nowUs - lastUs) / 1000.0, 0, 'f', 1);
+            lastUs = nowUs;
+        }
         QElapsedTimer rtClock;
         rtClock.start();
         struct RtLog {
