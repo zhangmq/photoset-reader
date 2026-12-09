@@ -303,15 +303,11 @@ Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const Imag
         QSize(qRound(srcSize.width() * im.scale), qRound(srcSize.height() * im.scale)));
     //   目标行 r 对应的 **full（整幅缩放后）行** = r + (源矩形顶对应的 full 行 − 目标矩形顶)
     //   这样 shader 里 `i = r + off` 仍然只有一种含义（full 行），图像范围判断不用改。
-    //   ★ 亚像素：源矩形顶在 full 空间里的**精确**位置与它的取整值之差，交给 shader 做余量。
-    //     不然每帧都在四舍五入的边界跳 1px ⇒ 慢速滚动时纵向抖动（用户 2026-12-09）。
-    const float srcTopFullF = float(im.srcRect.top()) * float(im.scale);
-    const int srcTopFull = qRound(srcTopFullF);
+    const int srcTopFull = qRound(im.srcRect.top() * im.scale);
     const int srcLeftFull = qRound(im.srcRect.left() * im.scale);
     Plan out = planCore(srcSize, full, target, srcLeftFull - im.dstRect.left(),
                         srcTopFull - im.dstRect.top(), im.srcRect.top(), im.srcRect.height(), p);
     out.dstRect = im.dstRect;        // 画在目标的这一块（四边形铺这一块）
-    out.subY = srcTopFullF - float(srcTopFull);
     return out;
 }
 
@@ -428,7 +424,7 @@ PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY, int linTexH
         //   否则等于对已经 sRGB 的值再做一次 linear→sRGB（实测整幅偏亮，色差 ~131）
         u.encode = plan.useLinearize ? 1.0f : 0.0f;
         u.antiring = plan.useAR ? plan.antiring : 0.0f;
-        u.outOffset = float(plan.offY) + plan.subY;      // 亚像素：内容位置连续（不带就抖）
+        u.outOffset = float(plan.offY);
     }
     return u;
 }
