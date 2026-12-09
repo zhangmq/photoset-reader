@@ -484,11 +484,16 @@ private:
     //   一个条目在**后台线**里的状态：在飞 / 备好（备好的图可能是占位图）。
     //   ★ "缺"与"等密码"**不在这张表里** —— 它们是结论（各一张小表），不占额度、不再派活。
     struct Entry {
-        enum class State { InFlight, Ready };
+        //   ★ `Wait` = 读失败、**等重试**（2026-12-09 冷盘那次）：以前一次读不到就
+        //     `markMissing()` 永久跳过 —— 冷盘/休眠盘第一次访问失败一次，那一条就再也
+        //     不出来（黑屏且没有任何日志）。现在最多重试 3 次（退避 1/2/4 s）才判"缺"。
+        enum class State { InFlight, Ready, Wait };
         State  state  = State::InFlight;
         bool   pinned = false;              // 属于当前屏 ⇒ 独立槽位（不占 `L`、不淘汰）
         QImage image;                       // 只有"备好"才有
         qint64 requestedMs = 0;             // 派活时刻（诊断：排队 + 解码耗时）
+        int    tries = 0;                   // 失败次数（= 已重试次数）
+        qint64 retryAtMs = 0;               // `Wait` 状态：到这个时刻再派一次
     };
 
     //   ★ **post 交接点没有锁**：工作线程**完全不碰 `ViewerModel`**，也**不读**下面两个字段

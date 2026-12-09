@@ -124,6 +124,8 @@ public:
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY logLevelChanged)
     Q_PROPERTY(int  recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY recurseDepthChanged)
     Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY prefetchChanged)
+    //   诊断（2026-12-09）：保留日志文件 + 崩溃文件；**下次启动**才开日志（启动早期就要决定）
+    Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY diagnosticsChanged)
     //   内层压缩包上限（MB）：超过上限的内层压缩包不展开（判定在解压前）
     Q_PROPERTY(int  innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb
                                        NOTIFY innerArchiveMaxMbChanged)
@@ -290,8 +292,12 @@ public:
     void setScanHidden(bool on);
     int  recurseDepth() const;
     void setRecurseDepth(int v);
+    bool diagnostics() const;
     bool prefetch() const;
     void setPrefetch(bool on);
+    void setDiagnostics(bool on);
+    //   设置页那个「打开」按钮：在文件管理器里打开诊断目录（本地动作，失败只提示）
+    Q_INVOKABLE void openDiagnosticsFolder();
     int  innerArchiveMaxMb() const;
     void setInnerArchiveMaxMb(int v);
     QString scaleAlgorithm() const;
@@ -324,6 +330,7 @@ Q_SIGNALS:
     void logLevelChanged();
     void recurseDepthChanged();
     void prefetchChanged();
+    void diagnosticsChanged();
     void innerArchiveMaxMbChanged();
     void scaleAlgorithmChanged();
     void softwareBackendChanged();
@@ -464,6 +471,8 @@ private:
     QStringList m_savedChain;
     int     m_savedPage = -1;
     int     m_savedLayout = -1;
+    int     m_savedMode = -1;           // 档里记着的条漫模式（0/1）
+    qint64  m_savedOffset = 0;         // 档里记着的条目内源像素偏移
     int     m_savedRows = 0;
     ProgressListModel *m_favorites = nullptr;   // 收藏夹列表（QML 的 `ui.favorites`）
 

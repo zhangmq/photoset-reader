@@ -30,6 +30,8 @@ class SettingsDraft : public QObject
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY changed)
     Q_PROPERTY(int recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY changed)
     Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY changed)
+    Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY changed)
+    Q_PROPERTY(QString diagnosticsDir READ diagnosticsDir CONSTANT)
     Q_PROPERTY(int innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb NOTIFY changed)
     Q_PROPERTY(QString favoritesDir READ favoritesDir WRITE setFavoritesDir NOTIFY changed)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
@@ -53,10 +55,14 @@ public:
     QString logLevel() const { return m_settings.logLevel(); }
     int recurseDepth() const { return m_settings.recurseDepth(); }
     bool prefetch() const { return m_settings.prefetch(); }
+    bool diagnostics() const { return m_settings.diagnostics(); }
+    QString diagnosticsDir() const;                    // 日志/崩溃文件目录（给设置页显示）
     int innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
     QString favoritesDir() const { return m_settings.favoritesDir(); }
     QString language() const { return m_settings.language(); }
 
+    void setDiagnostics(bool on) { if (on == m_settings.diagnostics()) return;
+                                   m_settings.setDiagnostics(on); emit changed(); }
     void setThemeMode(int v) { m_settings.setThemeMode(v); emit changed(); }
     void setSlideshowIntervalMs(int v) { m_settings.setIntervalMs(v); emit changed(); }
     void setWebtoonSpeedPx(int v) { m_settings.setWebtoonSpeedPx(v); emit changed(); }

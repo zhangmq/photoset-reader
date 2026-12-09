@@ -219,8 +219,28 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
         } else {
             //   走到这里只剩一种：**没有字节可读**（文件没了 / 容器打不开 / 成员不在）
             //   —— 解码失败但有字节的那种，工作线程已经换成占位图了。
-            m_entries.erase(it);
-            markMissing(item);
+            //   ★ 冷盘（2026-12-09）：休眠盘第一次访问失败一次就永久判"缺"是错的 ——
+            //     那条图会**永远**不出来、而且一行日志都没有。先退避重试 3 次再判。
+            constexpr int kMaxRetries = 3;
+            if (it->tries < kMaxRetries) {
+                const int backoffMs = 1000 << it->tries;    // 1s / 2s / 4s
+                it->tries += 1;
+                it->state = Entry::State::Wait;
+                it->retryAtMs = nowMs() + backoffMs;
+                it->requestedMs = 0;
+                qCWarning(lcUi).noquote()
+                    << QStringLiteral("[ui] read failed item=%1 (read=%2ms) -> retry %3/%4 in %5ms")
+                           .arg(item).arg(readMs).arg(it->tries).arg(kMaxRetries).arg(backoffMs);
+                //   ★ 退避到点必须有人叫醒：`onStatTick` 只在"条目积压"时才 reconcile，
+                //     冷盘上黑屏又没人操作时不会自己发生 ⇒ 这里挂一只单发定时器。
+                QTimer::singleShot(backoffMs, this, [this] { reconcile(); });
+            } else {
+                qCWarning(lcUi).noquote()
+                    << QStringLiteral("[ui] read failed item=%1 (read=%2ms) -> giving up after %3 tries, marked missing")
+                           .arg(item).arg(readMs).arg(kMaxRetries);
+                m_entries.erase(it);
+                markMissing(item);
+            }
         }
     }
     //   ★ 用户 2026-12-09："它载入了再画一次"：图进了留存清单之后要**主动刷新一次**，
@@ -1780,7 +1800,12 @@ void ViewerModel::reconcile()
         }
         const int limit = inFlightLimit();
         for (int item : order) {
-            if (m_entries.contains(item)) continue;
+            auto we = m_entries.find(item);
+            if (we != m_entries.end()) {
+                //   ★ 等重试的：到点就重新派（不是"已经要了"）
+                if (we->state != Entry::State::Wait || nowMs() < we->retryAtMs) continue;
+                m_entries.erase(we);
+            }
             if (m_inFlight >= limit) break;
             Entry e;
             e.state = Entry::State::InFlight;
@@ -1892,7 +1917,12 @@ void ViewerModel::reconcile()
     //      所以这里只受**并发上限**一条约束。
     const int inFlightLimit = this->inFlightLimit();
     for (int item : order) {
-        if (m_entries.contains(item)) continue;              // 在飞 / 已备好
+        auto we = m_entries.find(item);
+        if (we != m_entries.end()) {
+            if (we->state != Entry::State::Wait || nowMs() < we->retryAtMs)
+                continue;                                    // 在飞 / 已备好 / 还没到重试点
+            m_entries.erase(we);                             // 到点：重新派
+        }
         if (m_inFlight >= inFlightLimit) break;               // 资源上限：下一次重拍再派
         Entry e;
         e.state  = Entry::State::InFlight;

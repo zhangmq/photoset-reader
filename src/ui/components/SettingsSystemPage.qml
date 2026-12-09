@@ -55,6 +55,29 @@ Item {
             }
         }
 
+        //   ★ 诊断（2026-12-09 用户）：保留日志文件 + 崩溃文件，默认关、只在本地。
+        //     文案口径：开关行的描述只回答"这个选项是什么、代价是什么"（不写路径、不写进行时状态）；
+        //     路径属于**一个动作**（打开文件夹），所以它单独一行、并且只在打开后才出现。
+        SettingsRow {
+            label: qsTr("Diagnostic logs")
+            description: qsTr("Keep debug logs and crash reports for troubleshooting. Files stay on this computer.")
+            Switch {
+                checked: ui.settingsDraft.diagnostics
+                onToggled: ui.settingsDraft.diagnostics = !ui.settingsDraft.diagnostics
+            }
+        }
+
+        SettingsRow {
+            visible: ui.settingsDraft.diagnostics
+            label: qsTr("Logs folder")
+            description: ui.settingsDraft.diagnosticsDir
+            Button {
+                variant: "outline"
+                label: qsTr("Open")
+                onClicked: ui.openDiagnosticsFolder()
+            }
+        }
+
         SettingsRow {
             label: qsTr("Nested archive limit")
             description: qsTr("Nested archives above this size are not opened (they are rare; avoids paying a big price for them)")

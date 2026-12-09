@@ -142,6 +142,11 @@ struct AppSettings
     //     开着时按「翻页速度 × 单张耗时」自动算（`prefetchdepth.h` / slideshow-cache §15）。
     //     旧的数字键 `prefetchWindow`(0–8) 只作为**迁移来源**读一次（>0 ⇒ 开）。
     bool prefetch() const { return m_prefetch; }
+    //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
+    //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），
+    //   崩溃时同目录写 crash-*.log（含 backtrace）。不上传、不联网。
+    bool diagnostics() const { return m_diagnostics; }
+    void setDiagnostics(bool on) { m_diagnostics = on; m_dirty = true; }
     // ★ v7：**内层压缩包上限**（MB）—— 超过上限的内层压缩包不展开（嵌套包不常见，
     //   避免为此付出大代价）。判定在**解压前**（从归档条目元数据取成员大小）。
     int  innerArchiveMaxMb() const { return m_innerArchiveMaxMb; }   // 默认 512，范围 64–8192
@@ -186,6 +191,7 @@ private:
     //   ★ 默认**开**（用户 2026-12-09）：开着时手翻只多备下一张（≈ 旧默认档 1），
     //     连播时自动顶到核数 —— 不需要用户知道该填几。
     bool m_prefetch = true;
+    bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）
     QString m_language;                 // 界面语言代码（空 = 跟随系统）

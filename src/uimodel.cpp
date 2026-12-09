@@ -1,5 +1,8 @@
 #include "uimodel.h"
 
+#include <QDesktopServices>
+#include <QUrl>
+
 #include "decode/capabilities.h"
 #include "logging.h"
 
@@ -105,6 +108,20 @@ UiModel::UiModel(QObject *parent)
     m_autosave = new QTimer(this);
     m_autosave->setInterval(kAutosaveMs);
     connect(m_autosave, &QTimer::timeout, this, &UiModel::autosaveProgress);
+    //   ★ 退出必须**补写**（2026-12-09 用户报"关掉有几率不存档"）：
+    //     定时器最长 30 s 一次，`dropSource()` 只有"UI 真的拆来源"时才走；
+    //     进程直接退出（关最后一个窗口）时两条都不发生 ⇒ 最后一段位移 / 模式改动丢掉。
+    //     这里不看 `m_progressDirty`，直接按当前状态覆盖写一次（只读 / 无来源 / 未扫完则跳过）。
+    if (auto *app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, [this] {
+            if (m_progressReadOnly || m_progressFile.isEmpty() || !m_src.seq || !m_src.vm)
+                return;
+            if (m_src.seq->state() != Sequence::State::Scaned)
+                return;
+            writeProgress(m_progressFile, /*quiet=*/true);
+            m_progressDirty = false;
+        });
+    }
 
     //   收藏夹列表（QML 的 `ui.favorites`）：目录 = 收藏夹；只列文件名，内容按需读
     m_favorites = new ProgressListModel(this);
@@ -374,6 +391,10 @@ void UiModel::installViewer(Source s, int startIndex, int layout)
     //   自动保存的"有变化"：位置或版面变了 ⇒ 下一个间隔点写一次
     connect(s.vm, &fetch::ViewerModel::currentChanged, this, [this] { markProgressDirty(); });
     connect(s.vm, &fetch::ViewerModel::doublePageChanged, this, [this] { markProgressDirty(); });
+    //   ★ 条漫（2026-12-09）：切模式 / 滚动都要标脏 —— 否则 30 s 的定时器在
+    //     `if (!m_progressDirty) return;` 那里直接返回，模式与偏移永远进不了档。
+    connect(s.vm, &fetch::ViewerModel::webtoonChanged, this, [this] { markProgressDirty(); });
+    connect(s.vm, &fetch::ViewerModel::webtoonScrollYChanged, this, [this] { markProgressDirty(); });
     //   ★ 加密压缩包（设计 22 §5.3）：解码失败原因是"要密码" ⇒ 弹框（浏览进度文件那条路）
     connect(s.vm, &fetch::ViewerModel::passwordRequired, this,
             [this](int item, int level) { onPasswordRequired(item, level); });
@@ -659,6 +680,27 @@ void UiModel::setRecurseDepth(int v)
 
 bool UiModel::prefetch() const { return m_settings.prefetch(); }
 
+void UiModel::openDiagnosticsFolder()
+{
+    const QString dir = iblog::diagnosticsDir();
+    if (dir.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+        notify(tr("Cannot open the logs folder"));
+}
+
+bool UiModel::diagnostics() const
+{
+    return m_settings.diagnostics();
+}
+
+void UiModel::setDiagnostics(bool on)
+{
+    if (m_settings.diagnostics() == on) return;
+    m_settings.setDiagnostics(on);
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] diagnostics -> %1 (takes effect on next start)")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    emit diagnosticsChanged();
+}
+
 void UiModel::setPrefetch(bool on)
 {
     if (m_settings.prefetch() == on) return;
@@ -707,6 +749,7 @@ void UiModel::applySettingsEdit()
     setPreviewStrip(d.previewStrip());
     setRecurseDepth(d.recurseDepth());
     setPrefetch(d.prefetch());
+    setDiagnostics(d.diagnostics());
     setInnerArchiveMaxMb(d.innerArchiveMaxMb());
     setFavoritesDir(d.favoritesDir());
     setLogLevel(d.logLevel());
@@ -733,6 +776,7 @@ void UiModel::resetSettingsToDefaults()
     setScanHidden(def.scanHidden());
     setRecurseDepth(def.recurseDepth());
     setPrefetch(def.prefetch());
+    setDiagnostics(def.diagnostics());
     setInnerArchiveMaxMb(def.innerArchiveMaxMb());
     setFavoritesDir(def.favoritesDir());
     setLogLevel(def.logLevel());
@@ -1644,6 +1688,8 @@ void UiModel::snapshotSavedState(const progressfile::Meta &m, int rowCount)
     m_savedPage = m.page;
     m_savedLayout = m.layout;
     m_savedRows = rowCount;
+    m_savedMode = m.mode;                 // ★ 条漫模式 / 条目内偏移也要记（2026-12-09）
+    m_savedOffset = m.offset;
 }
 
 bool UiModel::progressChangedSinceSave() const
@@ -1651,10 +1697,16 @@ bool UiModel::progressChangedSinceSave() const
     if (!m_src.seq || !m_src.vm)
         return false;
     const int cursor = m_src.vm->cursor();
+    //   ★ 条漫（2026-12-09）：**模式与条目内偏移**也是存档内容 —— 少了这两项，
+    //     "刚切完模式就退出"那天会被判成"什么都没变"，一个字节都不写。
+    const int mode = m_src.vm->webtoon() ? 1 : 0;
+    const qint64 offset = m_src.vm->webtoon() ? qint64(qRound(m_src.vm->webtoonItemOffsetPx())) : 0;
     return m_src.seq->chainAt(cursor) != m_savedChain
            || m_src.seq->pageAt(cursor) != m_savedPage
            || (m_src.vm->doublePage() ? 1 : 0) != m_savedLayout
-           || m_src.seq->rows().size() != m_savedRows;
+           || m_src.seq->rows().size() != m_savedRows
+           || mode != m_savedMode
+           || offset != m_savedOffset;
 }
 
 void UiModel::startTrackingProgress(const QString &file)

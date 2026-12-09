@@ -115,6 +115,7 @@ void AppSettings::load()
     m_recurseDepth  = qBound(1, o.value(QStringLiteral("recurseDepth")).toInt(m_recurseDepth), 64);
     //   预取开关（2026-12-09 用户）：新键 `prefetch`；旧键 `prefetchWindow`(0–8) 只做**迁移** ——
     //   没有新键、有旧键时 `> 0` 就视为开。旧键**不删**（用户自己的配置文件，不替人做清理）。
+    m_diagnostics = o.value(QStringLiteral("diagnostics")).toBool(m_diagnostics);
     if (o.contains(QStringLiteral("prefetch"))) {
         m_prefetch = o.value(QStringLiteral("prefetch")).toBool(m_prefetch);
     } else if (o.contains(QStringLiteral("prefetchWindow"))) {
@@ -145,6 +146,7 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("logLevel"), m_logLevel);
     o.insert(QStringLiteral("recurseDepth"), m_recurseDepth);
     o.insert(QStringLiteral("prefetch"), m_prefetch);
+    o.insert(QStringLiteral("diagnostics"), m_diagnostics);
     o.insert(QStringLiteral("innerArchiveMaxMb"), m_innerArchiveMaxMb);
     o.insert(QStringLiteral("favoritesDir"), m_favoritesDir);
     o.insert(QStringLiteral("language"), m_language);

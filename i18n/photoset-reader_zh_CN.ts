@@ -1143,6 +1143,31 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
         <translation>在当前屏之前预先解码；深度按翻页速度与 CPU 核心数自动调节。关闭 = 只解当前屏</translation>
     </message>
     <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="53"/>
+        <source>Diagnostic logs</source>
+        <translation>诊断日志</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="56"/>
+        <source>Keep debug logs and crash reports for troubleshooting. Files stay on this computer.</source>
+        <translation>保留调试日志与崩溃报告，用于排查问题。文件只保存在本机。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="65"/>
+        <source>Logs folder</source>
+        <translation>日志文件夹</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="69"/>
+        <source>Open</source>
+        <translation>打开</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="0"/>
+        <source>Cannot open the logs folder</source>
+        <translation>打不开日志文件夹</translation>
+    </message>
+    <message>
         <location filename="../src/ui/components/SettingsSystemPage.qml" line="59"/>
         <source>Nested archive limit</source>
         <translation>内层压缩包上限</translation>
