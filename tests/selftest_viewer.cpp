@@ -537,6 +537,38 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑪ 单幅：一屏一条"));
         check(vm.canvasWidth() == 400,
               QStringLiteral("⑪ 单幅画布 = 那一条的宽（%1，期望 400）").arg(vm.canvasWidth()));
+        //   ★ 双幅**按高度对齐**（用户 2026-12-09）：两页高矮不同时，矮的那页放大到同高、
+        //     各自用自己的缩放；画布宽 = 各自缩放后的宽之和。
+        //     夹具：400×800 与 600×600（第二页矮）⇒ 画布高 800、第二页放大 800/600
+        //     ⇒ 宽 600×800/600 = 800 ⇒ 画布 400 + 800 = 1200
+        {
+            const QString root2 = tmp.filePath(QStringLiteral("pairheight"));
+            QDir().mkpath(root2);
+            QImage i0(QSize(400, 800), QImage::Format_RGB32); i0.fill(QColor(50, 90, 180));
+            QImage i1(QSize(600, 600), QImage::Format_RGB32); i1.fill(QColor(180, 90, 50));
+            i0.save(root2 + QStringLiteral("/h0.png"), "PNG");
+            i1.save(root2 + QStringLiteral("/h1.png"), "PNG");
+            Sequence sq2;
+            const bool ok2 = scanAll(sq2, root2);
+            check(ok2 && sq2.count() == 2, QStringLiteral("⑪ 夹具：两页不同高（%1 条）").arg(sq2.count()));
+            fetch::ViewerModel vm2(true);
+            vm2.setSequence(&sq2);
+            vm2.setDoublePage(true);
+            vm2.setViewport(2000, 1000, 1.0);
+            check(waitUntil([&] { return vm2.keyCount() == 2 && !vm2.imageA().isNull()
+                                       && !vm2.imageB().isNull(); }, 30000),
+                  QStringLiteral("⑪ 不同高两页都上屏"));
+            check(vm2.canvasWidth() == 1200 && vm2.canvasHeight() == 800,
+                  QStringLiteral("⑪ 双幅按高对齐：画布 %1×%2（期望 1200×800）")
+                      .arg(vm2.canvasWidth()).arg(vm2.canvasHeight()));
+            check(qAbs(vm2.tileAH() - vm2.tileBH()) < 1.0,
+                  QStringLiteral("⑪ 双幅两页显示同高（%1 / %2）")
+                      .arg(vm2.tileAH()).arg(vm2.tileBH()));
+            check(qAbs(vm2.tileBW() / vm2.tileBH() - 1.0) < 1e-3,
+                  QStringLiteral("⑪ 矮页保持自己的宽高比（%1）")
+                      .arg(vm2.tileBW() / vm2.tileBH()));
+        }
+
         //   ★ 窗口缩放（viewport 变化）⇒ 留存清单必须**跟着重算**（2026-12-09 用户抓到过：
         //     QML 侧漏了 pushViewport ⇒ 几何停在旧视口）。判据：fit 重算后
         //     scale 变小、目标矩形落进新窗口、并在新视口内。
@@ -613,6 +645,20 @@ int runViewerSelfTest(const QString &realDir)
 
         vm.setWebtoon(true);
         check(vm.webtoon(), QStringLiteral("⑫ 进入条漫模式"));
+        //   ★ 还没解出来时**必须给占位**，不许留洞（用户 2026-12-09：滚动卡顿跟"等解码"有关）。
+        //     判据：所有 `used` 的槽位，image 非空（要么真图、要么那张 8×8 占位）。
+        {
+            int used = 0, withImg = 0;
+            for (int k = 0; k < 6; ++k) {
+                QObject *sl = vm.slotAt(k);
+                if (!sl || !sl->property("used").toBool()) continue;
+                ++used;
+                if (!sl->property("image").value<QImage>().isNull()) ++withImg;
+            }
+            check(used > 0 && withImg == used,
+                  QStringLiteral("⑫ 没解出来的条目用占位（%1/%2）").arg(withImg).arg(used));
+        }
+
         //   窗口里的条目要真的被派活/解码（`reconcile` 的条漫分支），槽位里才有图
         check(waitUntil([&] {
                   QObject *q = vm.slot0();

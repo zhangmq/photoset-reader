@@ -523,7 +523,9 @@ private:
 
     // ── 条目表（后台线写、前端只读）────────────────────────────────────────
     bool entryReady(int item) const;                 // 备好（真图或占位图）
-    QImage imageOf(int item) const;                  // 没结论 / 在飞 / 区间外 ⇒ 空图
+    QImage imageOf(int item) const;
+    //   "还没解出来"时的占位（全应用复用的一张 8×8）；**缺**（真没有）才不画
+    QImage loadingPlaceholder() const;
     bool isMissing(int item) const { return m_missing.contains(item); }
     bool waitsPassword(int item) const { return m_needsPassword.contains(item); }
     void markMissing(int item);                      // 缺（**不占额度、不重试**）
@@ -693,7 +695,9 @@ private:
     int      m_intervalMs = 300;              // 间隔（初值由上层从全局默认下发；UI 改动不回写）
 
     // ── 视图态（viewer 领域）──
-    QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页拼成的一张画布
+    QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页**按高对齐**拼成的一张画布
+    //   双幅：第 i 页的"按高度对齐"系数（= 画布高 / 该页高；两页等高 = 1，用户 2026-12-09）
+    qreal  pageHeightAlign(int i) const;
     //   OSD 的"贵"部分（probe + EXIF）**在工作线程读**，按条目缓存（2026-12-09）。
     //   以前是同步 2 槽缓存：OSD 开着时每换一屏就要在 GUI 线程上开容器取成员 + 解 EXIF，
     //   实测 p90 = 129 ms ⇒ 每次换屏 / 换条目都卡一下（用户报的"条漫里卡顿"就是它）。

@@ -750,24 +750,36 @@ void ViewerModel::setIntervalMs(int ms)
 //   与 `GpuScalerItem::pan*` 同一口径）。看不见的条目 ⇒ 宽高为 0。
 void ViewerModel::recalcTiles()
 {
+    //   ★ 两个口径必须分开（用户 2026-12-09"双幅按高度对齐"）：
+    //     · `kBase` = 画布口径（源像素 → 逻辑像素）= zoom/dpr：**画布整体**用它；
+    //     · `k_i`   = 第 i 页自己的 = kBase × (画布高 / 本页高)：双幅时矮的那页放大到同高。
+    //     等高时 k_i == kBase（老行为）。
+    const QSize c = canvasSize();
+    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
+    const qreal kBase = (m_zoom > 0) ? m_zoom / dpr : 0.0;
+    const bool  twoUp = (m_layout == app::Layout::Double) && m_keyCount > 1;
+    const qreal cw = c.width() * kBase, ch = c.height() * kBase;
+    const qreal winW = m_viewport.width() / dpr, winH = m_viewport.height() / dpr;
+    const qreal offX = qMax<qreal>(0, (winW - cw) / 2);   // 画布比窗口小 ⇒ 居中
+    const qreal offY = qMax<qreal>(0, (winH - ch) / 2);
+    //   每页在画布里的 x：A 在左，B 接在 A 的实际显示宽度后面；
+    //   空位（两页之一没图）仍然**占一半**，另一页不失位（用户 2026-12-08）。
+    const qreal wA = (!m_imageA.isNull() && kBase > 0)
+                         ? m_imageA.width() * kBase * pageHeightAlign(0) : 0.0;
+
     for (int i = 0; i < 2; ++i) {
         m_tile[i] = TileGeom{};
         const QImage img = (i == 0) ? m_imageA : m_imageB;
-        if (img.isNull() || m_viewport.isEmpty() || !(m_zoom > 0)) continue;
-        const QSize  c   = canvasSize();
-        const qreal  dpr = (m_dpr > 0) ? m_dpr : 1.0;
-        const qreal  k   = m_zoom / dpr;              // 源像素 → 逻辑像素
-        const qreal  cw  = c.width() * k, ch = c.height() * k;
-        const qreal  w   = img.width() * k, h = img.height() * k;
-        //   成对时：A 在左，B 接在 A 右边（A 是空位 ⇒ B 占右半，空位仍占一半）
-        const qreal  cx  = (i == 0) ? 0.0 : (m_imageA.isNull() ? cw / 2 : m_imageA.width() * k);
-        const qreal  winW = m_viewport.width() / dpr, winH = m_viewport.height() / dpr;
-        const qreal  offX = qMax<qreal>(0, (winW - cw) / 2);   // 画布比窗口小 ⇒ 居中
-        const qreal  offY = qMax<qreal>(0, (winH - ch) / 2);
-        const qreal  sx  = offX + cx - m_panX / dpr;
-        const qreal  sy  = offY + (ch - h) / 2 - m_panY / dpr; // 成对时按画布高垂直居中
-        const qreal  l = qMax<qreal>(0, sx), t = qMax<qreal>(0, sy);
-        const qreal  r = qMin<qreal>(winW, sx + w), b = qMin<qreal>(winH, sy + h);
+        if (img.isNull() || m_viewport.isEmpty() || !(kBase > 0)) continue;
+        const qreal k = kBase * pageHeightAlign(i);          // 源像素 → 逻辑像素（本页）
+        const qreal w = img.width() * k, h = img.height() * k;
+        const qreal cx = (i == 0) ? 0.0
+                       : (twoUp ? ((m_imageA.isNull() || m_imageB.isNull()) ? cw / 2 : wA)
+                                : 0.0);
+        const qreal sx = offX + cx - m_panX / dpr;
+        const qreal sy = offY + (ch - h) / 2 - m_panY / dpr;   // 按画布高垂直居中（对齐后为 0）
+        const qreal l = qMax<qreal>(0, sx), t = qMax<qreal>(0, sy);
+        const qreal r = qMin<qreal>(winW, sx + w), b = qMin<qreal>(winH, sy + h);
         if (r - l < 0.5 || b - t < 0.5) continue;
         m_tile[i].x = l;
         m_tile[i].y = t;
@@ -786,7 +798,8 @@ void ViewerModel::recalcTiles()
         for (int i = 0; i < 2 && slot < m_slots.size(); ++i) {
             const QImage img = (i == 0) ? m_imageA : m_imageB;
             if (img.isNull() || m_tile[i].w <= 0.5 || m_tile[i].h <= 0.5) continue;
-            const qreal sc = (m_zoom > 0) ? m_zoom : 1.0;
+            //   每页**自己的**缩放（双幅按高对齐；单幅/等高时 = m_zoom）
+            const qreal sc = ((m_zoom > 0) ? m_zoom : 1.0) * pageHeightAlign(i);
             QRect dst(qRound(m_tile[i].x * dpr), qRound(m_tile[i].y * dpr),
                       qRound(m_tile[i].w * dpr), qRound(m_tile[i].h * dpr));
             if (dst.width() < 1) dst.setWidth(1);
@@ -822,7 +835,29 @@ QSize ViewerModel::canvasSize() const
         const QSize one = a.isEmpty() ? b : a;
         return twoUp ? QSize(one.width() * 2, one.height()) : one;
     }
-    return QSize(a.width() + b.width(), qMax(a.height(), b.height()));
+    //   ★ 双幅**按高度对齐**（用户 2026-12-09）：两页显示**同高**，各自按自己的宽高比缩放，
+    //     合并成一张画布后再交给 fit 模式算整体 zoom。
+    //     ⇒ 画布高 H = max(hA, hB)；页 i 的宽贡献 = w_i × H/h_i。
+    //     （以前是"两张图用同一个缩放"⇒ 高矮不同的两页对不齐，高的那页把画布撑高。）
+    if (!twoUp)
+        return a;                       // 单幅：就是那一条
+    const qreal H = qMax(a.height(), b.height());
+    const qreal wa = a.width() * H / qreal(a.height());
+    const qreal wb = b.width() * H / qreal(b.height());
+    return QSize(qRound(wa + wb), qRound(H));
+}
+
+//   双幅里第 i 页的**画布对齐系数**（相对"同一缩放"要多缩多少）：H/h_i。
+//   两页等高时是 1（老行为）；不等高时矮的那页放大到同高（用户 2026-12-09）。
+qreal ViewerModel::pageHeightAlign(int i) const
+{
+    const QSize sz = (i == 0) ? m_imageA.size() : m_imageB.size();
+    if (!sz.isValid() || sz.height() <= 0) return 1.0;
+    const QSize a = m_imageA.size();
+    const QSize b = m_imageB.size();
+    if (a.isEmpty() || b.isEmpty()) return 1.0;
+    const qreal H = qMax(a.height(), b.height());
+    return H / qreal(sz.height());
 }
 
 void ViewerModel::setFitMode(int m)
@@ -1897,6 +1932,17 @@ bool ViewerModel::entryReady(int item) const
 }
 
 //   这一条备好时的那张图（缺 / 等密码 / 在飞 / 区间外 ⇒ 空图）。
+//   "还没解出来"的占位：**一张 8×8 纯色，全应用复用**（不每帧画像素、不每帧传纹理）
+QImage ViewerModel::loadingPlaceholder() const
+{
+    static const QImage img = [] {
+        QImage i(8, 8, QImage::Format_RGB32);
+        i.fill(QColor(38, 40, 44));
+        return i;
+    }();
+    return img;
+}
+
 QImage ViewerModel::imageOf(int item) const
 {
     if (item < 0) return QImage();
