@@ -17,7 +17,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 p0;   // x=filterIdx(0=lanczos 1=box 2=mitchell 3=nearest) y=axis(0=h 1=v) z=outN w=inN
     vec4 p1;   // x=fscale y=radius z=encode(1=linear→sRGB) w=lobes
     vec4 p2;   // x=mitchellB y=mitchellC z=antiring w=outOffset（输出空间起点）
-    vec4 p3;   // x=flipY（GL 需要把垂直趟的索引翻过来）y=axisSize（沿轴的目标像素数）
+    vec4 p3;   // x=flipY（GL 需要把垂直趟的索引翻过来）y=axisSize（沿轴的目标像素数）z=精确的源/输出比
     vec4 p4;   // 源行带：水平趟 uv.y=(x+vUv.y*y)/z；垂直趟 uv.y=(k-x+0.5)/z
 };
 
@@ -95,7 +95,9 @@ void main()
         discard;
     }
     float i = j;
-    float scale = float(inN) / float(outN);
+    //   ★ 用**精确**的"源像素/输出像素"（模型给的 1/scale），不要拿 inN/outN 反推：
+    //     outN 是 ceil 过的整数，反推出来的比例差 0.1% ⇒ 3300 行的带上两端错 3–4 行。
+    float scale = (p3.z > 0.0) ? p3.z : float(inN) / float(outN);
     float center = (i + 0.5) * scale - 0.5;
     if (flt == 3)                       // 最近邻（像素完美通路）：唯一的抽头取四舍五入后的整像素
         center = floor(center + 0.5);

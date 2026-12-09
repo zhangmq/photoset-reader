@@ -225,7 +225,7 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
     }
     //   ★ 用户 2026-12-09："它载入了再画一次"：图进了留存清单之后要**主动刷新一次**，
     //     否则组件还拿着"缺图"的那份清单（页模式的切片 / 条漫的槽位都不会自己更新）。
-    if (m_webtoon) invalidateSurfaces();
+    if (m_webtoon) { m_wtLayoutValid = false; m_wtColWidth = 0; invalidateSurfaces(); }
     else           recalcTiles();
     notifyFrontend();                                    // 只通知（前端自己判定）
     reconcile();                                         // 接着按新的 desired 派活
@@ -694,7 +694,7 @@ void ViewerModel::setPlaying(bool on)
     if (m_webtoon) {
         const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
         const qreal vh = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
-        if (webtoonScrollY() >= qMax<qreal>(0, webtoonTotalH() - vh) - 0.5) {
+        if (webtoonDocScroll() >= webtoonScrollMaxDoc() - 1e-9) {
             emit notice(tr("End of list"));
             return;
         }
@@ -809,7 +809,12 @@ void ViewerModel::recalcTiles()
                       qRound(dst.width() / sc), qRound(dst.height() / sc));
             src = src.intersected(QRect(0, 0, img.width(), img.height()));
             if (src.isEmpty()) continue;
-            m_slots[slot]->setTile(i, img, img.size(), src, dst, sc);
+            //   精确源起点（带小数）：渲染侧据此算采样原点，不再从取整后的 src 反推
+            //   ★ 整幅 = 这一页按 sc 缩放后的框；off = 整幅(0,0) 在画布里的位置（= pan − 切片左上）
+            const QSize full(qMax(1, int(std::ceil(img.width() * sc))),
+                             qMax(1, int(std::ceil(img.height() * sc))));
+            const QPoint off(qRound(m_tile[i].panX) - dst.x(), qRound(m_tile[i].panY) - dst.y());
+            m_slots[slot]->setTile(i, img, img.size(), src, dst, sc, full, off);
             ++slot;
         }
         for (; slot < m_slots.size(); ++slot) m_slots[slot]->clear();
@@ -844,7 +849,7 @@ QSize ViewerModel::canvasSize() const
     const qreal H = qMax(a.height(), b.height());
     const qreal wa = a.width() * H / qreal(a.height());
     const qreal wb = b.width() * H / qreal(b.height());
-    return QSize(qRound(wa + wb), qRound(H));
+    return QSize(int(std::ceil(wa + wb)), int(std::ceil(H)));
 }
 
 //   双幅里第 i 页的**画布对齐系数**（相对"同一缩放"要多缩多少）：H/h_i。
@@ -953,9 +958,6 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
     }
     m_viewport = vp;
     m_dpr = dpr;
-    //   条高的量化口径依赖 dpr（见 webtoonItemH）⇒ 换屏必须让前缀和重算
-    if (!qFuzzyCompare(oldDpr, dpr))
-        m_wtYsValid = false;
     //   视口变了（窗口/版面/dpr）：**还没自由缩放** ⇒ 按当前 fit 重算。
     //   ★ 与「锁定缩放」**无关**（2026-12-08 修）：锁定的语义是"换页不重算倍率"，
     //     不是"窗口大小变了也不管" —— 否则「适应宽度 / 适应高度」在改窗口大小后就不再
@@ -967,8 +969,7 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
     //     （用户 2026-11-03 报的"放大后切换窗口再拖，画面会跳"就是这个）。
     clampPan();
     recalcTiles();                // 视口 / dpr 变了 ⇒ 切片几何与居中偏移都变了
-    if (m_webtoon) {              // 条漫：列宽跟着视口变 ⇒ 前缀和作废、清单作废
-        m_wtYsValid = false;
+    if (m_webtoon) {              // 条漫：布局与设备无关，换屏只改 globalScale ⇒ 只作废清单
         invalidateSurfaces();
         emit webtoonScrollYChanged();
         scheduleDecodeWindow();
@@ -988,74 +989,113 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
 //   列宽 `W = 视口宽 × m_wtScale`；每条等比缩放到列宽、高 `h_i = size.h × W / size.w`、无间隙堆叠。
 //   ★ 尺寸用序列里的 `Item::size`（扫描期已知），不等解码 —— 滚动不会因为"还没解出来"而跳版；
 //     尺寸未知的条目按方图占位（与占位图同口径）。
-qreal ViewerModel::webtoonColumnW() const
+// ══ 条漫布局：**与设备无关**（用户 2026-12-09 定的稳定解）══════════════════════
+//   colWidth           = max_i(srcW_i)                ← 最宽那条（顺序无关）
+//   itemScale_i        = colWidth / srcW_i            ← 逐条
+//   itemOffsetHeight_i = ceil(itemScale_i × srcH_i)   ← 整数网格
+//   itemOffset_i       = 前序累加；totalHeight = 全部累加
+//   到屏幕只有一个入口：globalScale = 视口宽 × 列宽倍率 / colWidth。
+//   ★ 顶边换算**每条取整一次**、相邻两条共用同一个值，框高 = 两条顶边相减 ——
+//     所以 1px 不会累积（把每条高度单独取整再累加，n 条就漂 ≤n 像素）。
+int ViewerModel::webtoonColWidth() const
 {
-    if (m_viewport.isEmpty()) return 0;
-    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-    return (m_viewport.width() / dpr) * (m_wtScale > 0 ? m_wtScale : 1.0);
-}
-
-//   条目的显示高度（逻辑像素）
-//   ★ **量化到设备像素的整数分之一**（2026-12-09）：渲染侧现在是"整窗矩形 + 采样偏移"，
-//     那条图的顶边在窗口里的位置 = round((顶边 − 滚动量) × dpr)，而它的缩放高度 =
-//     round(源高 × zoom)。两者取整的口径不同 ⇒ 相邻两条的接缝会漏/叠 1 px（露出画布底色）。
-//     把每条的高度量化后，**累计顶边 × dpr 全是整数** ⇒ 差值精确可加：
-//         round((T[i+1] − S)·dpr) − round((T[i] − S)·dpr) ≡ round(h_i·dpr) = 缩放高度
-//     代价：每条与"理想等比高度"最多差半个设备像素（看不见）。
-qreal ViewerModel::webtoonItemH(int i) const
-{
-    if (!m_seq || i < 0 || i >= m_seq->count()) return 0;
-    const QSize sz = m_seq->at(i).size;
-    const qreal w = webtoonColumnW();
-    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-    const qreal idealDev = (sz.isValid() && sz.width() > 0)
-                               ? qreal(sz.height()) * w * dpr / qreal(sz.width())
-                               : w * dpr;              // 尺寸未知 ⇒ 方图占位
-    return qMax<qreal>(1.0, std::round(idealDev)) / dpr;
-}
-
-//   前缀和（`m_wtYs[i]` = 第 i 条顶边）：列宽 / 序列变了才重建（滚动是 O(log n)，不是 O(n)）
-void ViewerModel::webtoonEnsureYs() const
-{
-    if (m_wtYsValid) return;
-    m_wtYs.clear();
+    if (m_wtColWidth > 0) return m_wtColWidth;
+    int w = 0;
     const int n = m_seq ? m_seq->count() : 0;
-    m_wtYs.reserve(n + 1);
-    qreal y = 0;
-    for (int i = 0; i < n; ++i) {
-        m_wtYs.append(y);
-        y += webtoonItemH(i);
-    }
-    m_wtYs.append(y);
-    m_wtYsValid = true;
+    for (int i = 0; i < n; ++i) w = qMax(w, m_seq->at(i).size.width());
+    m_wtColWidth = (w > 0) ? w : kPlaceholderW;
+    return m_wtColWidth;
 }
 
-qreal ViewerModel::webtoonItemY(int i) const
+qreal ViewerModel::webtoonItemScale(int i) const
 {
-    webtoonEnsureYs();
-    if (m_wtYs.isEmpty()) return 0;
-    return m_wtYs.at(qBound(0, i, m_wtYs.size() - 1));
+    const int sw = (m_seq && i >= 0 && i < m_seq->count()) ? m_seq->at(i).size.width() : 0;
+    return qreal(webtoonColWidth()) / qreal(qMax(1, sw > 0 ? sw : kPlaceholderW));
+}
+
+void ViewerModel::webtoonEnsureLayout() const
+{
+    const int n = m_seq ? m_seq->count() : 0;
+    //   ★ 条目数变了也必须重建（扫描期条目是**追加**的；漏掉一次就会越界读）
+    if (m_wtLayoutValid && m_wtItemOffset.size() == n) return;
+    m_wtItemOffset.resize(n);
+    m_wtItemHeight.resize(n);
+    qint64 acc = 0;
+    const qreal kMax = 1e9;
+    for (int i = 0; i < n; ++i) {
+        const QSize sz = m_seq->at(i).size;
+        const qreal sh = (sz.isValid() && sz.height() > 0) ? qreal(sz.height()) : qreal(kPlaceholderW);
+        const int h = int(qBound<qreal>(1.0, std::ceil(webtoonItemScale(i) * sh), kMax));
+        m_wtItemOffset[i] = int(qMin<qreal>(qreal(acc), kMax));
+        m_wtItemHeight[i] = h;
+        acc += h;
+    }
+    m_wtTotalHeight = int(qMin<qreal>(qreal(acc), kMax));
+    m_wtLayoutValid = true;
+}
+
+qreal ViewerModel::webtoonGlobalScale() const
+{
+    if (m_viewport.isEmpty()) return 1.0;
+    const qreal zoom = (m_wtScale > 0) ? m_wtScale : 1.0;
+    return qreal(m_viewport.width()) * zoom / qreal(webtoonColWidth());
+}
+
+//   ★★ 滚动位置 = (条目 + 条目内源像素 × itemScale)，**与设备无关**（用户 2026-12-09）。
+//     到屏幕只有一次减法 + 一次乘法：`screen = (itemOffset − scroll) × globalScale`。
+//     不许把滚动先换算成设备像素再减 —— 那是把两个层面搅在一起（"混用逻辑/物理像素"）。
+qreal ViewerModel::webtoonDocScroll() const
+{
+    webtoonEnsureLayout();
+    const int i = webtoonIndex();
+    if (i < 0 || i >= m_wtItemOffset.size()) return 0.0;
+    return m_wtItemOffset[i] + m_wtOffsetPx * webtoonItemScale(i);
+}
+
+qreal ViewerModel::webtoonScrollMaxDoc() const
+{
+    webtoonEnsureLayout();
+    const int winH = m_viewport.isEmpty() ? 0 : m_viewport.height();
+    const qreal G = webtoonGlobalScale();
+    //   窗高在设备像素 ⇒ 换回不依赖设备的单位：winH / G
+    return qMax<qreal>(0.0, qreal(m_wtTotalHeight) - (G > 0 ? qreal(winH) / G : 0.0));
+}
+
+int ViewerModel::webtoonScreenTop(int i) const
+{
+    webtoonEnsureLayout();
+    if (i < 0 || i >= m_wtItemOffset.size()) return 0;
+    return qRound((qreal(m_wtItemOffset[i]) - webtoonDocScroll()) * webtoonGlobalScale());
+}
+
+int ViewerModel::webtoonScreenBottom(int i) const
+{
+    webtoonEnsureLayout();
+    if (i < 0 || i >= m_wtItemOffset.size()) return 0;
+    const qreal bottom = qreal(m_wtItemOffset[i]) + qreal(m_wtItemHeight[i]);
+    return qRound((bottom - webtoonDocScroll()) * webtoonGlobalScale());
+}
+
+int ViewerModel::webtoonBoxH(int i) const
+{
+    return webtoonScreenBottom(i) - webtoonScreenTop(i);   // 两条边界相减（共用同一组取整）
+}
+
+//   对 QML 的滚动量是**逻辑像素**（滚轮/拖拽的单位），内部一律设备像素。
+qreal ViewerModel::webtoonScrollY() const
+{
+    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
+    return webtoonDocScroll() * webtoonGlobalScale() / dpr;
 }
 
 qreal ViewerModel::webtoonTotalH() const
 {
-    webtoonEnsureYs();
-    return m_wtYs.isEmpty() ? 0 : m_wtYs.last();
+    webtoonEnsureLayout();
+    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
+    return qreal(qRound(m_wtTotalHeight * webtoonGlobalScale())) / dpr;
 }
 
-//   滚动量是**派生量**：由 (条目, 条目内偏移) 算出来
-qreal ViewerModel::webtoonScrollY() const
-{
-    if (!m_seq || m_seq->count() <= 0) return 0;
-    const int i = qBound(0, m_pos, m_seq->count() - 1);
-    const QSize sz = m_seq->at(i).size;
-    const qreal colW = webtoonColumnW();
-    const qreal k = (sz.isValid() && sz.width() > 0 && colW > 0)
-                        ? colW / qreal(sz.width()) : 0.0;
-    return webtoonItemY(i) + m_wtOffsetPx * k;
-}
-
-//   拖 / 滚 / 跳：把滚动量**反解**回 (条目, 条目内偏移) 写进同一份位置
+//   拖 / 滚 / 跳：把滚动量**反解**回 (条目, 条目内源像素) 写进同一份位置
 //   当前条目 = 位置本身（**不是**从滚动量反查出来的第二份状态）
 int ViewerModel::webtoonIndex() const
 {
@@ -1067,37 +1107,32 @@ void ViewerModel::setWebtoonScrollY(qreal y)
 {
     //   ★★ 用户 2026-12-09："**scroll 是一个单向的通知，每帧通知 offset，除此之外什么都不干**；
     //      解码基于 y 去解码；画布基于 y 去绘制。"
-    //   ⇒ 这里只做三件事：夹取、写状态、发通知。**不重算清单、不重拍解码窗口**
-    //     （那两件分别在"画布取清单"和"解码窗口的合并定时器"里做）。
+    //   ⇒ 这里只做三件事：夹取、写状态、发通知。**不重算清单、不重拍解码窗口**。
     if (!m_seq || m_seq->count() <= 0) return;
     const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-    const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
-    const qreal maxY = qMax<qreal>(0, webtoonTotalH() - vh);
-    const qreal v = qBound<qreal>(0, y, maxY);
-    if (qAbs(v - webtoonScrollY()) < 0.001) return;
+    const qreal G = webtoonGlobalScale();
+    if (!(G > 0)) return;
+    //   QML 给的是**逻辑像素** ⇒ 换回不依赖设备的单位，夹在 [0, totalHeight − 窗高/G]
+    const qreal want = qBound<qreal>(0.0, y * dpr / G, webtoonScrollMaxDoc());
+    const qreal oldScroll = webtoonDocScroll();
+    if (qAbs(want - oldScroll) < 1e-6) return;
+    if (qAbs((want - oldScroll) * G) < 0.5 && want <= webtoonScrollMaxDoc())
+        ;   // 半个设备像素以内的抖动允许发生（仍写状态，下面的通知照发）
 
-    webtoonEnsureYs();
-    //   二分：最后一个 `m_wtYs[i] <= v` 的 i（`v` 已夹在总高内）
-    const int n = m_seq->count();
-    int lo = 0, hi = n - 1, item = 0;
+    webtoonEnsureLayout();
+    int lo = 0, hi = m_wtItemOffset.size() - 1, item = 0;
     while (lo <= hi) {
         const int mid = (lo + hi) / 2;
-        if (m_wtYs.at(mid) <= v) { item = mid; lo = mid + 1; }
+        if (qreal(m_wtItemOffset.at(mid)) <= want) { item = mid; lo = mid + 1; }
         else hi = mid - 1;
     }
-    const qreal inItem = v - m_wtYs.at(item);              // 条目内的**逻辑**像素
-    const QSize sz = m_seq->at(item).size;
-    const qreal colW = webtoonColumnW();
-    const qreal k = (sz.isValid() && sz.width() > 0 && colW > 0)
-                        ? colW / qreal(sz.width()) : 0.0;
-    const qreal offPx = (k > 0) ? inItem / k : 0.0;        // 换回**源像素**
-
     const int oldItem = m_pos;
-    const qreal oldTop = webtoonScrollY();
-    if (item != oldItem) m_wtDir = (item > oldItem) ? +1 : -1;   // 预取份额按方向分
+    if (item != oldItem) m_wtDir = (item > oldItem) ? +1 : -1;
     m_pos = item;
-    m_wtOffsetPx = offPx;
-    noteWebtoonScroll(qAbs(v - oldTop));      // 预取自适应的速度样本（§15）
+    const qreal k = webtoonItemScale(item);              // 不依赖设备的单位 / 源像素
+    m_wtOffsetPx = (k > 0) ? (want - qreal(m_wtItemOffset.at(item))) / k : 0.0;
+
+    noteWebtoonScroll(qAbs(want - oldScroll) * G);       // 预取自适应：按设备像素记位移
 
     //   清单作废（画布下次取清单时现算）+ 通知画布重画
     invalidateSurfaces();
@@ -1107,19 +1142,18 @@ void ViewerModel::setWebtoonScrollY(qreal y)
     scheduleDecodeWindow();
 }
 
-//   可见区间的首条目：前缀和二分（`m_wtYs` 单调）。没有可见条目 ⇒ -1
-int ViewerModel::webtoonFirstVisible(qreal top) const
+//   可见区间的首条目：按**屏幕顶边**二分（单调）。没有可见条目 ⇒ -1
+int ViewerModel::webtoonFirstVisible(qreal docScroll) const
 {
-    webtoonEnsureYs();
-    const int n = m_seq ? m_seq->count() : 0;
-    if (n <= 0 || m_wtYs.size() < n + 1) return -1;
+    webtoonEnsureLayout();
+    const int n = m_wtItemOffset.size();
+    if (n <= 0) return -1;
     int lo = 0, hi = n - 1, item = 0;
     while (lo <= hi) {
         const int mid = (lo + hi) / 2;
-        if (m_wtYs.at(mid) <= top) { item = mid; lo = mid + 1; }
+        if (qreal(m_wtItemOffset.at(mid)) <= docScroll) { item = mid; lo = mid + 1; }
         else hi = mid - 1;
     }
-    //   `item` 的顶边 <= top；它自己可能已经整条滚过去了 ⇒ 不加判断，调用方按"底边 > top"过滤
     return item;
 }
 
@@ -1127,23 +1161,19 @@ int ViewerModel::webtoonFirstVisible(qreal top) const
 QVector<int> ViewerModel::webtoonVisibleItems() const
 {
     QVector<int> vis;
-    if (!m_seq || m_seq->count() <= 0) return vis;
-    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-    const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
-    const qreal top = webtoonScrollY();
-    const qreal bottom = top + vh;
-    const int start = qMax(0, webtoonFirstVisible(top));
-    qreal y = webtoonItemY(start);
-    for (int i = start; i < m_seq->count(); ++i) {
-        const qreal h = webtoonItemH(i);
-        if (y + h > top && y < bottom) vis << i;
-        if (y >= bottom) break;
-        y += h;
+    if (!m_seq || m_seq->count() <= 0 || m_viewport.isEmpty()) return vis;
+    webtoonEnsureLayout();
+    const int winH = m_viewport.height();
+    const int start = qMax(0, webtoonFirstVisible(webtoonDocScroll()));
+    const int n = qMin(m_seq->count(), m_wtItemOffset.size());
+    for (int i = start; i < n; ++i) {
+        if (webtoonScreenTop(i) >= winH) break;
+        if (webtoonScreenBottom(i) > 0) vis << i;
+        if (vis.size() >= kSlotMax) break;
     }
     return vis;
 }
 
-//   窗口里"该画的那几条"摊到固定槽位（只算可见的，不加余量）
 //   槽位池按需增长（上限 kSlotMax）。**播放中只增不减**：滚动时视口内条数会 ±1，
 //   一减就会让 QML 的 Repeater 重建委托（比重画一遍贵得多）。停下后再收。
 void ViewerModel::ensureSlotCapacity(int want)
@@ -1160,22 +1190,16 @@ void ViewerModel::ensureSlotCapacity(int want)
     }
 }
 
+//   这一帧"要"的条目 = 可见 + **下一条**（用户 2026-12-09："只向前多上传一张"）。
+//   屏外只此一张：不向上预取（向上是用户不可控的进度），也不多备一屏。
+//   它是**派生量**（由 scroll 现算），同时是"解码结果不许释放"和"源纹理池 wanted"的判据。
 QVector<int> ViewerModel::webtoonPlacedItems() const
 {
-    QVector<int> out;
-    if (!m_webtoon || !m_seq || m_seq->count() <= 0) return out;
-    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-    const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
-    const qreal top = webtoonScrollY();
-    const qreal bottom = top + vh;
-    const qreal margin = vh * 0.5;
-    const int start = qMax(0, webtoonFirstVisible(top));
-    qreal y = webtoonItemY(start);
-    for (int i = start; i < m_seq->count() && out.size() < kSlotMax; ++i) {
-        const qreal h = webtoonItemH(i);
-        if (y >= bottom + margin) break;
-        out << i;
-        y += h;
+    QVector<int> out = webtoonVisibleItems();
+    const int n = m_seq ? m_seq->count() : 0;
+    if (!out.isEmpty()) {
+        const int next = out.last() + 1;
+        if (next < n && out.size() < kSlotMax) out << next;
     }
     return out;
 }
@@ -1202,68 +1226,42 @@ void ViewerModel::scheduleDecodeWindow()
 
 void ViewerModel::recalcSlots()
 {
-    if (!m_webtoon || !m_seq) {
+    if (!m_webtoon || !m_seq || m_viewport.isEmpty()) {
         for (WebtoonSlot *sl : m_slots) sl->clear();
         return;
     }
-    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
-    const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
-    const qreal top = webtoonScrollY();
-    const qreal bottom = top + vh;
+    webtoonEnsureLayout();
+    const qreal G = webtoonGlobalScale();
+    const int winW = m_viewport.width();
+    const int winH = m_viewport.height();
+    const int colWpx = qMax(1, qRound(webtoonColWidth() * G));
+    const int x = qRound((winW - colWpx) / 2.0);
 
-    const int start = qMax(0, webtoonFirstVisible(top));
-    //   "会落到屏上"的条目 = 可见 + 屏外半屏（与 `reconcile()` 的留存判据**同一份**）
     const QVector<int> placed = webtoonPlacedItems();
+    ensureSlotCapacity(int(std::ceil(webtoonVisibleItems().size() * 1.5)));
 
-    //   ★★ 槽位数 = ceil(1.5 × **视口内**条数)（用户 2026-12-09），夹在 [kSlotMin, kSlotMax]。
-    //     播放中只增不减、停下后再收：否则视口内条数 ±1 就会让 QML 反复重建委托。
-    int visibleCount = 0;
-    {
-        qreal yy = webtoonItemY(start);
-        for (int i = start; i < m_seq->count(); ++i) {
-            const qreal h = webtoonItemH(i);
-            if (yy >= bottom) break;
-            if (yy + h > top) ++visibleCount;
-            yy += h;
-        }
-    }
-    ensureSlotCapacity(int(std::ceil(visibleCount * 1.5)));
-
-    const qreal winWdev = m_viewport.width();
-    const qreal winHdev = m_viewport.height();   // 目标矩形只按**高**与窗口求交（纵向流）
-    const qreal colWdev = webtoonColumnW() * dpr;
     int slot = 0;
-    m_slotImg = m_slotGeom = m_slotIdx = 0;   // 诊断：这一拍各发了多少信号
-    //   ★ 用户 2026-12-09 的算法：**把 (index, offset, 缩放) 变成每张图的
-    //     (scale, 原图矩形, 目标矩形)，全部用物理像素**，再交给渲染侧"原图矩形 → 目标矩形"。
-    //       scale = 屏幕物理宽 × 倍率 / 源宽（默认满宽 = 1）
-    //     · 目标矩形 = 这条图在窗口里**可见的那几行**（与窗口求交，物理像素；列内坐标）
-    //     · 原图矩形 = 目标矩形按 scale 反推回源像素
+    m_slotImg = m_slotGeom = m_slotIdx = 0;
     for (int i : placed) {
         if (slot >= m_slots.size()) break;
-        const qreal h = webtoonItemH(i);
-        const qreal y = webtoonItemY(i);
         const QSize sz = m_seq->at(i).size;
-        const qreal scale = (sz.isValid() && sz.width() > 0)
-                                ? colWdev / qreal(sz.width()) : colWdev / 1000.0;
-        const qreal topDev = (y - top) * dpr;          // 图顶在窗口里的物理行（可负）
-        const qreal hDev = h * dpr;
-        const qreal y0 = qMax<qreal>(0, topDev);
-        const qreal y1 = qMin<qreal>(winHdev, topDev + hDev);
+        const qreal k = webtoonItemScale(i) * G;             // 设备像素 / 源像素
+        const int top = webtoonScreenTop(i);                 // (itemOffset − scroll) × G，一次减法
+        const int boxH = qMax(1, webtoonScreenBottom(i) - top);
+        const int y0 = qMax(0, top);
+        const int y1 = qMin(winH, top + boxH);
         QRect srcRect, dstRect;
-        if (y1 > y0 + 0.5) {
-            const int srcH = sz.isValid() ? sz.height() : 1000;
-            const int srcY0 = qBound(0, int(std::floor((y0 - topDev) / scale)), srcH);
-            const int srcY1 = qBound(srcY0, int(std::ceil((y1 - topDev) / scale)), srcH);
-            srcRect = QRect(0, srcY0, sz.isValid() ? sz.width() : 1000, srcY1 - srcY0);
-            //   列在窗口里**居中**（用户 2026-12-09）：画布是整窗的那一个组件，
-            //   没有 per-item 的 QML 容器替我们做居中 ⇒ x 必须在这里算。
-            const qreal offXdev = qMax<qreal>(0, (m_viewport.width() - colWdev) / 2.0);
-            dstRect = QRect(qRound(offXdev), qRound(y0), qRound(colWdev), qRound(y1 - y0));
+        if (y1 > y0 && k > 0) {
+            const int srcW = (sz.isValid() && sz.width() > 0) ? sz.width() : kPlaceholderW;
+            const int srcH = (sz.isValid() && sz.height() > 0) ? sz.height() : kPlaceholderW;
+            dstRect = QRect(x, y0, colWpx, y1 - y0);
+            const int sy0 = qBound(0, int(std::floor((y0 - top) / k)), srcH);
+            const int sy1 = qBound(sy0, int(std::ceil((y1 - top) / k)), srcH);
+            srcRect = QRect(0, sy0, srcW, sy1 - sy0);
         }
-        //   ★ 还没解出来就**留空**（用户 2026-12-09）：矩形照旧留给它（位置/高度不挪），
-        //     只是不画内容；图到了再画一次。不画任何"占位图"。
-        const int flags = m_slots[slot]->setTile(i, imageOf(i), sz, srcRect, dstRect, scale);
+        //   ★ 没解出来就留空（矩形照旧占位）：图到了发信号再画一次。
+        const int flags = m_slots[slot]->setTile(i, imageOf(i), sz, srcRect, dstRect, k,
+                                                 QSize(colWpx, boxH), QPoint(-x, -top));
         if (flags & 1) ++m_slotImg;
         if (flags & 2) ++m_slotGeom;
         if (flags & 8) ++m_slotIdx;
@@ -1280,7 +1278,7 @@ void ViewerModel::setWebtoon(bool on)
     m_webtoon = on;
     if (on) {
         m_wtOffsetPx = 0;                      // 页模式没有"条目内位置" ⇒ 从条目顶部开始
-        m_wtYsValid = false;                   // 列宽可能变过
+        m_wtLayoutValid = false;               // 序列/尺寸可能变过
         for (WebtoonSlot *sl : m_slots) sl->clear();   // 先清（页模式的清单不许残留）
         invalidateSurfaces();
     } else {
@@ -1338,8 +1336,7 @@ void ViewerModel::setWebtoonZoom(qreal s)
 {
     const qreal v = qBound(kWebtoonMinZoom, s, kWebtoonMaxZoom);
     if (qFuzzyCompare(v + 1.0, m_wtScale + 1.0)) return;
-    m_wtScale = v;
-    m_wtYsValid = false;               // 高度全变了 ⇒ 前缀和作废
+    m_wtScale = v;                     // 只改 globalScale ⇒ 布局（与设备无关）不动
     emit webtoonZoomChanged();
     if (m_webtoon) {
         invalidateSurfaces();
@@ -1599,7 +1596,8 @@ double ViewerModel::demandRateItemsPerS() const
     //   ★ 视口还没到（条目高算不出来）⇒ 不给速度：否则会拿"1 px"当条高，
     //     速度被放大成几百条/s、深度直接顶到内存上界。
     if (m_webtoon && m_playing) {
-        const qreal h = webtoonItemH(m_pos);
+        const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
+        const qreal h = qreal(webtoonBoxH(m_pos)) / dpr;      // 逻辑像素（速度也是逻辑像素/秒）
         if (h <= 0.5) return 0.0;
         return double(m_wtSpeedPx) / h;
     }
@@ -1651,7 +1649,8 @@ void ViewerModel::noteWebtoonScroll(qreal dyPx)
     if (m_wtRateMs <= 0) { m_wtRateMs = now; return; }
     const qint64 dt = now - m_wtRateMs;
     if (dt < 200) return;                                // 窗口太短：先攒着
-    const qreal h = webtoonItemH(m_pos);
+    const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
+    const qreal h = qreal(webtoonBoxH(m_pos)) / dpr;               // 逻辑像素
     if (h <= 0.5) { m_wtRateDy = 0.0; m_wtRateMs = now; return; }   // 视口未到：没有条高可比
     const double inst = (double(m_wtRateDy) / h) * 1000.0 / double(dt);
     m_rateItemsPerS = (m_rateItemsPerS > 0.0) ? m_rateItemsPerS * 0.6 + inst * 0.4 : inst;

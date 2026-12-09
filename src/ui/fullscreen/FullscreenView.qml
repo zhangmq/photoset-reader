@@ -24,11 +24,17 @@ Item {
     readonly property bool webtoon: ui.viewer ? ui.viewer.webtoon : false
 
     // 这一屏的画面**由 CPU 项出**还是由 GPU 项出（设计 16 §五）：
-    //   ① 选了 `Smooth (Qt)` —— 这一项本来就是 Qt 的实现（GPU 管线不实现它）；
+    //   ① 选了 `Smooth (Qt)` 或 `Nearest` —— 这两项是**软件路径的能力**：
+    //      · Smooth = Qt 的平滑缩放；
+    //      · Nearest = Qt 的 `FastTransformation`（真·像素完美：不缩放、不转色彩空间）；
+    //      （用户 2026-12-09 定：Nearest 从 GPU 挪到软件路径 —— 它原本要跳过线性化趟，
+    //        而那一趟同时也是"翻转一次"的环节，少跑一趟就要额外补偿朝向，不值得。）
     //   ② 场景图后端是 software —— `QQuickRhiItem` 在软件后端下什么都不画，
     //      此时**无论选了什么算法**都降级成 Qt 平滑（画质不保证，见设计 16 §五）。
     //   ⇒ 两个项都建出来、按这个布尔切 `visible`（不画的那个不参与渲染）。
-    readonly property bool cpuScale: (ui.viewer && ui.viewer.scaleAlgorithm === "smooth")
+    readonly property bool cpuScale: (ui.viewer
+                                       && (ui.viewer.scaleAlgorithm === "smooth"
+                                           || ui.viewer.scaleAlgorithm === "nearest"))
                                      || ui.softwareBackend
 
     //   dpr 取**窗口的** `devicePixelRatio`（QQuickWindow 的属性），不是 `Screen` 的：
@@ -132,6 +138,7 @@ Item {
         CpuScalerItem {
             anchors.fill: parent
             visible: root.cpuScale
+            algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "smooth"
             canvasSource: ui.viewer
         }
 

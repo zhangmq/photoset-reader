@@ -47,6 +47,8 @@ public:
         QRect  srcRect;
         QRect  dstRect;
         qreal  scale = 1.0;
+        QSize  full;             // 整幅（= 框），设备像素，模型算好
+        QPoint off;              // 整幅 (0,0) 在画布里的位置（可负）= 采样原点
     };
 
     // 源图（C++ 与 **QML 绑定**都可用；QImage 隐式共享，零拷贝）

@@ -40,6 +40,7 @@
 //   `synchronize()`（GUI 线程被阻塞）里取走引用（QImage 隐式共享，零拷贝）。
 namespace gpuscale {
 
+
 // ══ 缩放算法：**5 个一级选项**（2026-10-20 用户定案）══════════════════════════
 //
 //   名字用社区常用英文名，不做中文翻译：Nearest / Smooth (Qt) / Bicubic / Lanczos 2 / Lanczos 3。
@@ -126,7 +127,10 @@ struct Plan {
     //     而真正会落到屏幕上的只有窗口那一段。带 = 可见输出行对应的源行 + 核支撑 + 余量。
     //   ⇒ 好性质：**每个槽位只为自己真正露出的那一段付显存**，
     //     所以"所有槽位加起来"就是一块屏幕（不需要共享池）。
-    //   派生值，但只在这里算一次（单一事实源）；页模式同样受益（放大到 8× 时）。
+    //   ★ 精确的"源像素 / 输出像素"（= 1/scale，来自模型，**不是** src/full 推出来的）。
+    //     采样位置 `center = (j + 0.5) * ratio - 0.5` 用它：`full` 是布局给的框，
+    //     拿 `src/full` 反推等于把布局的取整灌进采样器。
+    float srcPerDstX = 0, srcPerDstY = 0;
     int   srcBandY = 0;              // 行带起点（源行）
     int   srcBandH = 0;              // 行带行数（0 = 整幅）
     // 目标矩形在渲染目标里的**行**范围（设备像素，左闭右开）。
@@ -173,7 +177,15 @@ struct ImagePlacement {
     QRect  srcRect;      // 源像素矩形：要取的那一块（**已裁到可见部分**，整数边界）
     QRect  dstRect;      // **渲染目标坐标**（设备像素，左闭右开）：落到哪几行/哪几列
     qreal  scale = 1.0;  // 源→目标缩放（设备像素 / 源像素，两轴一致）
-    bool valid() const { return !srcRect.isEmpty() && !dstRect.isEmpty() && scale > 0; }
+    //   ── 几何由**模型**给死，渲染侧不再 ceil/round（用户 2026-12-09 定的稳定解）──
+    //   `full` = 这一条的整幅（= 框）尺寸（设备像素）。框高是"两条顶边相减"的结果，
+    //   渲染侧不许再按 源×缩放 取整 —— 那样 n 条会累积 n 像素错位，就是 1px 问题的来源。
+    QSize  full;
+    //   `off` = 整幅 (0,0) 在画布里的位置（设备像素，可负）= 采样原点：
+    //   整幅行 = 画布行 + off.y()，整幅列 = 画布列 + off.x()。
+    QPoint off;
+    bool valid() const { return !srcRect.isEmpty() && !dstRect.isEmpty() && scale > 0
+                                && !full.isEmpty(); }
 };
 
 // `targetSize` = 渲染目标（QQuickRhiItem 的颜色缓冲 / 离屏纹理）尺寸。
@@ -181,6 +193,7 @@ struct ImagePlacement {
 //   行带 = `srcRect` 的行（+ 核支撑余量）⇒ 中间纹理只按这一条带分配（见 Plan::srcBandY）。
 Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const ImagePlacement &im,
                    const Params &p);
+
 
 // ── 每趟的 uniform（**单一事实源**：产品管线与离屏自检都用这一个）──────────
 //   与 shader 的 std140 块一致：p0=(filter,axis,outN,inN) p1=(fscale,radius,encode,lobes)
@@ -205,6 +218,7 @@ struct PassUniforms {
     //     垂直趟：        `uv.y = (k - rowOff + 0.5) / texN`（k = 绝对源行索引）
     //   线性化通路把行带也做成了纹理 ⇒ `rowOff = 0, texN = 带高`（1:1）；
     //   像素完美通路（不线性化）直接采样源纹理 ⇒ `rowOff = bandY, texN = 源高`。
+    float ratio = 0;                 // 源像素/输出像素（精确值；0 = 退回 inN/outN）
     float rowOff = 0, rowSpan = 1, texN = 1;
     //   ★ p5 = **目标矩形**（归一化到渲染目标：x0,y0,x1,y1）。顶点 shader 用它把四边形
     //     铺成"这一张该占的那块"⇒ 矩形外的像素不被光栅化（不用 discard / scissor）。
@@ -265,6 +279,14 @@ public:
     //   末端那趟：四边形按 `Plan::dstRect` 铺（见顶点 shader），viewport = 整个渲染目标。
     void drawFinal(QRhiCommandBuffer *cb);
 
+    // ── 源纹理由**外部**给（渲染器维护的源纹理池，2026-12-09）──────────────
+    //   ★ 为什么不再自己上传：一张 8K 一上传就是 127 MB / ~50 ms，而"这张图还会不会再看到"
+    //     只有渲染器知道（屏上 + 屏外预取 + 屏后延迟卸载）。管线只管**用**，
+    //     谁持有、什么时候传、什么时候卸，全在渲染器。
+    //   `size` = 源图像素尺寸；同一个 `tex` 可以连续多帧复用（不重复 set）。
+    void setSourceTexture(QRhiTexture *tex, const QSize &size);
+    void clearSourceTexture();
+
     //   把渲染目标清成**全透明**（预乘 0,0,0,0）。没有内容可画时必须调它 ——
     //   否则颜色缓冲里留着上一帧（条漫的整窗项叠在一起就是鬼影）。
     void clear(QRhiCommandBuffer *cb, QRhiRenderTarget *rt);
@@ -282,7 +304,7 @@ public:
     bool  hArActive() const { return m_hAr; }
 
 private:
-    bool ensureSource(QRhiResourceUpdateBatch *rub);
+    bool ensureSource(QRhiResourceUpdateBatch *rub);   // 外部给源纹理时只做校验
     bool ensureTargets(const Plan &plan, bool needOwnOut);
     bool ensureBindings(bool useLin, QRhiRenderPassDescriptor *finalRp);
     bool ensurePipelines(QRhiRenderPassDescriptor *finalRp);
@@ -365,6 +387,9 @@ private:
     QRhiTexture *m_outTex = nullptr;
     QRhiTextureRenderTarget *m_rtOut = nullptr;
     QSize m_outSize;
+
+    //   源纹理是否外部给的（外部给的时候**不**创建/销毁/上传）
+    bool m_srcExternal = false;
 
     // 抽头边界纹理（H 轴 full.w 个 texel、V 轴 full.h 个；只在 src/full/核 变化时重建）
     struct BoundsKey {

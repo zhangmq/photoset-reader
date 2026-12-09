@@ -66,6 +66,9 @@ class CpuScalerItem : public QQuickPaintedItem
     //   与 `GpuScalerItem` 同一份数据来源（软件后端 / `Smooth` 的兜底路径）
     Q_PROPERTY(QObject *canvasSource READ canvasSource WRITE setCanvasSource NOTIFY canvasSourceChanged)
 
+    //   软件路径的两种能力（用户 2026-12-09）：`smooth` = Qt 平滑；`nearest` = Qt
+    //   `FastTransformation`（真·像素完美：不缩放、不转色彩空间，逐像素取最近）。
+    Q_PROPERTY(QString algorithm READ algorithm WRITE setAlgorithm NOTIFY algorithmChanged)
     Q_PROPERTY(QSize targetSize READ targetSize NOTIFY targetSizeChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
 
@@ -92,6 +95,8 @@ public:
     bool autoSize() const { return m_autoSize; }
     void setAutoSize(bool on);
 
+    QString algorithm() const { return m_algorithm; }
+    void setAlgorithm(const QString &key);
     QSize targetSize() const { return m_plan.dst; }     // 设备像素
     QString status() const { return m_status; }
 
@@ -107,6 +112,7 @@ Q_SIGNALS:
     void panChanged();
     void autoSizeChanged();
     void canvasSourceChanged();
+    void algorithmChanged();
     void targetSizeChanged();
     void statusChanged();
 
@@ -132,6 +138,7 @@ private:
     qreal m_panX = 0.0;
     qreal m_panY = 0.0;
     bool m_autoSize = true;
+    QString m_algorithm = QStringLiteral("smooth");   // smooth | nearest（软件路径的两种能力）
 
     gpuscale::Plan m_plan;                   // GUI 线程侧的"当前计划"（只读给 QML 的 targetSize）
     std::shared_ptr<const Snapshot> m_snapshot;   // 渲染线程读这一份

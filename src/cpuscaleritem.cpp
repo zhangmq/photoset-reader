@@ -138,7 +138,8 @@ void CpuScalerItem::paint(QPainter *painter)
         auto *src = dynamic_cast<app::CanvasSource *>(m_sourceObj);
         if (!src) return;
         const qreal dpr = (window() ? window()->effectiveDevicePixelRatio() : 1.0);
-        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+        //   ★ nearest = Qt 的最近邻（不插值）；smooth = Qt 的平滑缩放。
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, m_algorithm != QLatin1String("nearest"));
         const int n = src->surfaceCount();
         for (int i = 0; i < n; ++i) {
             const QImage img = src->surfaceImage(i);
@@ -166,8 +167,18 @@ void CpuScalerItem::paint(QPainter *painter)
     if (srcRect.isEmpty())
         return;
 
-    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);   // 这就是 Qt 的内置平滑
+    //   这就是 Qt 的内置平滑；nearest 关掉它 = Qt 的最近邻（像素完美通路）
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, m_algorithm != QLatin1String("nearest"));
     painter->drawImage(QRectF(0, 0, width(), height()), img, srcRect);
+}
+
+void CpuScalerItem::setAlgorithm(const QString &key)
+{
+    const QString k = key.trimmed().toLower();
+    if (k == m_algorithm) return;
+    m_algorithm = k;
+    emit algorithmChanged();
+    update();
 }
 
 void CpuScalerItem::itemChange(ItemChange change, const ItemChangeData &value)

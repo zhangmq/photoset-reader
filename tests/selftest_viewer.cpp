@@ -648,15 +648,19 @@ int runViewerSelfTest(const QString &realDir)
         //   ★ 还没解出来的条目：**留空但占着位置**（用户 2026-12-09）——
         //     不画占位图，但矩形/高度照旧，所以滚动时版面不会因为"图没来"而挪动。
         {
-            int used = 0, withRect = 0;
+            int used = 0, withRect = 0, prefetch = 0;
             for (int k = 0; k < 6; ++k) {
                 QObject *sl = vm.slotAt(k);
                 if (!sl || !sl->property("used").toBool()) continue;
                 ++used;
                 if (!sl->property("dstRect").toRect().isEmpty()) ++withRect;
+                //   屏外"下一张"：只上传、不画（用户 2026-12-09："只向前多上传一张"），
+                //   所以它占着槽位、目标矩形是空的 —— 只允许有一张，且必须是最后那槽。
+                else if (k == used - 1) ++prefetch;
             }
-            check(used > 0 && withRect == used,
-                  QStringLiteral("⑫ 没解出来的条目也占着位置（%1/%2）").arg(withRect).arg(used));
+            check(used > 0 && withRect + 1 == used && prefetch == 1,
+                  QStringLiteral("⑫ 没解出来的条目也占着位置（画 %1 + 预取 %2 = %3 槽）")
+                      .arg(withRect).arg(prefetch).arg(used));
         }
 
         //   窗口里的条目要真的被派活/解码（`reconcile` 的条漫分支），槽位里才有图
@@ -690,6 +694,27 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑫ 源矩形 = 目标 200 行 ÷ 0.5 = 400 源行（实际 %1,%2 %3×%4）")
                       .arg(src.x()).arg(src.y()).arg(src.width()).arg(src.height()));
         }
+
+        //   ★ 1:1 推进（用户 2026-12-09 的稳定解）：滚动 Δ 设备像素 ⇒ 内容在屏上移 Δ，
+        //     画布顶对应的源行前进 Δ/scale；框高由两条顶边相减，所以误差不累积。
+        {
+            auto chain = [&](qreal y, int *offY, int *srcTop) {
+                vm.setWebtoonScrollY(y);
+                QObject *q = vm.slot0();
+                *offY = q->property("off").toPoint().y();
+                *srcTop = q->property("srcRect").toRect().top();
+            };
+            int o0 = 0, t0 = 0, o1 = 0, t1 = 0;
+            chain(0.0, &o0, &t0);
+            chain(100.0, &o1, &t1);          // dpr = 1 ⇒ 100 逻辑像素 = 100 设备像素
+            check(o1 - o0 == 100 && t1 - t0 == 200,
+                  QStringLiteral("⑫ 滚 100 ⇒ off %1→%2（应 +100）、源行 %3→%4（应 +200）")
+                      .arg(o0).arg(o1).arg(t0).arg(t1));
+        }
+        //   总高（不依赖设备）= 3 × 800 = 2400；屏上 = ×0.5 = 1200；滚动上限 = 1200 − 200 = 1000
+        vm.setWebtoonScrollY(99999);
+        check(qAbs(vm.webtoonScrollY() - 1000.0) < 0.51,
+              QStringLiteral("⑫ 滚动上限 = 总高 − 窗高 = 1000（实际 %1）").arg(vm.webtoonScrollY()));
 
         //   滚到 350：第 0 条只剩顶部 50 在屏上（源行 700 起 100 行），第 1 条从窗口第 50 行开始
         vm.setWebtoonScrollY(350);

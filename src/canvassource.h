@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QImage>
+#include <QPoint>
 #include <QRect>
 #include <QSize>
 
@@ -28,6 +29,13 @@ public:
     virtual QRect   surfaceSrcRect(int i) const = 0;
     virtual QRect   surfaceDstRect(int i) const = 0;
     virtual qreal   surfaceScale(int i) const = 0;
+    //   ── 下面两个是**模型算好的几何**，渲染侧一律不再 ceil/round（用户 2026-12-09）──
+    //   `full` = 这一条的整幅（= 框）尺寸，设备像素。框高由"两条顶边相减"得到，
+    //   渲染侧不许再按 源×缩放 取整（那样 n 条会累积 n 像素错位）。
+    virtual QSize   surfaceFullSize(int i) const { (void)i; return QSize(); }
+    //   `off` = 整幅的 (0,0) 落在画布的哪个位置（设备像素，可负）：
+    //   整幅行 = 画布行 + off.y()，整幅列 = 画布列 + off.x()。这就是采样原点。
+    virtual QPoint  surfaceOff(int i) const { (void)i; return QPoint(0, 0); }
 };
 
 }   // namespace app

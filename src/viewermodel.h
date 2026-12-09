@@ -96,6 +96,8 @@ class WebtoonSlot : public QObject
     Q_PROPERTY(qreal  scale READ scale NOTIFY placementChanged)    // 物理像素 / 源像素
     Q_PROPERTY(QRect  srcRect READ srcRect NOTIFY placementChanged) // 源像素
     Q_PROPERTY(QRect  dstRect READ dstRect NOTIFY placementChanged) // 窗口物理像素
+    Q_PROPERTY(QSize  full READ full NOTIFY placementChanged)       // 整幅（= 框），设备像素
+    Q_PROPERTY(QPoint off READ off NOTIFY placementChanged)         // 整幅(0,0) 在画布的位置
     Q_PROPERTY(int    index READ index NOTIFY indexChanged)     // 条目下标（-1 = 空槽）
     Q_PROPERTY(bool   used READ used NOTIFY indexChanged)
 public:
@@ -103,21 +105,25 @@ public:
     QImage image() const { return m_image; }
     QSize  srcSize() const { return m_srcSize; }
     qreal  scale() const { return m_scale; }
+    QSize  full() const { return m_full; }
+    QPoint off() const { return m_off; }
     QRect  srcRect() const { return m_srcRect; }
     QRect  dstRect() const { return m_dstRect; }
     int    index() const { return m_index; }
     bool   used() const { return m_index >= 0; }
     int  setTile(int index, const QImage &img, const QSize &srcSize, const QRect &srcRect,
-                 const QRect &dstRect, qreal scale)
+                 const QRect &dstRect, qreal scale, const QSize &full, const QPoint &off)
     {   //   返回值 = 这一拍发了哪些信号（位掩码；给诊断用）
         const bool idxNew  = (index != m_index);
         //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
         const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
         const bool tileNew = idxNew || srcRect != m_srcRect || dstRect != m_dstRect
+                              || full != m_full || off != m_off
                               || !qFuzzyCompare(m_scale + 1.0, scale + 1.0);
         const bool sizeNew = idxNew || srcSize != m_srcSize;
         if (imgNew || sizeNew) { m_image = img; m_srcSize = srcSize; emit imageChanged(); }
         if (tileNew) { m_srcRect = srcRect; m_dstRect = dstRect; m_scale = scale;
+                        m_full = full; m_off = off;
                         emit placementChanged(); }
         if (idxNew)   { m_index = index; emit indexChanged(); }
         return (imgNew ? 1 : 0) | (tileNew ? 2 : 0) | (idxNew ? 8 : 0);
@@ -126,7 +132,7 @@ public:
     {
         if (m_index < 0 && m_image.isNull()) return;
         m_index = -1; m_image = QImage(); m_srcSize = QSize(); m_srcRect = QRect();
-        m_dstRect = QRect(); m_scale = 1;
+        m_dstRect = QRect(); m_scale = 1; m_full = QSize(); m_off = QPoint();
         emit imageChanged();
         emit placementChanged();
         emit indexChanged();
@@ -141,6 +147,8 @@ private:
     QRect  m_srcRect;
     QRect  m_dstRect;
     qreal  m_scale = 1;
+    QSize  m_full;
+    QPoint m_off;
     int    m_index = -1;
 };
 
@@ -304,11 +312,13 @@ public:
     }
     //   ── `app::CanvasSource`：画布组件照这份留存清单整份重画 ──
     int    surfaceCount() const override { ensureSurfaces(); return m_slots.size(); }
-    QImage surfaceImage(int i) const override { ensureSurfaces(); ensureSurfaces(); ensureSurfaces(); ensureSurfaces(); ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
+    QImage surfaceImage(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
     QSize  surfaceSrcSize(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcSize() : QSize(); }
     QRect  surfaceSrcRect(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcRect() : QRect(); }
     QRect  surfaceDstRect(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->dstRect() : QRect(); }
     qreal  surfaceScale(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->scale() : 1.0; }
+    QSize  surfaceFullSize(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->full() : QSize(); }
+    QPoint surfaceOff(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->off() : QPoint(); }
     QObject *slot0() const { return slotAt(0); }
     QObject *slot1() const { return slotAt(1); }
     QObject *slot2() const { return slotAt(2); }
@@ -752,11 +762,18 @@ private:
     qreal  m_wtOffsetPx = 0;             // 条漫：**条目内源像素 y**（页模式恒 0）——位置的一半
     qint64 m_wtLastMs = 0;               // 自动滚动：上一帧的时刻（算 dt）
     //   条漫条目前缀和（滚动是 O(log n)）；列宽 / 视口 / 序列一变就作废
-    mutable QVector<qreal> m_wtYs;
-    mutable bool           m_wtYsValid = false;
-    void webtoonEnsureYs() const;
-    //   可见区间首条目（前缀和二分）：滚动时不再从头扫全表
-    int  webtoonFirstVisible(qreal top) const;
+    //   ── 条漫布局（**不依赖设备**，单一事实源）──────────────────────────
+    //     colWidth = 最宽那条的宽（源像素）；itemScale = colWidth / 本条宽；
+    //     itemOffsetHeight = ceil(itemScale × 本条高)；itemOffset = 前序累加；
+    //     totalHeight = 全部累加。全是整数、与窗口无关 ⇒ 窗口变化只改 globalScale。
+    mutable QVector<int> m_wtItemOffset;    // 条目顶边（不依赖设备的单位）
+    mutable QVector<int> m_wtItemHeight;    // 条目框高（同单位）
+    mutable int  m_wtColWidth = 0;
+    mutable int  m_wtTotalHeight = 0;
+    mutable bool m_wtLayoutValid = false;
+    void  webtoonEnsureLayout() const;
+    //   可见区间首条目（按屏幕顶边二分）：滚动时不再从头扫全表
+    int  webtoonFirstVisible(qreal docScroll) const;
     //   条漫：**这一帧会落到屏上的条目**（可见 + 屏外半屏余量），按顺序，受槽位上限约束。
     //   ★ 它是**派生量**（由 index/offset/缩放 现算），不是留存状态；
     //     同时充当"解码结果不许释放"的判据（用户 2026-12-09）。
@@ -766,6 +783,7 @@ private:
     //   ★★ 槽位数 = **ceil(1.5 × 视口内条数)**（用户 2026-12-09："一屏有 n 个图就常备 1.5n"），
     //     夹在 [kSlotMin, kSlotMax]。播放中只增不减、停下后再收 —— 否则视口内条数 ±1
     //     就会让 QML 的 `Repeater` 反复重建委托（比重画一遍还贵）。
+    static constexpr int kPlaceholderW = 1000;   // 尺寸未知时的占位宽/高（方图）
     static constexpr int kSlotMin = 6;   // QML 固定实例化 6 个（slot0..slot5）
     static constexpr int kSlotMax = 16;
     QVector<WebtoonSlot *> m_slots;
@@ -783,12 +801,21 @@ private:
     void invalidateSurfaces();
     void scheduleDecodeWindow();
     void ensureSlotCapacity(int want);   // 只增（播放中）；停下时由 recalcSlots 收缩
-    //   列宽（逻辑像素）= 视口宽 × zoom
-    qreal webtoonColumnW() const;
-    //   条目 i 的显示高度（逻辑像素）：等比缩放到列宽
-    qreal webtoonItemH(int i) const;
-    //   条目 i 的顶边（逻辑像素，未减滚动量）
-    qreal webtoonItemY(int i) const;
+    //   列宽（**源像素口径**，与设备无关）= 序列里最宽的那条
+    int   webtoonColWidth() const;
+    //   globalScale = 视口宽 × 列宽倍率 / colWidth（设备像素 / 不依赖设备的单位）
+    qreal webtoonGlobalScale() const;
+    //   条目 i 的缩放（源像素 → 不依赖设备的单位）
+    qreal webtoonItemScale(int i) const;
+    //   ★★ 滚动位置也在**不依赖设备的单位**里（用户 2026-12-09："我的计算是不依赖设备的"）：
+    //     到屏幕只有一次减法 + 一次乘法（screen = (itemOffset − scroll) × globalScale），
+    //     不许把滚动换算成设备像素再减（那是把两个层面搅在一起）。
+    qreal webtoonDocScroll() const;             // 滚动量（不依赖设备的单位）
+    qreal webtoonScrollMaxDoc() const;          // 上限（同单位）：totalHeight − 窗高/globalScale
+    //   条目 i 的顶边 / 底边在屏上的位置（设备像素，可负）：(itemOffset − scroll) × globalScale
+    int   webtoonScreenTop(int i) const;
+    int   webtoonScreenBottom(int i) const;
+    int   webtoonBoxH(int i) const;
     void  recalcSlots();                 // 重排槽位（可见的 + 屏外预渲染的）
     void  webtoonScrollBy(qreal dyLogical);
     bool   m_osdVisible = false;
