@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import AppUi
 
 // ══ 应用入口（**只有一个查看界面**）══════════════════════════════════════════
@@ -15,6 +16,24 @@ ApplicationWindow {
     visible: true
     color: Theme.bgBase
     title: "photoset-reader"
+
+    //   ★ 窗口**看不见**（最小化 / 隐藏）⇒ 用**现有的暂停**把它停掉（就是 `playing`，
+    //     不另加状态）。回来时接着播；用户自己停的不动。
+    //     · 判据只用 visibility：Minimized / Hidden 才算；**失焦不算** —— 被别的窗口
+    //       盖住时画面仍在屏上，用户可能正看着（用户 2026-12-09 定）。
+    //     · 恢复走 `setPlaying(true)`：它会把条漫的 dt 基准（`m_wtLastMs`）与幻灯片的
+    //       间隔起点（`m_reqAt`）归零 ⇒ 隐藏期间"攒下的时间"不会在回来时补跳一屏。
+    property bool resumePlayback: false
+    onVisibilityChanged: {
+        if (!ui.viewer) return
+        const hidden = (visibility === Window.Minimized || visibility === Window.Hidden)
+        if (hidden) {
+            if (ui.viewer.playing) { resumePlayback = true; ui.viewer.playing = false }
+        } else if (resumePlayback) {
+            resumePlayback = false
+            ui.viewer.playing = true
+        }
+    }
 
     // ★ 唯一的界面：查看。它自己管浮层显隐 / 键盘 / 设置对话框；
     //   `focus` 绑定在组件里（这里**不要**再绑 —— 实例级绑定会覆盖组件里的那一份，见 07 §五）。

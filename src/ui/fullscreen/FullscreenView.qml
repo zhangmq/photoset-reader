@@ -180,7 +180,16 @@ Item {
                     ui.viewer.zoomStep(w.angleDelta.y > 0 ? +1 : -1)
                     return
                 }
-                const dy = (w.pixelDelta.y !== 0) ? w.pixelDelta.y : w.angleDelta.y * 0.6
+                //   ★ 条漫**单独滚轮**的步长按视口比例走（2026-12-09 用户定）：
+                //     一格（`angleDelta` 120）= 视口高的 **15%**（≈162 逻辑像素 @1080）。
+                //     Ctrl+滚轮是**另一条分支**（缩放 / 列宽，见上面 `zoomStep`），不受影响。
+                //     按视口比例算 ⇒ 换窗口大小 / 换 dpr 手感一致（模型内部再乘 dpr）。
+                //   ★ 以 `angleDelta` 为准：鼠标在部分平台（X11/Wayland 平滑滚动）也会带一个
+                //     **很小的** `pixelDelta`（几像素），优先用它会让滚轮看起来"几乎不动"。
+                //     触控板通常只给 `pixelDelta`（连续量，一秒几十个事件）⇒ 原样用。
+                const dy = (w.angleDelta.y !== 0)
+                           ? (w.angleDelta.y / 120.0) * root.height * 0.15
+                           : w.pixelDelta.y
                 if (root.webtoon) ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy
                 else if (dy !== 0) ui.viewer.stepPage(dy < 0 ? +1 : -1)
             }

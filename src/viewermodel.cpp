@@ -1136,8 +1136,6 @@ void ViewerModel::setWebtoonScrollY(qreal y)
     const qreal want = qBound<qreal>(0.0, y * dpr / G, webtoonScrollMaxDoc());
     const qreal oldScroll = webtoonDocScroll();
     if (qAbs(want - oldScroll) < 1e-6) return;
-    if (qAbs((want - oldScroll) * G) < 0.5 && want <= webtoonScrollMaxDoc())
-        ;   // 半个设备像素以内的抖动允许发生（仍写状态，下面的通知照发）
 
     webtoonEnsureLayout();
     int lo = 0, hi = m_wtItemOffset.size() - 1, item = 0;
