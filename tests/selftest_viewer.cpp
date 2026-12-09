@@ -737,6 +737,8 @@ int runViewerSelfTest(const QString &realDir)
         {
             vm.setWebtoonScrollY(0);
             vm.setWebtoonZoom(0.333);
+            //   ★ 槽位是**懒计算缓存**（用户 2026-12-09：画布按 y 现算）⇒ 先走一次取用点
+            if (auto *c = dynamic_cast<app::CanvasSource *>(&vm)) c->surfaceCount();
             int joined = 0, pairs = 0;
             int prevBottom = -1;
             for (int k = 0; k < 6; ++k) {
@@ -848,6 +850,7 @@ int runViewerSelfTest(const QString &realDir)
         {
             vm.setWebtoonScrollY(vm.webtoonScrollY());   // 触发一次重算（幂等）
             vm.framePresented();
+            if (auto *c = dynamic_cast<app::CanvasSource *>(&vm)) c->surfaceCount();  // 现算
             int onScreen = 0, withImage = 0;
             for (int k = 0; k < 6; ++k) {
                 QObject *sl = vm.slotAt(k);

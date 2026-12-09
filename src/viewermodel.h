@@ -295,14 +295,20 @@ public:
     int   webtoonIndex() const;
     //   ★ 槽位是 `QVector`（数量可变），访问器按越界安全取；
     //     QML 侧固定实例化 slot0..slot5（构造时就给了 >=6 个槽）。
-    QObject *slotAt(int k) const { return (k >= 0 && k < m_slots.size()) ? m_slots[k] : nullptr; }
+    //   ★ 槽位是**懒计算的缓存**（画布按 y 现算）⇒ 任何读它的人都先让清单现算一次，
+    //     否则读到的是上一次的（用户 2026-12-09）。
+    QObject *slotAt(int k) const
+    {
+        ensureSurfaces();
+        return (k >= 0 && k < m_slots.size()) ? m_slots[k] : nullptr;
+    }
     //   ── `app::CanvasSource`：画布组件照这份留存清单整份重画 ──
-    int    surfaceCount() const override { return m_slots.size(); }
-    QImage surfaceImage(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
-    QSize  surfaceSrcSize(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcSize() : QSize(); }
-    QRect  surfaceSrcRect(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcRect() : QRect(); }
-    QRect  surfaceDstRect(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->dstRect() : QRect(); }
-    qreal  surfaceScale(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->scale() : 1.0; }
+    int    surfaceCount() const override { ensureSurfaces(); return m_slots.size(); }
+    QImage surfaceImage(int i) const override { ensureSurfaces(); ensureSurfaces(); ensureSurfaces(); ensureSurfaces(); ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
+    QSize  surfaceSrcSize(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcSize() : QSize(); }
+    QRect  surfaceSrcRect(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcRect() : QRect(); }
+    QRect  surfaceDstRect(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->dstRect() : QRect(); }
+    qreal  surfaceScale(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->scale() : 1.0; }
     QObject *slot0() const { return slotAt(0); }
     QObject *slot1() const { return slotAt(1); }
     QObject *slot2() const { return slotAt(2); }
@@ -763,6 +769,19 @@ private:
     static constexpr int kSlotMin = 6;   // QML 固定实例化 6 个（slot0..slot5）
     static constexpr int kSlotMax = 16;
     QVector<WebtoonSlot *> m_slots;
+    //   清单缓存：`m_surfValid` 为假时下次取用现算（见 `invalidateSurfaces`）
+    mutable bool m_surfValid = false;
+    //   ★ 画布的取用点（组件的 updatePlan，GUI 线程）现算清单 —— 用户 2026-12-09：
+    //     "画布基于 y 去绘制"；滚动路径那边只负责 `invalidateSurfaces()`。
+    void ensureSurfaces() const
+    {
+        if (m_surfValid) return;
+        const_cast<ViewerModel *>(this)->recalcSlots();
+        m_surfValid = true;
+    }
+    bool m_decodeWindowPending = false;
+    void invalidateSurfaces();
+    void scheduleDecodeWindow();
     void ensureSlotCapacity(int want);   // 只增（播放中）；停下时由 recalcSlots 收缩
     //   列宽（逻辑像素）= 视口宽 × zoom
     qreal webtoonColumnW() const;

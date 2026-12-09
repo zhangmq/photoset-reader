@@ -225,7 +225,7 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
     }
     //   ★ 用户 2026-12-09："它载入了再画一次"：图进了留存清单之后要**主动刷新一次**，
     //     否则组件还拿着"缺图"的那份清单（页模式的切片 / 条漫的槽位都不会自己更新）。
-    if (m_webtoon) recalcSlots();
+    if (m_webtoon) invalidateSurfaces();
     else           recalcTiles();
     notifyFrontend();                                    // 只通知（前端自己判定）
     reconcile();                                         // 接着按新的 desired 派活
@@ -967,11 +967,11 @@ void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
     //     （用户 2026-11-03 报的"放大后切换窗口再拖，画面会跳"就是这个）。
     clampPan();
     recalcTiles();                // 视口 / dpr 变了 ⇒ 切片几何与居中偏移都变了
-    if (m_webtoon) {              // 条漫：列宽跟着视口变 ⇒ 前缀和作废、槽位重算
+    if (m_webtoon) {              // 条漫：列宽跟着视口变 ⇒ 前缀和作废、清单作废
         m_wtYsValid = false;
-        recalcSlots();
+        invalidateSurfaces();
         emit webtoonScrollYChanged();
-        reconcile();
+        scheduleDecodeWindow();
     }
 }
 
@@ -1065,6 +1065,10 @@ int ViewerModel::webtoonIndex() const
 
 void ViewerModel::setWebtoonScrollY(qreal y)
 {
+    //   ★★ 用户 2026-12-09："**scroll 是一个单向的通知，每帧通知 offset，除此之外什么都不干**；
+    //      解码基于 y 去解码；画布基于 y 去绘制。"
+    //   ⇒ 这里只做三件事：夹取、写状态、发通知。**不重算清单、不重拍解码窗口**
+    //     （那两件分别在"画布取清单"和"解码窗口的合并定时器"里做）。
     if (!m_seq || m_seq->count() <= 0) return;
     const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
     const qreal vh  = m_viewport.isEmpty() ? 0 : m_viewport.height() / dpr;
@@ -1072,17 +1076,9 @@ void ViewerModel::setWebtoonScrollY(qreal y)
     const qreal v = qBound<qreal>(0, y, maxY);
     if (qAbs(v - webtoonScrollY()) < 0.001) return;
 
-    //   ★ 诊断（2026-12-09 用户："把滚动那段量清楚"）：**只在慢的时候**打分段耗时，
-    //     平时一条不出。分段 = 前缀和 / 槽位更新（含 QML 绑定同步执行）/ 信号 / 重拍。
-    QElapsedTimer all, seg;
-    all.start();
-
-    seg.start();
     webtoonEnsureYs();
-    const qint64 usYs = seg.nsecsElapsed() / 1000;
-
-    const int n = m_seq->count();
     //   二分：最后一个 `m_wtYs[i] <= v` 的 i（`v` 已夹在总高内）
+    const int n = m_seq->count();
     int lo = 0, hi = n - 1, item = 0;
     while (lo <= hi) {
         const int mid = (lo + hi) / 2;
@@ -1103,33 +1099,12 @@ void ViewerModel::setWebtoonScrollY(qreal y)
     m_wtOffsetPx = offPx;
     noteWebtoonScroll(qAbs(v - oldTop));      // 预取自适应的速度样本（§15）
 
-    seg.restart();
-    recalcSlots();
-    const qint64 usSlots = seg.nsecsElapsed() / 1000;
-
-    seg.restart();
+    //   清单作废（画布下次取清单时现算）+ 通知画布重画
+    invalidateSurfaces();
     emit webtoonScrollYChanged();
-    //   顶栏（文件名 / 进度）与 OSD 都以位置为准 ⇒ 跨条目时通知一次
     if (item != oldItem) emit currentChanged();
-    const qint64 usEmit = seg.nsecsElapsed() / 1000;
-
-    //   ★ 解码窗口只在**可见集合变了**才重拍：`reconcile()` 要遍历条目表 / 算并发上限，
-    //     每帧跑一次就是自动滚动时的卡顿源（2026-12-08）。
-    const int oldFirst = qMax(0, webtoonFirstVisible(oldTop));
-    const int newFirst = qMax(0, webtoonFirstVisible(v));
-    seg.restart();
-    if (oldFirst != newFirst || item != oldItem)
-        reconcile();
-    const qint64 usRec = seg.nsecsElapsed() / 1000;
-
-    const qint64 usTotal = all.nsecsElapsed() / 1000;
-    if (usTotal > 4000)                 // 只报"这一帧会掉"的那些
-        qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] webtoon scroll: total=%1us ys=%2 slots=%3 emit=%4 reconcile=%5 crossed=%6 "
-                              "sig=img%7/slice%8/idx%9")
-                   .arg(usTotal).arg(usYs).arg(usSlots).arg(usEmit).arg(usRec)
-                   .arg(item != oldItem ? 1 : 0)
-                   .arg(m_slotImg).arg(m_slotGeom).arg(m_slotIdx);
+    //   解码窗口：**合并到一次定时器**里重拍（不在滚动路径上做）
+    scheduleDecodeWindow();
 }
 
 //   可见区间的首条目：前缀和二分（`m_wtYs` 单调）。没有可见条目 ⇒ -1
@@ -1205,6 +1180,26 @@ QVector<int> ViewerModel::webtoonPlacedItems() const
     return out;
 }
 
+//   清单作废：下一次画布取清单时**现算**（用户 2026-12-09："画布基于 y 去绘制"）
+void ViewerModel::invalidateSurfaces()
+{
+    m_surfValid = false;
+    emit surfacesChanged();
+}
+
+//   解码窗口重拍**合并**：一帧内多次通知（滚动 + 缩放）只跑一次 reconcile。
+//   ★ 绝不能放在 `setWebtoonScrollY()` 里同步跑 —— 那是滚动路径上的语法糖债
+//     （要遍历条目表、算并发上限、派活）。
+void ViewerModel::scheduleDecodeWindow()
+{
+    if (m_decodeWindowPending) return;
+    m_decodeWindowPending = true;
+    QMetaObject::invokeMethod(this, [this] {
+        m_decodeWindowPending = false;
+        reconcile();
+    }, Qt::QueuedConnection);
+}
+
 void ViewerModel::recalcSlots()
 {
     if (!m_webtoon || !m_seq) {
@@ -1275,7 +1270,6 @@ void ViewerModel::recalcSlots()
         ++slot;
     }
     for (; slot < m_slots.size(); ++slot) m_slots[slot]->clear();
-    emit surfacesChanged();
 }
 
 //   切模式：**只切开关**。位置是同一份（`m_pos` + 偏移），缩放各有各的基准 ⇒ 没有要同步的东西。
@@ -1288,7 +1282,7 @@ void ViewerModel::setWebtoon(bool on)
         m_wtOffsetPx = 0;                      // 页模式没有"条目内位置" ⇒ 从条目顶部开始
         m_wtYsValid = false;                   // 列宽可能变过
         for (WebtoonSlot *sl : m_slots) sl->clear();   // 先清（页模式的清单不许残留）
-        recalcSlots();
+        invalidateSurfaces();
     } else {
         for (WebtoonSlot *sl : m_slots) sl->clear();
         m_wtOffsetPx = 0;
@@ -1316,10 +1310,10 @@ void ViewerModel::webtoonSeekOffset(int item, qreal srcOffsetPx)
     m_pos = qBound(0, item, m_seq->count() - 1);
     m_wtOffsetPx = qMax<qreal>(0, srcOffsetPx);
     if (m_webtoon) {
-        recalcSlots();
+        invalidateSurfaces();
         emit webtoonScrollYChanged();
         emit currentChanged();
-        reconcile();
+        scheduleDecodeWindow();
     }
 }
 
@@ -1348,9 +1342,9 @@ void ViewerModel::setWebtoonZoom(qreal s)
     m_wtYsValid = false;               // 高度全变了 ⇒ 前缀和作废
     emit webtoonZoomChanged();
     if (m_webtoon) {
-        recalcSlots();
+        invalidateSurfaces();
         emit webtoonScrollYChanged();
-        reconcile();
+        scheduleDecodeWindow();
     }
 }
 
@@ -1369,10 +1363,10 @@ void ViewerModel::webtoonSeek(int item)
     if (item != m_pos) m_wtDir = (item > m_pos) ? +1 : -1;
     m_wtOffsetPx = 0;
     m_pos = qBound(0, item, qMax(0, m_seq->count() - 1));
-    recalcSlots();
+    invalidateSurfaces();
     emit webtoonScrollYChanged();
     emit currentChanged();
-    reconcile();
+    scheduleDecodeWindow();
 }
 
 void ViewerModel::applyFit()
@@ -2216,7 +2210,7 @@ void ViewerModel::evaluateScreen()
     updateLoading();                      // 浮层按当前状态当场算（唯一更新入口）
     if (!m_seq || m_seq->count() <= 0) return;
     //   ★ 条漫模式没有"屏"：不宣布、不挂节拍、不跳屏 —— 只把窗口里的几条重新摊到槽位上
-    if (m_webtoon) { recalcSlots(); return; }
+    if (m_webtoon) { invalidateSurfaces(); return; }
 
     const int origin = screenStart(m_pos);    // 跳屏绕一圈回到它就停
     for (int guard = 0; guard < 4096; ++guard) {

@@ -237,10 +237,15 @@ int growBandHeight(int have, int want)
 {
     if (want <= 0)
         return have > 0 ? have : 1;
-    if (have <= 0 || want > have)
-        return want;                           // 长到需求
-    //   需求比现有小：缩得不多就复用（避免每帧重建）
-    return (qint64(want) * 2 >= qint64(have)) ? have : want;
+    if (have >= want) {
+        //   需求比现有小：缩得不多就复用（避免每帧重建）
+        return (qint64(want) * 2 >= qint64(have)) ? have : want;
+    }
+    //   ★ 需要长：**留余量并按 128 行取整**（2026-12-09 实测：条漫里行带每帧长 3 行，
+    //     按 want 精确长就等于**每帧重建一次纹理** —— 16 MB 线性化 + 22 MB×3 的 H 三联，
+    //     日志里 `[gpu] targets:` 每帧一条，那才是滚动的真卡顿源）。
+    const int target = std::max(want + 128, int(want * 1.25));
+    return ((target + 127) / 128) * 128;
 }
 
 QSize viewportAtLeast1(const QSize &viewport)
@@ -783,8 +788,17 @@ bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
 {
     //   中间纹理只覆盖**行带**：线性化 = 源宽 × 带高，H 趟 = 目标宽 × 带高。
     //   （以前是按整幅源高分配 —— 一条 12000 行的条要 3840×12000×8×3 ≈ 1.1 GB。）
-    //   宽度 = **精确**（换图就重建），高度可以过分配（见 growBandHeight 的说明）
-    const int bandH = std::max(1, plan.srcBandH);
+    //   宽度 = **精确**（换图就重建）；高度按**这一张最多会用到的高度**分配，只增不减。
+    //   ★ 2026-12-09 实测：按"当前行带"分配 ⇒ 条漫里行带每帧长/缩几行 ⇒
+    //     **每帧重建纹理**（16–32 MB 的线性化 + ×3 的 H 三联），日志里 `[gpu] targets:` 每帧一条，
+    //     那才是滚动的真卡顿源（滚动本身 `scrollCost=0ms`）。
+    //     一张图的行带上限 = min(源高, 窗口对应源行 + 核支撑 + 余量) —— 固定值，一次分配到位。
+    const double fsY = (plan.full.height() > 0)
+                           ? double(plan.src.height()) / double(plan.full.height()) : 1.0;
+    const int bandCap = std::min(plan.src.height(),
+                                 int(std::ceil(plan.dst.height() * fsY))
+                                     + 2 * int(std::ceil(double(plan.radiusY))) + 8);
+    const int bandH = std::max(1, std::max(bandCap, plan.srcBandH));
     const QSize linSize(plan.src.width(), growBandHeight(m_linSize.height(), bandH));
     const QSize hSize(plan.dst.width(), growBandHeight(m_hSize.height(), bandH));
     const QSize outSize(plan.dst);
