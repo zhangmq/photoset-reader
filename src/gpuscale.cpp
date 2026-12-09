@@ -1060,13 +1060,19 @@ bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, cons
     const QColor clearColor(0, 0, 0, 0);      // 预乘口径：全透明
     const QRhiDepthStencilClearValue dsClear(1.0f, 0);
     const int bandH = std::max(1, plan.srcBandH);
+    //   ★ 每趟只画**真正需要的那块**（用户 2026-12-09 实测：条漫最小列宽 + 全长可见时，
+    //     水平趟按**整窗宽**在算 ⇒ 每个可见条目 3840×2851×8×3 ≈ 262 MB 的写入，
+    //     render p50 74 ms / max 480 ms）。水平趟的输出列 = **目标矩形的列**（绝对列不变，
+    //     因为 H 纹理按目标列对齐），所以 viewport 收到目标矩形宽就行。
     const QSize linPassSize(plan.src.width(), bandH);
-    const QSize hPassSize(plan.dst.width(), bandH);
+    const QRect hPassRect(plan.dstRect.isEmpty() ? QRect(0, 0, plan.dst.width(), bandH)
+                                                 : QRect(plan.dstRect.left(), 0,
+                                                         plan.dstRect.width(), bandH));
     const bool flipY = m_rhi->isYUpInFramebuffer();
 
     auto runPass = [&](QRhiRenderTarget *rt, QRhiGraphicsPipeline *pipe,
                        QRhiShaderResourceBindings *srb, QRhiBuffer *ubo, const PassUniforms &u,
-                       QRhiResourceUpdateBatch *rubForPass, const QSize &passSize) {
+                       QRhiResourceUpdateBatch *rubForPass, const QRect &passRect) {
         u.pack(m_uboScratch);
         QRhiResourceUpdateBatch *r = rubForPass ? rubForPass : m_rhi->nextResourceUpdateBatch();
         r->updateDynamicBuffer(ubo, 0, 96, m_uboScratch);
@@ -1074,7 +1080,10 @@ bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, cons
         cb->setGraphicsPipeline(pipe);
         cb->setShaderResources(srb);
         cb->setVertexInput(0, 1, &vi);
-        cb->setViewport(QRhiViewport(0, 0, passSize.width(), passSize.height()));
+        //   `QRhiViewport` 的 y 从渲染目标**底部**算 ⇒ 传进来的矩形是"从上看"的，翻一下
+        const int th = rt->pixelSize().height();
+        cb->setViewport(QRhiViewport(passRect.left(), th - passRect.bottom() - 1,
+                                     passRect.width(), passRect.height()));
         cb->draw(4);
         cb->endPass();
     };
@@ -1082,14 +1091,15 @@ bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, cons
     if (plan.useLinearize) {
         PassUniforms u = passUniformsFor(plan, 0, flipY, m_linSize.height(), m_hSize.height(),
                                            m_linSize.width(), m_hSize.width());
-        runPass(m_rtLin, m_pLin, m_srbLin, m_uboLin, u, rub, linPassSize);
+        runPass(m_rtLin, m_pLin, m_srbLin, m_uboLin, u, rub,
+                QRect(0, 0, linPassSize.width(), linPassSize.height()));
         rub = nullptr;                        // 已被上一趟消费
     }
     const PassUniforms h = passUniformsFor(plan, 1, flipY, m_linSize.height(), m_hSize.height(),
                                        m_linSize.width(), m_hSize.width());
     runPass(plan.useAR ? m_rtHAr : m_rtH, plan.useAR ? m_pArH : m_pResH,
             plan.useAR ? m_srbArH : m_srbResH, plan.useAR ? m_uboArH : m_uboResH,
-            h, rub, hPassSize);
+            h, rub, hPassRect);
 
     //   末端 V 趟的 uniform 现在推上去（pass 外面用 resourceUpdate 也不会被清屏影响）
     m_lastAr = plan.useAR;
