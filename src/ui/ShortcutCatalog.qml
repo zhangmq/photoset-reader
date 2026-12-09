@@ -49,6 +49,7 @@ QtObject {
         // ── 播放 / 信息 ──
         { seq: "Space",     key: Qt.Key_Space,       label: qsTr("Play / pause slideshow"), group: qsTr("Playback"),
           wtSeq: "Space", wtLabel: qsTr("Start / stop auto-scroll") },
+        //   没写 `wtSeq` ⇒ 两种模式共用这一条（条漫里同样能开关 OSD）
         { seq: "I",         key: Qt.Key_I,           label: qsTr("Show / hide info row"),  group: qsTr("Playback") },
 
         // ── 缩放（`=` 与 `+` 同键：美式键盘加号要 Shift）──
@@ -57,8 +58,11 @@ QtObject {
         { seq: "-",         key: Qt.Key_Minus,       label: qsTr("Zoom out"),             group: qsTr("Zoom") },
 
         // ── 幻灯片间隔（档位网格，见 appsettings.h）──
-        { seq: "[",         key: Qt.Key_BracketLeft, label: qsTr("Slideshow interval −"), group: qsTr("Playback") },
-        { seq: "]",         key: Qt.Key_BracketRight, label: qsTr("Slideshow interval +"), group: qsTr("Playback") },
+        //   条漫里 `[`/`]` 调的是**自动滚动速度**（同一个"更快/更慢"语义，两套动作）
+        { seq: "[",         key: Qt.Key_BracketLeft, label: qsTr("Slideshow interval −"), group: qsTr("Playback"),
+          wtSeq: "[", wtLabel: qsTr("Auto-scroll speed +") },
+        { seq: "]",         key: Qt.Key_BracketRight, label: qsTr("Slideshow interval +"), group: qsTr("Playback"),
+          wtSeq: "]", wtLabel: qsTr("Auto-scroll speed −") },
 
         // ── 窗口 / 面板 ──
         //   ★ 2026-11-07（用户）：**Windows 没有系统级的"切换全屏"快捷键** ——

@@ -2,7 +2,10 @@
 
 //   ★ 占位图的目标尺寸规则是**产品口径**（等比装进 1920×1080 / 1080×1080 方图），
 //     测试直接引用实现，避免在测试里再抄一份常量。
+#include "canvassource.h"
 #include "placeholder.h"
+#include "cputopology.h"
+#include "prefetchdepth.h"
 
 #include <QByteArray>
 #include <QColor>
@@ -36,8 +39,8 @@
 //   夹具 = 临时目录里现造的 PNG（**不解码库里的真素材**，也不写任何设置 / 进度文件）。
 //
 //   用例：
-//     ① 双幅 / 0ms / L=8 ⇒ 播到底（旧实现卡死）
-//     ② 单幅 / 0ms / L=0 ⇒ 播到底（L=0 合法：只备本屏）
+//     ① 双幅 / 0ms / 预取开 ⇒ 播到底（旧实现卡死）
+//     ② 单幅 / 0ms / 预取关 ⇒ 播到底（关掉 = 只备本屏，前端行为不变）
 //     ③ 截断图（有字节、解不出）⇒ 显示占位图、**不跳屏**
 //     ④ 缺（文件删了、元数据标 missing）⇒ 该屏自动跳过、不卡住
 //     ⑦ 预览条：冷缓存 `ready=false` / 空闲才派活 / 一批一条通知 / 坏图算已了结
@@ -159,9 +162,9 @@ int runViewerSelfTest(const QString &realDir)
         check(okA && sq.count() == 40,
               QStringLiteral("夹具：扫描到 40 条（实际 %1）").arg(sq.count()));
 
-        // ══ ① 双幅 / 0ms / L=8：旧实现卡死的那一条 ══
+        // ══ ① 双幅 / 0ms / 预取开（深度自动顶到核数）：旧实现卡死的那一条 ══
         {
-            fetch::ViewerModel vm(8);
+            fetch::ViewerModel vm(true);
             vm.setSequence(&sq);
             vm.setDoublePage(true);
             vm.setIntervalMs(0);
@@ -173,7 +176,7 @@ int runViewerSelfTest(const QString &realDir)
             const PlayResult r = play(vm, 20000);
             const int lastStart = sq.pairStart(sq.count() - 1);
             check(r.stopped,
-                  QStringLiteral("① 双幅 / 0ms / L=8：播到末尾自己停播（推进 %1 屏、用时 %2 ms）")
+                  QStringLiteral("① 双幅 / 0ms / 预取开：播到末尾自己停播（推进 %1 屏、用时 %2 ms）")
                       .arg(r.advanced).arg(r.ms));
             check(r.reached == lastStart,
                   QStringLiteral("① 双幅：停在最后一屏（cursor=%1，期望 %2）")
@@ -188,18 +191,18 @@ int runViewerSelfTest(const QString &realDir)
                       .arg(updA).arg(updB).arg(screens));
         }
 
-        // ══ ② 单幅 / 0ms / L=0：预取深度 0 也得照常播 ══
+        // ══ ② 单幅 / 0ms / 预取关：只备本屏也得照常播 ══
         {
-            fetch::ViewerModel vm(0);
+            fetch::ViewerModel vm(false);
             vm.setSequence(&sq);
             vm.setIntervalMs(0);
             const PlayResult r = play(vm, 20000);
             const int lastStart = sq.count() - 1;
             check(r.stopped,
-                  QStringLiteral("② 单幅 / 0ms / L=0：播到末尾自己停播（推进 %1 屏、用时 %2 ms）")
+                  QStringLiteral("② 单幅 / 0ms / 预取关：播到末尾自己停播（推进 %1 屏、用时 %2 ms）")
                       .arg(r.advanced).arg(r.ms));
             check(r.reached == lastStart,
-                  QStringLiteral("② 单幅 / L=0：停在最后一屏（cursor=%1，期望 %2）")
+                  QStringLiteral("② 单幅 / 预取关：停在最后一屏（cursor=%1，期望 %2）")
                       .arg(r.reached).arg(lastStart));
         }
 
@@ -218,7 +221,7 @@ int runViewerSelfTest(const QString &realDir)
             if (sqB.count() == 12) {
                 check(sqB.at(6).size.isValid() && !sqB.at(6).missing,
                       QStringLiteral("③ 夹具：截断图的尺寸仍读得到（否则测的是「缺」，不是残图）"));
-                fetch::ViewerModel vm(8);
+                fetch::ViewerModel vm(true);
                 vm.setSequence(&sqB);
                 vm.setIntervalMs(0);
                 vm.jump(6);
@@ -251,7 +254,7 @@ int runViewerSelfTest(const QString &realDir)
             QFile::remove(QStringLiteral("%1/p005.png").arg(rootC));
             const int marked = sqC.markMissing();
             check(marked == 1, QStringLiteral("④ 夹具：markMissing 标出 1 条（实际 %1）").arg(marked));
-            fetch::ViewerModel vm(8);
+            fetch::ViewerModel vm(true);
             vm.setSequence(&sqC);
             vm.setIntervalMs(0);
             vm.jump(5);
@@ -280,7 +283,7 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑦ 夹具：扫描到 8 条（实际 %1）").arg(sqD.count()));
             if (sqD.count() == 8) {
                 auto store = std::make_shared<PreviewStore>();
-                fetch::ViewerModel vm(1);
+                fetch::ViewerModel vm(true);
                 vm.setPreviewStore(store);
                 vm.setSequence(&sqD);
                 int idle = 0;
@@ -352,7 +355,7 @@ int runViewerSelfTest(const QString &realDir)
         check(scanned && scannedCount == 3,
               QStringLiteral("⑧ 夹具：扫描到 3 条（实际 %1）").arg(scannedCount));
 
-        fetch::ViewerModel vm(2);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);            // 设备像素 200×200
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -410,7 +413,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑨ 夹具：扫描到 2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(2);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -453,7 +456,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 1, QStringLiteral("⑩ 夹具：扫描到 1 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(1);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -505,7 +508,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑪ 夹具：扫描到 2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(2);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setDoublePage(true);
         vm.setViewport(200, 200, 1.0);
@@ -534,6 +537,88 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑪ 单幅：一屏一条"));
         check(vm.canvasWidth() == 400,
               QStringLiteral("⑪ 单幅画布 = 那一条的宽（%1，期望 400）").arg(vm.canvasWidth()));
+        //   ★ 双幅**按高度对齐**（用户 2026-12-09）：两页高矮不同时，矮的那页放大到同高、
+        //     各自用自己的缩放；画布宽 = 各自缩放后的宽之和。
+        //     夹具：400×800 与 600×600（第二页矮）⇒ 画布高 800、第二页放大 800/600
+        //     ⇒ 宽 600×800/600 = 800 ⇒ 画布 400 + 800 = 1200
+        {
+            const QString root2 = tmp.filePath(QStringLiteral("pairheight"));
+            QDir().mkpath(root2);
+            QImage i0(QSize(400, 800), QImage::Format_RGB32); i0.fill(QColor(50, 90, 180));
+            QImage i1(QSize(600, 600), QImage::Format_RGB32); i1.fill(QColor(180, 90, 50));
+            i0.save(root2 + QStringLiteral("/h0.png"), "PNG");
+            i1.save(root2 + QStringLiteral("/h1.png"), "PNG");
+            Sequence sq2;
+            const bool ok2 = scanAll(sq2, root2);
+            check(ok2 && sq2.count() == 2, QStringLiteral("⑪ 夹具：两页不同高（%1 条）").arg(sq2.count()));
+            fetch::ViewerModel vm2(true);
+            vm2.setSequence(&sq2);
+            vm2.setDoublePage(true);
+            vm2.setViewport(2000, 1000, 1.0);
+            check(waitUntil([&] { return vm2.keyCount() == 2 && !vm2.imageA().isNull()
+                                       && !vm2.imageB().isNull(); }, 30000),
+                  QStringLiteral("⑪ 不同高两页都上屏"));
+            check(vm2.canvasWidth() == 1200 && vm2.canvasHeight() == 800,
+                  QStringLiteral("⑪ 双幅按高对齐：画布 %1×%2（期望 1200×800）")
+                      .arg(vm2.canvasWidth()).arg(vm2.canvasHeight()));
+            check(qAbs(vm2.tileAH() - vm2.tileBH()) < 1.0,
+                  QStringLiteral("⑪ 双幅两页显示同高（%1 / %2）")
+                      .arg(vm2.tileAH()).arg(vm2.tileBH()));
+            check(qAbs(vm2.tileBW() / vm2.tileBH() - 1.0) < 1e-3,
+                  QStringLiteral("⑪ 矮页保持自己的宽高比（%1）")
+                      .arg(vm2.tileBW() / vm2.tileBH()));
+        }
+
+        //   ★ 窗口缩放（viewport 变化）⇒ 留存清单必须**跟着重算**（2026-12-09 用户抓到过：
+        //     QML 侧漏了 pushViewport ⇒ 几何停在旧视口）。判据：fit 重算后
+        //     scale 变小、目标矩形落进新窗口、并在新视口内。
+        if (auto *cs = dynamic_cast<app::CanvasSource *>(&vm)) {
+            const qreal sc0 = cs->surfaceScale(0);
+            const QRect d0 = cs->surfaceDstRect(0);
+            vm.setViewport(100, 100, 1.0);      // 视口减半
+            const qreal sc1 = cs->surfaceScale(0);
+            const QRect d1 = cs->surfaceDstRect(0);
+            check(sc1 < sc0 - 1e-6 && d1.width() <= 100 && d1.height() <= 100 && !d1.isEmpty(),
+                  QStringLiteral("⑪ 视口变小 ⇒ 清单重算（scale %1→%2，目标 %3×%4 ≤ 100）")
+                      .arg(sc0, 0, 'f', 3).arg(sc1, 0, 'f', 3)
+                      .arg(d1.width()).arg(d1.height()));
+            vm.setViewport(200, 200, 1.0);      // 复原（后面的断言按 200 算）
+            Q_UNUSED(d0);
+        }
+
+        //   ★ 留存清单（用户 2026-12-09）：页模式也往**同一份**"画面上的每张图"里填，
+        //     口径与条漫一致（scale = zoom = 物理像素/源像素；目标矩形 = 切片物理像素；
+        //     原图矩形 = 目标矩形按 scale 反推）。缺图先不填，图到了再填一次。
+        {
+            int withImage = 0;
+            bool geomOk = true;
+            QString detail;
+            for (int k = 0; k < 6; ++k) {
+                QObject *su = vm.slotAt(k);
+                if (!su || !su->property("used").toBool()) continue;
+                const QImage im = su->property("image").value<QImage>();
+                if (im.isNull()) continue;
+                ++withImage;
+                const QRect src = su->property("srcRect").toRect();
+                const QRect dst = su->property("dstRect").toRect();
+                const qreal sc = su->property("scale").toDouble();
+                //   反推关系：dst 的物理尺寸 ÷ 源尺寸 = scale（±0.5 px/±1e-3 容差）
+                const bool ok = src.width() > 0 && src.height() > 0 && dst.width() > 0
+                                && dst.height() > 0 && qAbs(double(dst.width()) / src.width() - sc) < 0.02
+                                && qAbs(double(dst.height()) / src.height() - sc) < 0.02;
+                if (!ok) {
+                    geomOk = false;
+                    detail = QStringLiteral("src %1×%2 dst %3×%4 scale %5")
+                                 .arg(src.width()).arg(src.height())
+                                 .arg(dst.width()).arg(dst.height()).arg(sc, 0, 'f', 3);
+                }
+            }
+            check(withImage == 1 && geomOk,
+                  QStringLiteral("⑪ 页模式也进留存清单（%1 条，几何%2 %3）")
+                      .arg(withImage).arg(geomOk ? QStringLiteral("对") : QStringLiteral("错"))
+                      .arg(detail));
+        }
+
     }
 
     // ══ ⑫ 条漫（Webtoon）：纵向流 = 等比缩放到列宽、无间隙、滚动 / 位置 ══
@@ -552,7 +637,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 3, QStringLiteral("⑫ 夹具：扫描到 3 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(2);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -560,6 +645,24 @@ int runViewerSelfTest(const QString &realDir)
 
         vm.setWebtoon(true);
         check(vm.webtoon(), QStringLiteral("⑫ 进入条漫模式"));
+        //   ★ 还没解出来的条目：**留空但占着位置**（用户 2026-12-09）——
+        //     不画占位图，但矩形/高度照旧，所以滚动时版面不会因为"图没来"而挪动。
+        {
+            int used = 0, withRect = 0, prefetch = 0;
+            for (int k = 0; k < 6; ++k) {
+                QObject *sl = vm.slotAt(k);
+                if (!sl || !sl->property("used").toBool()) continue;
+                ++used;
+                if (!sl->property("dstRect").toRect().isEmpty()) ++withRect;
+                //   屏外"下一张"：只上传、不画（用户 2026-12-09："只向前多上传一张"），
+                //   所以它占着槽位、目标矩形是空的 —— 只允许有一张，且必须是最后那槽。
+                else if (k == used - 1) ++prefetch;
+            }
+            check(used > 0 && withRect + 1 == used && prefetch == 1,
+                  QStringLiteral("⑫ 没解出来的条目也占着位置（画 %1 + 预取 %2 = %3 槽）")
+                      .arg(withRect).arg(prefetch).arg(used));
+        }
+
         //   窗口里的条目要真的被派活/解码（`reconcile` 的条漫分支），槽位里才有图
         check(waitUntil([&] {
                   QObject *q = vm.slot0();
@@ -576,16 +679,59 @@ int runViewerSelfTest(const QString &realDir)
         QObject *s0 = vm.slot0();
         check(s0 && s0->property("used").toBool() && qAbs(s0->property("index").toInt()) == 0,
               QStringLiteral("⑫ 槽位 0 装的是第 0 条"));
-        check(qAbs(s0->property("h").toDouble() - 400.0) < 0.5,
-              QStringLiteral("⑫ 槽 0 高 400（实际 %1）").arg(s0->property("h").toDouble()));
+        //   ★ 渲染契约（用户 2026-12-09）：模型给出 (scale, 源矩形, 目标矩形)，全物理像素。
+        //     视图 200×200 @dpr1、列宽 200、源 400×800 ⇒ scale = 屏宽物理 × 倍率 / 源宽 = 0.5
+        {
+            const QRect dst = s0->property("dstRect").toRect();
+            const QRect src = s0->property("srcRect").toRect();
+            const qreal sc = s0->property("scale").toDouble();
+            check(qAbs(sc - 0.5) < 1e-6,
+                  QStringLiteral("⑫ 缩放 = 屏宽×倍率/源宽 = 0.5（实际 %1）").arg(sc, 0, 'f', 4));
+            check(dst == QRect(0, 0, 200, 200),
+                  QStringLiteral("⑫ 目标矩形 = 窗口顶部整段（实际 %1,%2 %3×%4）")
+                      .arg(dst.x()).arg(dst.y()).arg(dst.width()).arg(dst.height()));
+            check(src == QRect(0, 0, 400, 400),
+                  QStringLiteral("⑫ 源矩形 = 目标 200 行 ÷ 0.5 = 400 源行（实际 %1,%2 %3×%4）")
+                      .arg(src.x()).arg(src.y()).arg(src.width()).arg(src.height()));
+        }
 
-        //   滚到 350：第 0 条还剩 50 在屏上，第 1 条从 50 开始 —— 两条同时在窗口里
+        //   ★ 1:1 推进（用户 2026-12-09 的稳定解）：滚动 Δ 设备像素 ⇒ 内容在屏上移 Δ，
+        //     画布顶对应的源行前进 Δ/scale；框高由两条顶边相减，所以误差不累积。
+        {
+            auto chain = [&](qreal y, int *offY, int *srcTop) {
+                vm.setWebtoonScrollY(y);
+                QObject *q = vm.slot0();
+                *offY = q->property("off").toPoint().y();
+                *srcTop = q->property("srcRect").toRect().top();
+            };
+            int o0 = 0, t0 = 0, o1 = 0, t1 = 0;
+            chain(0.0, &o0, &t0);
+            chain(100.0, &o1, &t1);          // dpr = 1 ⇒ 100 逻辑像素 = 100 设备像素
+            check(o1 - o0 == 100 && t1 - t0 == 200,
+                  QStringLiteral("⑫ 滚 100 ⇒ off %1→%2（应 +100）、源行 %3→%4（应 +200）")
+                      .arg(o0).arg(o1).arg(t0).arg(t1));
+        }
+        //   总高（不依赖设备）= 3 × 800 = 2400；屏上 = ×0.5 = 1200；滚动上限 = 1200 − 200 = 1000
+        vm.setWebtoonScrollY(99999);
+        check(qAbs(vm.webtoonScrollY() - 1000.0) < 0.51,
+              QStringLiteral("⑫ 滚动上限 = 总高 − 窗高 = 1000（实际 %1）").arg(vm.webtoonScrollY()));
+
+        //   滚到 350：第 0 条只剩顶部 50 在屏上（源行 700 起 100 行），第 1 条从窗口第 50 行开始
         vm.setWebtoonScrollY(350);
-        check(qAbs(vm.slot0()->property("y").toDouble() + 350.0) < 0.5,
-              QStringLiteral("⑫ 滚动后槽 0 的 y = -350（实际 %1）")
-                  .arg(vm.slot0()->property("y").toDouble()));
-        check(vm.slot1()->property("used").toBool() && qAbs(vm.slot1()->property("y").toDouble() - 50.0) < 0.5,
-              QStringLiteral("⑫ 第 1 条接在第 0 条后面（y = 50）"));
+        {
+            const QRect dst0 = vm.slot0()->property("dstRect").toRect();
+            const QRect src0 = vm.slot0()->property("srcRect").toRect();
+            check(dst0 == QRect(0, 0, 200, 50),
+                  QStringLiteral("⑫ 槽 0 目标矩形 = 窗口 0..50（实际 %1,%2 %3×%4）")
+                      .arg(dst0.x()).arg(dst0.y()).arg(dst0.width()).arg(dst0.height()));
+            check(src0.y() == 700 && src0.height() == 100,
+                  QStringLiteral("⑫ 槽 0 源矩形 = 源行 700 起 100（实际 y=%1 h=%2）")
+                      .arg(src0.y()).arg(src0.height()));
+            const QRect dst1 = vm.slot1()->property("dstRect").toRect();
+            check(dst1.y() == 50 && dst1.height() == 150,
+                  QStringLiteral("⑫ 槽 1 目标矩形从 50 起 150 行（实际 y=%1 h=%2）")
+                      .arg(dst1.y()).arg(dst1.height()));
+        }
         check(vm.webtoonIndex() == 0,
               QStringLiteral("⑫ 视口顶部仍在第 0 条里（index %1）").arg(vm.webtoonIndex()));
 
@@ -601,11 +747,38 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.webtoonZoom() - 1.0) < 1e-6,
               QStringLiteral("⑫ 倍率上限 = 窗口宽（实际 %1）").arg(vm.webtoonZoom()));
         //   ★ 位置是 (条目, 源像素偏移) 这一份事实 ⇒ 改倍率**不移动阅读位置**
-        vm.setWebtoonZoom(0.5);              // 列宽 100 ⇒ 每条 100×200
+        vm.setWebtoonZoom(0.5);              // 列宽 100 ⇒ scale = 0.25
         check(qAbs(vm.webtoonItemOffsetPx() - 700.0) < 1.0,
               QStringLiteral("⑫ 改倍率后位置不动：偏移 %1（该是 700）")
                   .arg(vm.webtoonItemOffsetPx()));
+        check(qAbs(vm.slot0()->property("scale").toDouble() - 0.25) < 1e-6,
+              QStringLiteral("⑫ 倍率 0.5 ⇒ scale = 0.25（实际 %1）")
+                  .arg(vm.slot0()->property("scale").toDouble()));
         vm.setWebtoonZoom(1.0);
+
+        //   ★ 接缝：相邻两条的目标矩形必须**首尾相接**（不留 1 px 画布底色）。
+        //     用非整数的列宽逼出取整（0.333 × 200 = 66.6 ⇒ 理想条高 133.2），
+        //     模型把条高量化到物理像素、目标矩形用整数 ⇒ `slot0.bottom()+1 == slot1.top()`。
+        {
+            vm.setWebtoonScrollY(0);
+            vm.setWebtoonZoom(0.333);
+            //   ★ 槽位是**懒计算缓存**（用户 2026-12-09：画布按 y 现算）⇒ 先走一次取用点
+            if (auto *c = dynamic_cast<app::CanvasSource *>(&vm)) c->surfaceCount();
+            int joined = 0, pairs = 0;
+            int prevBottom = -1;
+            for (int k = 0; k < 6; ++k) {
+                QObject *sl = vm.slotAt(k);
+                if (!sl || !sl->property("used").toBool()) continue;
+                const QRect dst = sl->property("dstRect").toRect();
+                if (dst.isEmpty()) continue;
+                if (prevBottom >= 0) { ++pairs; if (dst.top() == prevBottom + 1) ++joined; }
+                prevBottom = dst.bottom();
+            }
+            check(pairs > 0 && joined == pairs,
+                  QStringLiteral("⑫ 相邻槽位无接缝（%1/%2 对相接）").arg(joined).arg(pairs));
+            vm.setWebtoonZoom(1.0);
+            vm.setWebtoonScrollY(0);
+        }
 
         //   滚过第一条的底边 ⇒ 当前条目变成第 1 条
         vm.setWebtoonScrollY(420);
@@ -696,6 +869,26 @@ int runViewerSelfTest(const QString &realDir)
         }
         vm.setPlaying(false);
 
+        //   ★ 留存不变式（用户 2026-12-09）："只要图还会落在屏上，它的解码结果就不能释放"。
+        //     停播后深度会降到 1、窗口会收缩 —— 但**会落到屏上的那些条目**必须还有图。
+        //     （会落到屏上 = 可见 + 屏外半屏余量；深度/预算的变化不许把它们踢掉。）
+        {
+            vm.setWebtoonScrollY(vm.webtoonScrollY());   // 触发一次重算（幂等）
+            vm.framePresented();
+            if (auto *c = dynamic_cast<app::CanvasSource *>(&vm)) c->surfaceCount();  // 现算
+            int onScreen = 0, withImage = 0;
+            for (int k = 0; k < 6; ++k) {
+                QObject *sl = vm.slotAt(k);
+                if (!sl || !sl->property("used").toBool()) continue;
+                const QRect dst = sl->property("dstRect").toRect();
+                if (dst.isEmpty()) continue;
+                ++onScreen;
+                if (!sl->property("image").value<QImage>().isNull()) ++withImage;
+            }
+            check(onScreen > 0 && withImage == onScreen,
+                  QStringLiteral("⑫ 屏上的条目都留着解码结果（%1/%2）").arg(withImage).arg(onScreen));
+        }
+
         //   退出：位置回到"当前条目"（先回到第 2 条）
         vm.webtoonSeek(2);
         vm.setWebtoon(false);
@@ -718,7 +911,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑬ 夹具：2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(2);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -759,7 +952,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑭ 夹具：两个文件夹各一条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(2);
+        fetch::ViewerModel vm(true);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -798,7 +991,7 @@ int runViewerSelfTest(const QString &realDir)
                            .arg(sq.count()).arg(scanClock.elapsed()));
         if (scanned && sq.count() > 100) {
             for (int layout = 0; layout < 2; ++layout) {
-                fetch::ViewerModel vm(8);
+                fetch::ViewerModel vm(true);
                 vm.setSequence(&sq);
                 vm.setDoublePage(layout == 1);
                 vm.setIntervalMs(0);
@@ -836,9 +1029,13 @@ int runViewerSelfTest(const QString &realDir)
                 check(r.advanced > 20,
                       QStringLiteral("⑤ 真素材 / %1 / 0ms：10 秒内推进 %2 屏（不再冻结）")
                           .arg(mode).arg(r.advanced));
-                check(r.advanced - firstHalf > 0,
-                      QStringLiteral("⑤ 真素材 / %1：后半程仍在推进（后半 %2 屏）")
-                          .arg(mode).arg(r.advanced - firstHalf));
+                //   ★ 素材不够多时可能**已经播到底**（`-d` 给一个小目录）：那不算"冻结"。
+                //     冻结的判据是"卡在半路、cursor 不再动"，所以播到底也算通过。
+                const bool atEnd = r.reached >= sq.pairStart(sq.count() - 1);
+                check(r.advanced - firstHalf > 0 || atEnd,
+                      QStringLiteral("⑤ 真素材 / %1：后半程仍在推进（后半 %2 屏%3）")
+                          .arg(mode).arg(r.advanced - firstHalf)
+                          .arg(atEnd ? QStringLiteral("，已播到底") : QString()));
             }
         } else if (scanned) {
             qInfo().noquote() << QStringLiteral("[viewerselftest] 跳过⑤：素材太少（%1 条）")
@@ -846,12 +1043,9 @@ int runViewerSelfTest(const QString &realDir)
         }
     }
 
-    // ══ ⑥ 设置：预取张数（= viewer 的 `L`）的落盘与范围 ══
-    //   ★ 用户 2026-11-05 报的 bug：设置页选 0，重启后是 3、运行时也不生效 ——
-    //     根因是 `UiModel::setPrefetchWindow` 里**自己又夹了一次** `qBound(3, …)`，
-    //     和 `AppSettings` 的 `qBound(0, …)` 不一致（选 0 被夹成 3；3 早就存过 ⇒
-    //     "没变就 return" 直接命中 ⇒ 既没落盘、也没通知 viewer）。
-    //   ⇒ 这里钉住"边界只有一处（AppSettings）、改完立刻落盘、读回来还是那个值"。
+    // ══ ⑥ 设置：预取**开关**（旧的「窗口 0–8」已作废 → slideshow-cache §15）══
+    //   ★ 2026-12-09 用户定：预取只剩一个开关，深度按「翻页速度 × 单张耗时」自动算。
+    //     ⇒ 这里钉住四件事：默认开 / 能关 / 旧数字键能迁移 / 草稿与恢复默认仍走同一条路。
     //   ★ 隔离用 Qt 自己的 test mode（`QStandardPaths::setTestModeEnabled`）：
     //     产品里没有设置文件 env 后门（用户 2026-11-04 定），而 `XDG_CONFIG_HOME`
     //     在 Windows 上不生效 ⇒ 绝不能让测试写到用户的真设置里。
@@ -863,22 +1057,23 @@ int runViewerSelfTest(const QString &realDir)
         QFile::remove(settingsPath);
         qInfo().noquote() << QStringLiteral("[viewerselftest] ⑥ 设置文件（测试隔离）：%1")
                                  .arg(QDir::toNativeSeparators(settingsPath));
+
+        const auto writeSettings = [&](const char *json) {
+            QFile::remove(settingsPath);
+            QFile f(settingsPath);
+            if (!f.open(QIODevice::WriteOnly)) return false;
+            f.write(QByteArray(json));
+            f.close();
+            return true;
+        };
+
         {
             //   边界只有一处（AppSettings），且 setter **不写盘**（2026-11-06 用户定）。
             app::AppSettings s;
-            s.load();
-            check(s.prefetchWindow() == 1,
-                  QStringLiteral("⑥ 设置：默认预取 1（实际 %1）").arg(s.prefetchWindow()));
-            s.setPrefetchWindow(0);
-            check(s.prefetchWindow() == 0,
-                  QStringLiteral("⑥ 设置：选 0 **不被夹成 3**（实际 %1）").arg(s.prefetchWindow()));
-            s.setPrefetchWindow(-5);
-            check(s.prefetchWindow() == 0,
-                  QStringLiteral("⑥ 设置：下限 0（实际 %1）").arg(s.prefetchWindow()));
-            s.setPrefetchWindow(999);
-            check(s.prefetchWindow() == 8,
-                  QStringLiteral("⑥ 设置：上限 8（实际 %1）").arg(s.prefetchWindow()));
-            s.setPrefetchWindow(6);
+            s.load();                                   // 文件不存在 ⇒ 成员初值
+            check(s.prefetch(), QStringLiteral("⑥ 设置：默认**开**"));
+            s.setPrefetch(false);
+            check(!s.prefetch(), QStringLiteral("⑥ 设置：可以关掉"));
             check(s.dirty(), QStringLiteral("⑥ 设置：setter 只标脏、不写盘"));
             s.saveNow();
             check(!s.dirty(), QStringLiteral("⑥ 设置：saveNow 清脏标记"));
@@ -886,23 +1081,40 @@ int runViewerSelfTest(const QString &realDir)
         {
             app::AppSettings after;
             after.load();
-            check(after.prefetchWindow() == 6,
-                  QStringLiteral("⑥ 设置：saveNow 之后文件里是 6（实际 %1）")
-                      .arg(after.prefetchWindow()));
+            check(!after.prefetch(), QStringLiteral("⑥ 设置：saveNow 之后文件里是**关**"));
+        }
+        //   ★ 迁移：旧键 `prefetchWindow`(0–8) ⇒ 开关（> 0 = 开）；旧键**不删**
+        //     （用户自己的配置文件，不替人做清理）。
+        if (writeSettings("{\"prefetchWindow\":0}")) {
+            app::AppSettings mig;
+            mig.load();
+            check(!mig.prefetch(), QStringLiteral("⑥ 迁移：旧键 0 ⇒ 关"));
+        }
+        if (writeSettings("{\"prefetchWindow\":3}")) {
+            app::AppSettings mig;
+            mig.load();
+            check(mig.prefetch(), QStringLiteral("⑥ 迁移：旧键 3 ⇒ 开"));
+        }
+        //   新键存在时以新键为准（哪怕旧键还在文件里）
+        if (writeSettings("{\"prefetchWindow\":0,\"prefetch\":true}")) {
+            app::AppSettings both;
+            both.load();
+            check(both.prefetch(), QStringLiteral("⑥ 迁移：新键优先于旧键"));
         }
         {
             //   ★ 草稿模型（用户 2026-11-06 定）：对话框打开时拷一份，编辑只改拷贝；
             //     「确定」才应用成生效设置并写盘；「取消」什么都不做（不需要回滚）。
-            app::UiModel ui;
-            ui.setPrefetchWindow(8);
-            check(ui.prefetchWindow() == 8,
-                  QStringLiteral("⑥ 设置：UiModel 收到 8（实际 %1）").arg(ui.prefetchWindow()));
+            if (!writeSettings("{\"prefetch\":false}"))
+                check(false, QStringLiteral("⑥ 夹具：写设置文件失败"));
+            app::UiModel ui;                            // 构造时 load ⇒ 生效值 = 关
+            check(!ui.prefetch(), QStringLiteral("⑥ 设置：UiModel 读到关"));
+            ui.setPrefetch(true);
+            check(ui.prefetch(), QStringLiteral("⑥ 设置：UiModel 收到开"));
             {
                 app::AppSettings unwritten;
                 unwritten.load();
-                check(unwritten.prefetchWindow() == 6,
-                      QStringLiteral("⑥ 设置：经 UiModel 改也不自动写盘（文件仍是 6，实际 %1）")
-                          .arg(unwritten.prefetchWindow()));
+                check(!unwritten.prefetch(),
+                      QStringLiteral("⑥ 设置：经 UiModel 改也不自动写盘（文件仍是关）"));
             }
 
             //   ★ 底栏的「加速 / 减速」调的是 `ui.stepWebtoonSpeed(dir)`：
@@ -912,51 +1124,137 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑥ 加速 / 减速在 QML 侧可达（Q_INVOKABLE）"));
 
             ui.beginSettingsEdit();
-            ui.settingsDraft()->setPrefetchWindow(4);
-            check(ui.prefetchWindow() == 8,
-                  QStringLiteral("⑥ 草稿：编辑**不影响生效设置**（仍是 8，实际 %1）")
-                      .arg(ui.prefetchWindow()));
+            ui.settingsDraft()->setPrefetch(false);
+            check(ui.prefetch(),
+                  QStringLiteral("⑥ 草稿：编辑**不影响生效设置**（仍是开）"));
             {
                 app::AppSettings untouched;
                 untouched.load();
-                check(untouched.prefetchWindow() == 6,
-                      QStringLiteral("⑥ 草稿：编辑**不写盘**（文件仍是 6，实际 %1）")
-                          .arg(untouched.prefetchWindow()));
+                check(!untouched.prefetch(),
+                      QStringLiteral("⑥ 草稿：编辑**不写盘**（文件仍是关）"));
             }
             //   丢弃草稿 = 「取消」：重新拷一份即可，没有"还原"动作
             ui.beginSettingsEdit();
-            check(ui.prefetchWindow() == 8 && ui.settingsDraft()->prefetchWindow() == 8,
+            check(ui.prefetch() && ui.settingsDraft()->prefetch(),
                   QStringLiteral("⑥ 草稿：取消 = 重新拷贝，生效值与文件都不变"));
 
-            ui.settingsDraft()->setPrefetchWindow(4);
+            ui.settingsDraft()->setPrefetch(false);
             ui.applySettingsEdit();                     // = 「确定」
-            check(ui.prefetchWindow() == 4,
-                  QStringLiteral("⑥ 草稿：确定后生效值是 4（实际 %1）").arg(ui.prefetchWindow()));
+            check(!ui.prefetch(), QStringLiteral("⑥ 草稿：确定后生效值是**关**"));
             {
                 app::AppSettings fresh;
                 fresh.load();
-                check(fresh.prefetchWindow() == 4,
-                      QStringLiteral("⑥ 草稿：确定后文件里是 4（实际 %1）")
-                          .arg(fresh.prefetchWindow()));
+                check(!fresh.prefetch(), QStringLiteral("⑥ 草稿：确定后文件里是**关**"));
             }
 
             //   「恢复默认」只重置表单（草稿）：不关框、不写盘；「确定」才生效
             ui.beginSettingsEdit();
-            ui.settingsDraft()->setPrefetchWindow(7);
+            ui.settingsDraft()->setPrefetch(false);
             ui.resetSettingsEditToDefaults();
-            check(ui.settingsDraft()->prefetchWindow() == 1 && ui.prefetchWindow() == 4,
-                  QStringLiteral("⑥ 恢复默认：只重置草稿（草稿 1、生效仍 4）"));
+            check(ui.settingsDraft()->prefetch() && !ui.prefetch(),
+                  QStringLiteral("⑥ 恢复默认：只重置草稿（草稿开、生效仍关）"));
             ui.applySettingsEdit();
-            check(ui.prefetchWindow() == 1,
-                  QStringLiteral("⑥ 恢复默认：确定后生效（预取 1，实际 %1）")
-                      .arg(ui.prefetchWindow()));
+            check(ui.prefetch(), QStringLiteral("⑥ 恢复默认：确定后生效（预取开）"));
             app::AppSettings afterReset;
             afterReset.load();
-            check(afterReset.prefetchWindow() == 1 && afterReset.intervalMs() == 1000,
+            check(afterReset.prefetch() && afterReset.intervalMs() == 1000,
                   QStringLiteral("⑥ 草稿：恢复默认落盘（预取 %1，间隔 %2 ms）")
-                      .arg(afterReset.prefetchWindow()).arg(afterReset.intervalMs()));
+                      .arg(afterReset.prefetch() ? QStringLiteral("开") : QStringLiteral("关"))
+                      .arg(afterReset.intervalMs()));
         }
         QFile::remove(settingsPath);
+    }
+
+    // ══ ⑮ 预取深度：纯函数边界（`prefetchdepth.h`，设计 §15.3）══
+    //   ★ 规则本身不依赖事件循环 / 素材 ⇒ 在这里直接把边界钉死；行为（谁被派活）
+    //     由 ①②③④ 的播放用例与真机日志覆盖。
+    {
+        check(cputopology::performanceCores() >= 1
+                  && cputopology::performanceCores() <= cputopology::logicalCores(),
+              QStringLiteral("⑮ CPU 拓扑：性能核 %1 / 逻辑核 %2 / 解码线程 %3 / 预算 %4 MiB")
+                  .arg(cputopology::performanceCores()).arg(cputopology::logicalCores())
+                  .arg(cputopology::decodeThreads())
+                  .arg(prefetch::budgetBytes() / (1024 * 1024)));
+        using prefetch::depthFor;
+        using prefetch::withinBudget;
+        check(depthFor(20, 0.0, 66.0) == 1,
+              QStringLiteral("⑮ 闲下来（速度 0）⇒ 1"));
+        check(depthFor(20, 2.0, 66.0) == 3,
+              QStringLiteral("⑮ 手翻 2 张/s ⇒ 1 + 2 张兜底 = 3"));
+        check(depthFor(20, 125.0, 66.0) == 11,
+              QStringLiteral("⑮ 0ms 双幅（125 张/s、66ms）= ceil(8.25)+2 ⇒ 11"));
+        check(depthFor(2, 125.0, 66.0) == 11,
+              QStringLiteral("⑮ 核数**不再夹深度**（并发由 inFlightLimit 管）"));
+        check(depthFor(1, 125.0, 66.0) == 2,
+              QStringLiteral("⑮ 单核兜底 ⇒ 2 张"));
+        check(depthFor(20, 62.5, 35.0) == 5,
+              QStringLiteral("⑮ 收藏库普通张（62.5 张/s、35ms）= ceil(2.19)+2 ⇒ 5"));
+        check(depthFor(20, 125.0, 2000.0) == 252,
+              QStringLiteral("⑮ 慢解码按公式给 252，实际由**字节预算**截"));
+        check(depthFor(20, 125.0, 0.0) == 1,
+              QStringLiteral("⑮ 没有耗时样本 ⇒ 1"));
+        check(depthFor(20, 2.0, 50.0) == 3,
+              QStringLiteral("⑮ 手翻很慢也留 2 张余量（原 1 张）"));
+
+        //   ★★ 窗口洪水（2026-12-09）：预算按**这批要派的条目**累计，不是"当前屏平均"。
+        const qint64 mb25 = 25LL * 1024 * 1024;
+        const qint64 mb160 = 160LL * 1024 * 1024;
+        const qint64 mb256 = 256LL * 1024 * 1024;
+        check(withinBudget(0, mb160, 0),
+              QStringLiteral("⑮ 第一张永远放行（单张再大也要能解）"));
+        check(withinBudget(0, mb160, 1, mb256),
+              QStringLiteral("⑮ 160MB 单张在 256MB 窗口里放得下"));
+        check(!withinBudget(mb160, mb160, 1, mb256),
+              QStringLiteral("⑮ 已有一张 160MB ⇒ 第二张放不进 256MB 窗口（洪水修复点）"));
+        check(withinBudget(mb160, mb160, 1),
+              QStringLiteral("⑮ 默认预算 1GiB ⇒ 两张 160MB 放得下（播放时拉满）"));
+        check(withinBudget(0, mb25, 1, mb256),
+              QStringLiteral("⑮ 25MB 的图可以放到第二张"));
+        check(!withinBudget(240 * 1024 * 1024, mb25, 1, mb256),
+              QStringLiteral("⑮ 已用 240MB ⇒ 再放 25MB 超预算"));
+        check(withinBudget(240 * 1024 * 1024, 8 * 1024 * 1024, 1, mb256),
+              QStringLiteral("⑮ 已用 240MB ⇒ 8MB 仍放得下"));
+    }
+
+    // ══ ⑯ OSD：probe/EXIF 在**工作线程**读（GUI 线程 0 I/O）；快翻时降级 ══
+    //   ★ 用户 2026-12-09 报"OSD 开着换屏卡"：实测 4103 张、成员在压缩包里的收藏库上，
+    //     `osdRows()` 冷读 p50=16 ms / **p90=129 ms**（容器取成员 + 解 EXIF）——每屏卡一下。
+    //     现在行先用序列里已知的信息拼，probe/EXIF 后台读完再补（`osdDetailReady`）。
+    {
+        const QString rootE = tmp.filePath(QStringLiteral("osd"));
+        check(makeImages(rootE, 6), QStringLiteral("⑯ 夹具：6 张 PNG 写入成功"));
+        Sequence sqE;
+        const bool okE = scanAll(sqE, rootE);
+        check(okE && sqE.count() == 6,
+              QStringLiteral("⑯ 夹具：扫描到 6 条（实际 %1）").arg(sqE.count()));
+        if (okE && sqE.count() == 6) {
+            fetch::ViewerModel vm(true);
+            vm.setSequence(&sqE);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 10000),
+                  QStringLiteral("⑯ 首屏上屏"));
+
+            const auto rowCount = [](const QVariantList &cols) {
+                int n = 0;
+                for (const QVariant &c : cols)
+                    n += c.toMap().value(QStringLiteral("rows")).toList().size();
+                return n;
+            };
+            //   "停下来补一下"的判据：还没派过 ⇒ true；派过（含在飞）⇒ false
+            check(vm.osdNeedsDetail(),
+                  QStringLiteral("⑯ 还没派过 ⇒ `osdNeedsDetail()` 为真（前端会补一次）"));
+            const int rev0 = vm.osdRevision();
+            //   第一次：**不处理事件** ⇒ 后台还没回来 ⇒ 只有"已知"行
+            const int rows0 = rowCount(vm.osdRows());
+            check(!vm.osdNeedsDetail(),
+                  QStringLiteral("⑯ 派过之后 ⇒ `osdNeedsDetail()` 为假（不会 200 ms 反复重建）"));
+            check(rows0 > 0, QStringLiteral("⑯ 第一次读就有已知行（%1 行）").arg(rows0));
+            check(waitUntil([&] { return vm.osdRevision() > rev0; }, 10000),
+                  QStringLiteral("⑯ 详细数据由工作线程读完并通知（revision +1）"));
+            const int rows1 = rowCount(vm.osdRows());
+            check(rows1 > rows0,
+                  QStringLiteral("⑯ 收到通知后行变多（%1 → %2，补上类型/大小/色彩/EXIF）")
+                      .arg(rows0).arg(rows1));
+        }
     }
 
     return check.finish();

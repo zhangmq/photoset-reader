@@ -283,165 +283,207 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
     </message>
     <message>
         <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="49"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="69"/>
         <source>Faster</source>
         <translation>加速</translation>
     </message>
     <message>
         <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="50"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="70"/>
         <source>Slower</source>
         <translation>减速</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="250"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="67"/>
+        <source>Custom (%1 px/s)</source>
+        <translation>自定义（%1 px/s）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="272"/>
         <source>Previous folder: %1</source>
         <translation>上一个文件夹：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="251"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="273"/>
         <source>Previous folder</source>
         <translation>上一个文件夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="259"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="281"/>
+        <source>Scroll up one screen; hold to keep scrolling</source>
+        <translation>向上滚一屏；按住 = 连续滚动</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="282"/>
         <source>Previous page (←); hold for continuous rewind</source>
         <translation>上一张（←）；长按 = 连续后退</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="275"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="299"/>
+        <source>Stop auto-scroll (Space)</source>
+        <translation>停止自动滚动（Space）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="300"/>
+        <source>Start auto-scroll (Space)</source>
+        <translation>开始自动滚动（Space）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="301"/>
         <source>Pause slideshow (Space)</source>
         <translation>暂停幻灯片（Space）</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="275"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="302"/>
         <source>Play slideshow (Space)</source>
         <translation>播放幻灯片（Space）</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="283"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="310"/>
+        <source>Scroll down one screen; hold to keep scrolling</source>
+        <translation>向下滚一屏；按住 = 连续滚动</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="311"/>
         <source>Next page (→); hold for continuous fast-forward</source>
         <translation>下一张（→）；长按 = 连续快进</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="319"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="347"/>
         <source>Next folder: %1</source>
         <translation>下一个文件夹：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="320"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="348"/>
         <source>Next folder</source>
         <translation>下一个文件夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="340"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="365"/>
+        <source>Exit webtoon mode</source>
+        <translation>退出条漫模式</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="365"/>
+        <source>Webtoon mode (vertical scroll)</source>
+        <translation>条漫模式（纵向滚动）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="378"/>
         <source>Zoom: %1</source>
         <translation>画面缩放：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="340"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="348"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="378"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="387"/>
         <source>Original size</source>
         <translation>原始大小</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="340"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="350"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="378"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="389"/>
         <source>Fit width</source>
         <translation>适应宽度</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="340"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="351"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="378"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="390"/>
         <source>Fit height</source>
         <translation>适应高度</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="340"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="349"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="378"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="388"/>
         <source>Fit window</source>
         <translation>适应窗口</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="360"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="400"/>
         <source>Layout: %1</source>
         <translation>阅读版面：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="360"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="369"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="400"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="409"/>
         <source>Two pages</source>
         <translation>双幅</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="360"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="368"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="400"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="408"/>
         <source>Single page</source>
         <translation>单幅</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="377"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="418"/>
         <source>Zoom locked (kept across screens)</source>
         <translation>已锁定缩放（跨画面保留）</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="377"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="418"/>
         <source>Lock zoom</source>
         <translation>锁定缩放</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="388"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="432"/>
+        <source>Auto-scroll speed: %1 px/s</source>
+        <translation>自动滚动速度：%1 px/s</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="433"/>
         <source>Speed: %1 ms</source>
         <translation>切换速度：%1 ms</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="389"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="434"/>
         <source>Speed: %1 ms (custom)</source>
         <translation>切换速度：%1 ms（自定义）</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="390"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="435"/>
         <source>no minimum (0 = fastest); limited by decoding and refresh rate</source>
         <translation>不设最小间隔（0 = 最快）；实际受解码与屏幕刷新率限制</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="416"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="483"/>
         <source>Loop: %1</source>
         <translation>循环：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="416"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="425"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="483"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="492"/>
         <source>No loop</source>
         <translation>不循环</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="416"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="426"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="483"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="493"/>
         <source>Loop all</source>
         <translation>全部循环</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="416"/>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="427"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="483"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="494"/>
         <source>Loop folder</source>
         <translation>文件夹循环</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="434"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="501"/>
         <source>Exit full screen</source>
         <translation>退出全屏窗口</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="434"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="501"/>
         <source>Full screen</source>
         <translation>全屏窗口</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="443"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="510"/>
         <source>Hide OSD info</source>
         <translation>隐藏 OSD 信息</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="443"/>
+        <location filename="../src/ui/fullscreen/FullscreenBottomBar.qml" line="510"/>
         <source>Show OSD info</source>
         <translation>显示 OSD 信息</translation>
     </message>
@@ -464,17 +506,17 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
         <translation>你打开的进度存档或收藏被其他窗口打开，进度不会保存到文件</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenTopBar.qml" line="172"/>
+        <location filename="../src/ui/fullscreen/FullscreenTopBar.qml" line="173"/>
         <source>A progress file with the same source as a favorites record is open; favorites are disabled to avoid a conflict</source>
         <translation>当前打开的是与收藏夹保留进度同源的进度存档，收藏功能禁用以避免冲突</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenTopBar.qml" line="173"/>
+        <location filename="../src/ui/fullscreen/FullscreenTopBar.qml" line="174"/>
         <source>Favorited (click to remove)</source>
         <translation>已收藏（点击取消收藏）</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenTopBar.qml" line="174"/>
+        <location filename="../src/ui/fullscreen/FullscreenTopBar.qml" line="175"/>
         <source>Add to favorites (saves progress)</source>
         <translation>收藏（保存进度）</translation>
     </message>
@@ -482,186 +524,186 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
 <context>
     <name>FullscreenView</name>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="319"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="402"/>
         <source>Loading…</source>
         <translation>载入中…</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="332"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="415"/>
         <source>No password, cannot view</source>
         <translation>无密码，无法查看</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="346"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="429"/>
         <source>Scanning…</source>
         <translation>正在扫描…</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="346"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="429"/>
         <source>Nothing to show here</source>
         <translation>这里没有可显示的图片</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="351"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="434"/>
         <source>%1 files found</source>
         <translation>已发现 %1 个文件</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="352"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="435"/>
         <source>Try another folder, or right-click → Open…</source>
         <translation>换个目录，或右键 → 打开…</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="515"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="607"/>
         <source>Open favorites</source>
         <translation>打开收藏夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="516"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="608"/>
         <source>Open progress file</source>
         <translation>打开进度文件</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="517"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="609"/>
         <source>Open folder</source>
         <translation>打开文件夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="518"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="610"/>
         <source>Open archive</source>
         <translation>打开压缩包</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="519"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="611"/>
         <source>Open file</source>
         <translation>打开文件</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="523"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="615"/>
         <source>Rescan</source>
         <translation>重新扫描</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="525"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="617"/>
         <source>Save progress to favorites</source>
         <translation>保存进度到收藏夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="526"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="618"/>
         <source>Save progress to file</source>
         <translation>保存进度到文件</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="533"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="625"/>
         <source>Scale algorithm</source>
         <translation>缩放算法</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="542"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="634"/>
         <source>Settings</source>
         <translation>设置</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="543"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="635"/>
         <source>About</source>
         <translation>关于</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="545"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="637"/>
         <source>Quit</source>
         <translation>退出</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="605"/>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="610"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="697"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="702"/>
         <source>Remove favorite</source>
         <translation>取消收藏</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="606"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="698"/>
         <source>Remove progress record</source>
         <translation>移除进度记录</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="610"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="702"/>
         <source>Remove</source>
         <translation>移除</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="712"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="804"/>
         <source>Save password?</source>
         <translation>保存密码？</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="713"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="805"/>
         <source>Save the archive password in this progress file? It is stored as plain text.</source>
         <translation>把压缩包密码保存到这份进度文件里？密码会以明文保存。</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="715"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="807"/>
         <source>Don&apos;t save</source>
         <translation>不保存</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="730"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="822"/>
         <source>Scan not finished</source>
         <translation>扫描还没完</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="731"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="823"/>
         <source>Wait for the scan to finish before adding to favorites.</source>
         <translation>等扫描完成后再收藏。</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="732"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="824"/>
         <source>Got it</source>
         <translation>知道了</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="737"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="829"/>
         <source>Scan incomplete</source>
         <translation>扫描不完整</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="738"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="830"/>
         <source>Scanning incomplete. Save progress anyway? Files that were not scanned will not be found again; finish the scan before saving.</source>
         <translation>扫描不完整，确认保存进度吗？未扫描发现的文件不会被重新发现，建议完整扫描后收藏/保存。</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="714"/>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="739"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="806"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="831"/>
         <source>Save</source>
         <translation>保存</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="608"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="700"/>
         <source>Remove the current source from favorites? The progress you saved will be removed; the source files will not be deleted.</source>
         <translation>取消收藏当前来源？你保留的进度将会被移除，来源文件不会被删除</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="609"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="701"/>
         <source>Delete the progress record for “%1”? The source files will not be deleted.</source>
         <translation>删除“%1”的进度记录？不会删除来源文件。</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="611"/>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="740"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="703"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="832"/>
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="745"/>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="747"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="837"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="839"/>
         <source>Cancel scan</source>
         <translation>取消扫描</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="746"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="838"/>
         <source>Stop this scan? What has been scanned so far is still browsable.</source>
         <translation>要停止这次扫描吗？已经扫到的内容仍然可以查看。</translation>
     </message>
     <message>
-        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="748"/>
+        <location filename="../src/ui/fullscreen/FullscreenView.qml" line="840"/>
         <source>Continue scanning</source>
         <translation>继续扫描</translation>
     </message>
@@ -933,95 +975,106 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
     </message>
     <message>
         <location filename="../src/ui/components/SettingsGeneralPage.qml" line="76"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="108"/>
         <source>Presets</source>
         <translation>预设</translation>
     </message>
     <message>
         <location filename="../src/ui/components/SettingsGeneralPage.qml" line="94"/>
+        <source>Webtoon auto-scroll speed</source>
+        <translation>条漫自动滚动速度</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="95"/>
+        <source>Logical pixels per second (independent of the slideshow interval)</source>
+        <translation>逻辑像素/秒（与幻灯片间隔无关）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="125"/>
         <source>Timeline hover preview</source>
         <translation>时间轴悬停预览</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="95"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="126"/>
         <source>Show neighbouring pages above the progress bar while hovering it</source>
         <translation>鼠标停在进度条上时，在它上方显示邻近几页的缩略图</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="104"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="135"/>
         <source>Default zoom</source>
         <translation>默认画面缩放</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="106"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="107"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="137"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="138"/>
         <source>Original size</source>
         <translation>原始大小</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="106"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="109"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="137"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="140"/>
         <source>Fit width</source>
         <translation>适应宽度</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="106"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="110"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="137"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="141"/>
         <source>Fit height</source>
         <translation>适应高度</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="106"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="108"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="137"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="139"/>
         <source>Fit window</source>
         <translation>适应窗口</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="116"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="147"/>
         <source>Default layout</source>
         <translation>默认阅读版面</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="118"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="119"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="149"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="150"/>
         <source>Single page</source>
         <translation>单幅</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="118"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="120"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="149"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="151"/>
         <source>Two pages</source>
         <translation>双幅</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="126"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="157"/>
         <source>Default loop mode</source>
         <translation>默认循环方式</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="128"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="129"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="159"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="160"/>
         <source>No loop</source>
         <translation>不循环</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="128"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="130"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="159"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="161"/>
         <source>Loop all</source>
         <translation>全部循环</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="128"/>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="131"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="159"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="162"/>
         <source>Loop folder</source>
         <translation>文件夹循环</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="139"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="170"/>
         <source>Favorites folder</source>
         <translation>收藏夹路径</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="144"/>
+        <location filename="../src/ui/components/SettingsGeneralPage.qml" line="175"/>
         <source>Change…</source>
         <translation>更改…</translation>
     </message>
@@ -1081,56 +1134,81 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
     </message>
     <message>
         <location filename="../src/ui/components/SettingsSystemPage.qml" line="50"/>
-        <source>Prefetch window</source>
-        <translation>预取窗口</translation>
+        <source>Prefetch</source>
+        <translation>预取</translation>
     </message>
     <message>
         <location filename="../src/ui/components/SettingsSystemPage.qml" line="51"/>
-        <source>Images decoded ahead; 0 = current screen only. Higher values raise decoding concurrency and power use</source>
-        <translation>提前解码的图片张数；0 = 只解当前屏。数值越大，解码并发与功耗越高</translation>
+        <source>Decode ahead of the current screen; depth adapts to page-turn speed and CPU cores. Off = current screen only</source>
+        <translation>在当前屏之前预先解码；深度按翻页速度与 CPU 核心数自动调节。关闭 = 只解当前屏</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="68"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="53"/>
+        <source>Diagnostic logs</source>
+        <translation>诊断日志</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="56"/>
+        <source>Keep debug logs and crash reports for troubleshooting. Files stay on this computer.</source>
+        <translation>保留调试日志与崩溃报告，用于排查问题。文件只保存在本机。</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="65"/>
+        <source>Logs folder</source>
+        <translation>日志文件夹</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="69"/>
+        <source>Open</source>
+        <translation>打开</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="0"/>
+        <source>Cannot open the logs folder</source>
+        <translation>打不开日志文件夹</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="59"/>
         <source>Nested archive limit</source>
         <translation>内层压缩包上限</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="69"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="60"/>
         <source>Nested archives above this size are not opened (they are rare; avoids paying a big price for them)</source>
         <translation>超过上限的内层压缩包不展开（嵌套包不常见，避免为此付出大代价）</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="82"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="73"/>
         <source>Log level</source>
         <translation>日志级别</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="83"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="74"/>
         <source>How much the app writes to the log; lower levels are for troubleshooting</source>
         <translation>应用写入日志的详细程度；级别越低越适合排障</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="86"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="77"/>
         <source>Debug</source>
         <translation>调试</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="86"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="77"/>
         <source>Info</source>
         <translation>信息</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="87"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="78"/>
         <source>Warning</source>
         <translation>警告</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="87"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="78"/>
         <source>Error</source>
         <translation>错误</translation>
     </message>
     <message>
-        <location filename="../src/ui/components/SettingsSystemPage.qml" line="87"/>
+        <location filename="../src/ui/components/SettingsSystemPage.qml" line="78"/>
         <source>Off</source>
         <translation>关闭</translation>
     </message>
@@ -1138,106 +1216,153 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
 <context>
     <name>ShortcutCatalog</name>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="26"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="28"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="31"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="35"/>
         <source>Previous page</source>
         <translation>上一页</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="26"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="27"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="28"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="29"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="30"/>
         <location filename="../src/ui/ShortcutCatalog.qml" line="31"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="33"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="35"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="37"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="39"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="41"/>
         <source>Browsing</source>
         <translation>浏览</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="27"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="29"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="32"/>
+        <source>Previous image</source>
+        <translation>上一张</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="33"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="37"/>
         <source>Next page</source>
         <translation>下一页</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="30"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="34"/>
+        <source>Next image</source>
+        <translation>下一张</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="36"/>
+        <source>Scroll up (one screen)</source>
+        <translation>向上滚（一屏）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="38"/>
+        <source>Scroll down (one screen)</source>
+        <translation>向下滚（一屏）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="39"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="45"/>
         <source>Previous folder</source>
         <translation>上一个文件夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="31"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="40"/>
+        <source>Scroll up (¼ screen)</source>
+        <translation>向上滚（¼ 屏）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="41"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="47"/>
         <source>Next folder</source>
         <translation>下一个文件夹</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="34"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="42"/>
+        <source>Scroll down (¼ screen)</source>
+        <translation>向下滚（¼ 屏）</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="50"/>
         <source>Play / pause slideshow</source>
         <translation>播放 / 暂停幻灯片</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="34"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="35"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="43"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="44"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="50"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="53"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="62"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="64"/>
         <source>Playback</source>
         <translation>播放</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="35"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="51"/>
+        <source>Start / stop auto-scroll</source>
+        <translation>开始 / 停止自动滚动</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="53"/>
         <source>Show / hide info row</source>
         <translation>显示 / 隐藏信息行</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="38"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="39"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="56"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="57"/>
         <source>Zoom in</source>
         <translation>放大画面</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="38"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="39"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="40"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="56"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="57"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="58"/>
         <source>Zoom</source>
         <translation>缩放</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="40"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="58"/>
         <source>Zoom out</source>
         <translation>缩小画面</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="43"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="62"/>
         <source>Slideshow interval −</source>
         <translation>幻灯片间隔 −</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="44"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="63"/>
+        <source>Auto-scroll speed +</source>
+        <translation>自动滚动加速</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="64"/>
         <source>Slideshow interval +</source>
         <translation>幻灯片间隔 +</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="51"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="52"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="65"/>
+        <source>Auto-scroll speed −</source>
+        <translation>自动滚动减速</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="72"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="73"/>
         <source>Toggle full screen</source>
         <translation>切换全屏</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="53"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="74"/>
         <source>Exit full screen</source>
         <translation>退出全屏</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="51"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="52"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="53"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="54"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="55"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="72"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="73"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="74"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="75"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="76"/>
         <source>Window</source>
         <translation>窗口</translation>
     </message>
     <message>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="54"/>
-        <location filename="../src/ui/ShortcutCatalog.qml" line="55"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="75"/>
+        <location filename="../src/ui/ShortcutCatalog.qml" line="76"/>
         <source>Open context menu (at view centre)</source>
         <translation>打开右键菜单（窗口中心）</translation>
     </message>
@@ -1245,138 +1370,138 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
 <context>
     <name>app::UiModel</name>
     <message>
-        <location filename="../src/uimodel.cpp" line="429"/>
+        <location filename="../src/uimodel.cpp" line="438"/>
         <source>Open folder</source>
         <translation>打开文件夹</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="439"/>
+        <location filename="../src/uimodel.cpp" line="448"/>
         <source>Archives (*.zip *.cbz *.rar *.cbr *.7z *.cb7 *.tar *.cbt *.gz *.bz2 *.xz *.zst);;All files (*)</source>
         <translation>压缩包 (*.zip *.cbz *.rar *.cbr *.7z *.cb7 *.tar *.cbt *.gz *.bz2 *.xz *.zst);;所有文件 (*)</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="443"/>
+        <location filename="../src/uimodel.cpp" line="452"/>
         <source>Open archive</source>
         <translation>打开压缩包</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="459"/>
+        <location filename="../src/uimodel.cpp" line="468"/>
         <source>Images (%1);;All files (*)</source>
         <translation>图片 (%1);;所有文件 (*)</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="463"/>
+        <location filename="../src/uimodel.cpp" line="472"/>
         <source>Open image</source>
         <translation>打开图片</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="791"/>
-        <location filename="../src/uimodel.cpp" line="958"/>
+        <location filename="../src/uimodel.cpp" line="818"/>
+        <location filename="../src/uimodel.cpp" line="985"/>
         <source>Wrong password</source>
         <translation>密码不正确</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1038"/>
-        <location filename="../src/uimodel.cpp" line="1047"/>
+        <location filename="../src/uimodel.cpp" line="1065"/>
+        <location filename="../src/uimodel.cpp" line="1074"/>
         <source>Choose favorites folder</source>
         <translation>选择收藏夹目录</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1081"/>
+        <location filename="../src/uimodel.cpp" line="1108"/>
         <source>Slideshow playing</source>
         <translation>幻灯片播放中</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1110"/>
+        <location filename="../src/uimodel.cpp" line="1137"/>
         <source>Scan finished: %1 files</source>
         <translation>扫描完成：%1 个文件</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1151"/>
+        <location filename="../src/uimodel.cpp" line="1178"/>
         <source>Scanning; try again when it finishes</source>
         <translation>正在扫描，等扫完再重新扫描</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1213"/>
+        <location filename="../src/uimodel.cpp" line="1240"/>
         <source>Rescan found nothing; keeping the previous result</source>
         <translation>重新扫描没有扫到内容，保留原来的</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1291"/>
-        <location filename="../src/uimodel.cpp" line="1392"/>
-        <location filename="../src/uimodel.cpp" line="1426"/>
-        <location filename="../src/uimodel.cpp" line="1523"/>
-        <location filename="../src/uimodel.cpp" line="1551"/>
+        <location filename="../src/uimodel.cpp" line="1318"/>
+        <location filename="../src/uimodel.cpp" line="1422"/>
+        <location filename="../src/uimodel.cpp" line="1460"/>
+        <location filename="../src/uimodel.cpp" line="1570"/>
+        <location filename="../src/uimodel.cpp" line="1598"/>
         <source>Opened read-only: another window is using this progress file</source>
         <translation>已以只读方式打开：该进度文件正在被另一个窗口使用</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1295"/>
-        <location filename="../src/uimodel.cpp" line="1384"/>
-        <location filename="../src/uimodel.cpp" line="1408"/>
+        <location filename="../src/uimodel.cpp" line="1322"/>
+        <location filename="../src/uimodel.cpp" line="1414"/>
+        <location filename="../src/uimodel.cpp" line="1442"/>
         <source>No source is open</source>
         <translation>没有打开的来源</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1300"/>
+        <location filename="../src/uimodel.cpp" line="1327"/>
         <source>Scan not finished; wait for it before saving</source>
         <translation>扫描还没完，等扫完再保存</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1306"/>
-        <location filename="../src/uimodel.cpp" line="1385"/>
+        <location filename="../src/uimodel.cpp" line="1333"/>
+        <location filename="../src/uimodel.cpp" line="1415"/>
         <source>Only folders and archives can save progress</source>
         <translation>只有文件夹和压缩包能保存进度</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1360"/>
+        <location filename="../src/uimodel.cpp" line="1390"/>
         <source>Failed to save progress</source>
         <translation>保存进度失败</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1378"/>
+        <location filename="../src/uimodel.cpp" line="1408"/>
         <source>Favorites are disabled: this source was opened from a progress file</source>
         <translation>收藏功能已禁用：当前来源是从进度存档打开的</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1401"/>
+        <location filename="../src/uimodel.cpp" line="1434"/>
         <source>Added to favorites</source>
         <translation>已收藏</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1416"/>
+        <location filename="../src/uimodel.cpp" line="1450"/>
         <source>Save progress to file</source>
         <translation>保存进度到文件</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1417"/>
-        <location filename="../src/uimodel.cpp" line="1443"/>
+        <location filename="../src/uimodel.cpp" line="1451"/>
+        <location filename="../src/uimodel.cpp" line="1479"/>
         <source>Progress files (*.prsave)</source>
         <translation>进度文件 (*.prsave)</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1434"/>
+        <location filename="../src/uimodel.cpp" line="1469"/>
         <source>Progress saved</source>
         <translation>进度已保存</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1441"/>
+        <location filename="../src/uimodel.cpp" line="1477"/>
         <source>Open progress file</source>
         <translation>打开进度文件</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1456"/>
+        <location filename="../src/uimodel.cpp" line="1492"/>
         <source>Cannot open progress file</source>
         <translation>打不开进度文件</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1460"/>
+        <location filename="../src/uimodel.cpp" line="1496"/>
         <source>Source is gone: %1</source>
         <translation>源不在了：%1</translation>
     </message>
     <message>
-        <location filename="../src/uimodel.cpp" line="1527"/>
-        <location filename="../src/uimodel.cpp" line="1555"/>
+        <location filename="../src/uimodel.cpp" line="1574"/>
+        <location filename="../src/uimodel.cpp" line="1602"/>
         <source>Cannot delete: %1</source>
         <translation>删不掉：%1</translation>
     </message>
@@ -1384,80 +1509,86 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
 <context>
     <name>fetch::ViewerModel</name>
     <message>
-        <location filename="../src/viewermodel.cpp" line="486"/>
-        <location filename="../src/viewermodel.cpp" line="1337"/>
+        <location filename="../src/viewermodel.cpp" line="562"/>
+        <location filename="../src/viewermodel.cpp" line="2004"/>
         <source>End reached · slideshow stopped</source>
         <translation>到头 · 幻灯片已停</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1547"/>
+        <location filename="../src/viewermodel.cpp" line="2224"/>
         <source>Index</source>
         <translation>序号</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1502"/>
-        <location filename="../src/viewermodel.cpp" line="1548"/>
+        <location filename="../src/viewermodel.cpp" line="2179"/>
+        <location filename="../src/viewermodel.cpp" line="2225"/>
         <source>File</source>
         <translation>文件</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="528"/>
-        <location filename="../src/viewermodel.cpp" line="579"/>
+        <location filename="../src/viewermodel.cpp" line="554"/>
+        <source>End reached · auto-scroll stopped</source>
+        <translation>到头 · 自动滚动已停</translation>
+    </message>
+    <message>
+        <location filename="../src/viewermodel.cpp" line="604"/>
+        <location filename="../src/viewermodel.cpp" line="658"/>
+        <location filename="../src/viewermodel.cpp" line="673"/>
         <source>End of list</source>
         <translation>到头</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1503"/>
+        <location filename="../src/viewermodel.cpp" line="2180"/>
         <source>Image</source>
         <translation>图像</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1550"/>
+        <location filename="../src/viewermodel.cpp" line="2227"/>
         <source>Path</source>
         <translation>路径</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1551"/>
+        <location filename="../src/viewermodel.cpp" line="2228"/>
         <source>Folder</source>
         <translation>文件夹</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1558"/>
+        <location filename="../src/viewermodel.cpp" line="2254"/>
         <source>Resolution</source>
         <translation>分辨率</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1558"/>
+        <location filename="../src/viewermodel.cpp" line="2254"/>
         <source> (rotated by EXIF)</source>
         <translation>（已按 EXIF 旋转）</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1562"/>
+        <location filename="../src/viewermodel.cpp" line="2258"/>
         <source>Unknown</source>
         <translation>未知</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1564"/>
+        <location filename="../src/viewermodel.cpp" line="2260"/>
         <source>Type</source>
         <translation>类型</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1565"/>
+        <location filename="../src/viewermodel.cpp" line="2261"/>
         <source>Size</source>
         <translation>尺寸</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1572"/>
+        <location filename="../src/viewermodel.cpp" line="2265"/>
         <source>Color space</source>
         <translation>色彩空间</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1575"/>
+        <location filename="../src/viewermodel.cpp" line="2268"/>
         <source>Other</source>
         <translation>其他</translation>
     </message>
     <message>
-        <location filename="../src/viewermodel.cpp" line="1576"/>
+        <location filename="../src/viewermodel.cpp" line="2269"/>
         <source>… %1 more</source>
         <translation>… 其余 %1 条</translation>
     </message>

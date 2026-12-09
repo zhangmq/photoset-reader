@@ -6,12 +6,14 @@
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
 #include <QFileInfo>
 #include <QImageIOHandler>
 #include <QImageReader>
 #include <QMutex>
+#include <QSemaphore>
 
 namespace imageread {
 
@@ -404,9 +406,14 @@ Probe probe(const Location &loc)
 // ★ 三种"读不到"分开报（见 imageread.h 的 `Loaded`）：密码 / 没有字节 / 有字节但解不出。
 Loaded load(const Location &loc)
 {
-    EntryReader r(loc);
     Loaded out;
-    out.image = r.read();
+    QElapsedTimer clock;
+    clock.start();
+    EntryReader r(loc);              // ← 这一段 = 沿链取字节（容器是串行的，可能排队）
+    out.readMs = clock.elapsed();
+    clock.restart();
+    out.image = r.read();            // ← 这一段 = 真正解码（各线程并行）
+    out.decodeMs = clock.elapsed();
     out.hasBytes = r.hasBytes;
     //   图拿到了 ⇒ 没有失败原因（层号只对"失败"有意义；密码错时读字节那一步就会失败）
     out.passwordLevel = out.image.isNull() ? r.passwordLevel : -1;

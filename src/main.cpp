@@ -229,6 +229,25 @@ int main(int argc, char *argv[])
         }
     }
 
+    //   ★ 诊断（用户 2026-12-09）：设置里开了"保留诊断日志" ⇒ 本进程把日志写进
+    //     <AppLocalData>/logs/photoset-reader-<时间>.log（只留最近 5 个），并装崩溃处理
+    //     （SEGV/ABRT/… ⇒ 同目录 crash-*.log，含 backtrace）。默认关，正常启动不碰任何文件。
+    //     ⚠️ 必须早于 `UiModel` 构造：它会把级别按设置重设一次（见下面的覆盖逻辑）。
+    QString diagLog;
+    {
+        app::AppSettings early;
+        early.load();
+        if (early.diagnostics()) {
+            QString err;
+            diagLog = iblog::startRetainedLog(&err);
+            if (diagLog.isEmpty())
+                qCWarning(lcApp).noquote()
+                    << QStringLiteral("[app] diagnostics: cannot open retained log: %1").arg(err);
+            else
+                iblog::installCrashHandler();
+        }
+    }
+
     //   `--log-level`：**尽早**落地（启动早期的日志也按它过滤）；`UiModel` 构造会按设置再设一次，
     //   所以构造完要**再覆盖回来**（见下面的 `uiLogOverride`）。
     bool uiLogOverride = false;
@@ -349,6 +368,9 @@ int main(int argc, char *argv[])
     //     它自己就是 QML 侧的类型信息不需要额外注册（只有一个界面之后没有枚举要给 QML 读）。
     auto *ui = new app::UiModel(&app);
     if (uiLogOverride) iblog::setLevel(cliLogLevel);   // CLI 覆盖设置（不写盘）
+    else if (!diagLog.isEmpty()) iblog::setLevel(iblog::Level::Debug);   // 诊断模式：留 debug
+    if (!diagLog.isEmpty())
+        qCInfo(lcApp).noquote() << QStringLiteral("[app] retained log: %1").arg(diagLog);
     //   时间轴悬停预览：provider 只读位置表 + 解码缩略图（位置表归 UiModel ⇒ 换来源也不会悬空）
     engine.addImageProvider(QStringLiteral("preview"), new PreviewProvider(ui->previewStore()));
     //   ★ 换语言：`UiModel` 负责装/摘 `QTranslator`，**界面重算在本行** ——

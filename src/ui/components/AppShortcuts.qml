@@ -142,7 +142,14 @@ Item {
         const out = []
         for (let i = 0; i < ShortcutCatalog.entries.length; ++i) {
             const e = ShortcutCatalog.entries[i]
-            if (e.seq)  out.push({ seq: e.seq,  key: e.key, wt: false })
+            //   ★★ 三种情况（2026-12-09 修"条漫里 OSD 快捷键无效"）：
+            //     · 没写 `wtSeq` ⇒ **两种模式同一个动作**，共用一条绑定（`wt: null`）。
+            //       以前这里写死 `wt: false` ⇒ 条漫下这条键**直接没有可用绑定**，
+            //       于是 `run()` 的条漫分支里明明有 `I` / `F11` / `+` / `-` / `Menu`，
+            //       按下去却什么都不发生（用户实测报的就是这个）。
+            //     · 写了 `wtSeq` ⇒ 条漫换一套动作，另立一条（互斥使能）。
+            //     · `wtSeq: ""` ⇒ 条漫里不做事（不建绑定）。
+            if (e.seq)   out.push({ seq: e.seq,  key: e.key, wt: (e.wtSeq === undefined ? null : false) })
             if (e.wtSeq) out.push({ seq: e.wtSeq, key: (e.wtKey !== undefined ? e.wtKey : e.key), wt: true })
         }
         return out
@@ -152,7 +159,8 @@ Item {
         delegate: Shortcut {
             required property var modelData
             sequence: modelData.seq
-            enabled: root.active && modelData.wt === root.webtoonNow
+            //   `wt === null` = 两种模式都生效（同一个动作）
+            enabled: root.active && (modelData.wt === null || modelData.wt === root.webtoonNow)
             onActivated: root.run(modelData.key)
         }
     }

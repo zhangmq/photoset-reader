@@ -138,10 +138,15 @@ struct AppSettings
     //   日志级别（用户 2026-11-04）：debug / info / warning / error / off，默认 warning
     QString logLevel() const { return m_logLevel; }
     int  recurseDepth() const { return m_recurseDepth; }        // 默认 5 层
-    //   ★ T2d-1d-②：语义 = **预取的图数**（当前屏那 1~2 张不算预取、不占这个额度），默认 **8**。
-    //     名字沿用旧名（改名按术语铁律单列报批）。
-    //   ★ 2026-11-05（用户）：**0 合法** —— 预取数量就是预取数量；0 = 只备本屏、不预热邻居。
-    int  prefetchWindow() const { return m_prefetchWindow; }
+    //   ★★ 2026-12-09（用户）：预取只剩**一个开关**，深度不再让用户填 ——
+    //     开着时按「翻页速度 × 单张耗时」自动算（`prefetchdepth.h` / slideshow-cache §15）。
+    //     旧的数字键 `prefetchWindow`(0–8) 只作为**迁移来源**读一次（>0 ⇒ 开）。
+    bool prefetch() const { return m_prefetch; }
+    //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
+    //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），
+    //   崩溃时同目录写 crash-*.log（含 backtrace）。不上传、不联网。
+    bool diagnostics() const { return m_diagnostics; }
+    void setDiagnostics(bool on) { m_diagnostics = on; m_dirty = true; }
     // ★ v7：**内层压缩包上限**（MB）—— 超过上限的内层压缩包不展开（嵌套包不常见，
     //   避免为此付出大代价）。判定在**解压前**（从归档条目元数据取成员大小）。
     int  innerArchiveMaxMb() const { return m_innerArchiveMaxMb; }   // 默认 512，范围 64–8192
@@ -164,7 +169,7 @@ struct AppSettings
     void setPreviewStrip(bool v) { m_previewStrip = v; m_dirty = true; }
     void setLogLevel(const QString &v) { m_logLevel = v; m_dirty = true; }
     void setRecurseDepth(int v) { m_recurseDepth = qBound(1, v, 64); m_dirty = true; }
-    void setPrefetchWindow(int v) { m_prefetchWindow = qBound(0, v, 8); m_dirty = true; }
+    void setPrefetch(bool on) { m_prefetch = on; m_dirty = true; }
     void setInnerArchiveMaxMb(int v) { m_innerArchiveMaxMb = qBound(64, v, 8192); m_dirty = true; }
     void setFavoritesDir(const QString &v) { m_favoritesDir = v; m_dirty = true; }
     void setLanguage(const QString &v) { m_language = v; m_dirty = true; }
@@ -183,9 +188,10 @@ private:
     bool m_previewStrip = true;
     QString m_logLevel = QStringLiteral("warning");
     int  m_recurseDepth = 5;
-    //   ★ 默认 **1**（用户 2026-11-05）：并行解码数 = 预取数 + 本屏图数（上限 = 核数），
-    //     默认 1 就只多开一条预取；再大是"用内存/功耗换抖动"，要就让用户自己加。
-    int  m_prefetchWindow = 1;
+    //   ★ 默认**开**（用户 2026-12-09）：开着时手翻只多备下一张（≈ 旧默认档 1），
+    //     连播时自动顶到核数 —— 不需要用户知道该填几。
+    bool m_prefetch = true;
+    bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）
     QString m_language;                 // 界面语言代码（空 = 跟随系统）

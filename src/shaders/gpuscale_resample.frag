@@ -17,7 +17,8 @@ layout(std140, binding = 0) uniform buf {
     vec4 p0;   // x=filterIdx(0=lanczos 1=box 2=mitchell 3=nearest) y=axis(0=h 1=v) z=outN w=inN
     vec4 p1;   // x=fscale y=radius z=encode(1=linear→sRGB) w=lobes
     vec4 p2;   // x=mitchellB y=mitchellC z=antiring w=outOffset（输出空间起点）
-    vec4 p3;   // x=flipY（GL 需要把垂直趟的索引翻过来）y=axisSize（沿轴的目标像素数）
+    vec4 p3;   // x=flipY（GL 需要把垂直趟的索引翻过来）y=axisSize（沿轴的目标像素数）z=精确的源/输出比
+    vec4 p4;   // 源行带：水平趟 uv.y=(x+vUv.y*y)/z；垂直趟 uv.y=(k-x+0.5)/z
 };
 
 layout(binding = 1) uniform sampler2D uIn;
@@ -79,8 +80,24 @@ void main()
     //   flipY == 0 时与 gpubench.cpp 的公式**逐字相同**。
     float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y) - 0.5;
     float r = (flipY > 0.5 && axis == 1) ? (axisSize - 1.0 - coord) : coord;
-    float i = r + off;
-    float scale = float(inN) / float(outN);
+    //   ★ 窗口模式（条漫：整窗矩形 + 采样偏移，见 gpuscale.h 的 makeWindowPlan）：
+    //     输出行 r 对应**条目行** r + off。条目行落在 [0, outN) 之外 ⇒ 这个像素不属于
+    //     这条图，**丢弃**（不写 ⇒ 保留全透明的清屏色），不许夹到边缘像素
+    //     （那样窗口里会出现被拉长/复制的边缘行）。r 与 off 都取整数值，±0.5 只是容差。
+    //     页模式下 off ≥ 0 且 off + axisSize ≤ outN ⇒ 本判断永不成立（行为与以前完全相同）。
+    float j = r + off;
+    //   ① 只画**目标矩形**那几行（相邻条目的源矩形都被裁到可见部分，谁也不许画到别人身上）；
+    //   ② 目标矩形之外（图像上下边界外）不写 ⇒ 保留全透明的清屏色。
+    if (axis == 1 && (j < -0.5 || j > float(outN) - 0.5)) {
+        //   图像自身的上下边界之外不写 ⇒ 保留清屏色（透明）。
+        //   ★ "只画目标矩形"不在这里做：那是 **scissor** 的活（见 Pipeline 的 drawFinal），
+        //     每像素判断既贵、又管不住"别碰别人的像素"。
+        discard;
+    }
+    float i = j;
+    //   ★ 用**精确**的"源像素/输出像素"（模型给的 1/scale），不要拿 inN/outN 反推：
+    //     outN 是 ceil 过的整数，反推出来的比例差 0.1% ⇒ 3300 行的带上两端错 3–4 行。
+    float scale = (p3.z > 0.0) ? p3.z : float(inN) / float(outN);
     float center = (i + 0.5) * scale - 0.5;
     if (flt == 3)                       // 最近邻（像素完美通路）：唯一的抽头取四舍五入后的整像素
         center = floor(center + 0.5);
@@ -110,8 +127,14 @@ void main()
                               : ((flt == 1) ? 1.0 : lanczosN(x, lobes));
         }
         vec2 uv = vUv;
-        if (axis == 0) uv.x = (float(k) + 0.5) / float(inN);
-        else           uv.y = (float(k) + 0.5) / float(inN);
+        if (axis == 0) {
+            uv.x = (float(k) + 0.5) / float(inN);
+            //   行带：第 r 行 = 源第 (rowOff + r) 行（线性化纹理时 1:1，rowOff=0、texN=带高）
+            uv.y = clamp((p4.x + vUv.y * p4.y) / p4.z, 0.0, 1.0);
+        } else {
+            //   k 是绝对源行 ⇒ 先减行带起点，再按**纹理实际高度**归一化
+            uv.y = clamp((float(k) - p4.x + 0.5) / p4.z, 0.0, 1.0);
+        }
         acc += textureLod(uIn, uv, 0.0) * w;
         sum += w;
     }
