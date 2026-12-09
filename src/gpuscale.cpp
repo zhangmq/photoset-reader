@@ -951,7 +951,7 @@ bool Pipeline::ensureBindings(bool useLin, QRhiRenderPassDescriptor *finalRp)
         // 绑定号：0 = UBO，1 = 输入纹理，2 = 抽头边界，3/4 = anti-ringing 的 min/max
         struct SrbSpec { QRhiShaderResourceBindings *srb; QRhiBuffer *ubo; QRhiTexture *a; QRhiTexture *bounds;
                          QRhiTexture *minT; QRhiTexture *maxT; };
-        const SrbSpec specs[5] = {
+        const SrbSpec specs[6] = {
             { m_srbLin,  m_uboLin,  m_srcTex, nullptr, nullptr, nullptr },
             { m_srbResH, m_uboResH, useLin ? m_linTex : m_srcTex, m_boundsH, nullptr, nullptr },
             { m_srbResV, m_uboResV, m_hTex,   m_boundsV, nullptr, nullptr },

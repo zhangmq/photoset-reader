@@ -168,6 +168,7 @@ qt_add_shaders(ibcore "gpuscale_shaders"
         src/shaders/gpuscale_resample.frag
         src/shaders/gpuscale_resample_ar_h.frag
         src/shaders/gpuscale_resample_ar_v.frag
+        src/shaders/gpuscale_2d.frag
 )
 
 target_link_libraries(ibcore PUBLIC

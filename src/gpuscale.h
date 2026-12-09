@@ -361,6 +361,7 @@ private:
     QSize m_hSize;
     bool m_hAr = false;
 
+
     QRhiTexture *m_outTex = nullptr;
     QRhiTextureRenderTarget *m_rtOut = nullptr;
     QSize m_outSize;
