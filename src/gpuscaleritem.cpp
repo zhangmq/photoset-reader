@@ -112,6 +112,26 @@ public:
             }
             return;
         }
+        //   ★ 每帧渲染耗时诊断（2026-12-09）：CPU 侧 = 命令提交 + 纹理上传；
+        //     `PHOTOSET_GPU_SYNC=1` 时再 `finish()` 一次把 GPU 也等完（慢，但能分清谁贵）。
+        QElapsedTimer rtClock;
+        rtClock.start();
+        struct RtLog {
+            QElapsedTimer *c;
+            QRhi *rhi;
+            int n, band;
+            ~RtLog()
+            {
+                if (qEnvironmentVariableIsSet("PHOTOSET_GPU_SYNC"))
+                    rhi->finish();
+                const qint64 us = c->nsecsElapsed() / 1000;
+                if (us > 3000)
+                    qCDebug(lcGpu).noquote()
+                        << QStringLiteral("[gpu] render %1us (n=%2 band=%3 sync=%4)")
+                               .arg(us).arg(n).arg(band)
+                               .arg(qEnvironmentVariableIsSet("PHOTOSET_GPU_SYNC") ? 1 : 0);
+            }
+        } rtLog{ &rtClock, rhi(), int(m_plans.size()), 0 };
         //   ★ 画布模式先走（它不靠 `m_have` —— 图在清单里，可能一张都没有）
         if (m_canvasMode) {
             renderCanvas(cb, rt, m_surf, m_plans);
