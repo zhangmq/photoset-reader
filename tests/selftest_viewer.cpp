@@ -645,18 +645,18 @@ int runViewerSelfTest(const QString &realDir)
 
         vm.setWebtoon(true);
         check(vm.webtoon(), QStringLiteral("⑫ 进入条漫模式"));
-        //   ★ 还没解出来时**必须给占位**，不许留洞（用户 2026-12-09：滚动卡顿跟"等解码"有关）。
-        //     判据：所有 `used` 的槽位，image 非空（要么真图、要么那张 8×8 占位）。
+        //   ★ 还没解出来的条目：**留空但占着位置**（用户 2026-12-09）——
+        //     不画占位图，但矩形/高度照旧，所以滚动时版面不会因为"图没来"而挪动。
         {
-            int used = 0, withImg = 0;
+            int used = 0, withRect = 0;
             for (int k = 0; k < 6; ++k) {
                 QObject *sl = vm.slotAt(k);
                 if (!sl || !sl->property("used").toBool()) continue;
                 ++used;
-                if (!sl->property("image").value<QImage>().isNull()) ++withImg;
+                if (!sl->property("dstRect").toRect().isEmpty()) ++withRect;
             }
-            check(used > 0 && withImg == used,
-                  QStringLiteral("⑫ 没解出来的条目用占位（%1/%2）").arg(withImg).arg(used));
+            check(used > 0 && withRect == used,
+                  QStringLiteral("⑫ 没解出来的条目也占着位置（%1/%2）").arg(withRect).arg(used));
         }
 
         //   窗口里的条目要真的被派活/解码（`reconcile` 的条漫分支），槽位里才有图

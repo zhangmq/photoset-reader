@@ -1266,12 +1266,9 @@ void ViewerModel::recalcSlots()
             const qreal offXdev = qMax<qreal>(0, (m_viewport.width() - colWdev) / 2.0);
             dstRect = QRect(qRound(offXdev), qRound(y0), qRound(colWdev), qRound(y1 - y0));
         }
-        //   ★ 还没解出来 ⇒ 按**这一条的宽高比**给占位，不留洞（用户 2026-12-09）；
-        //     几何用 `sz`（扫描期已知），所以占位图可以只是张小图。
-        QImage img = imageOf(i);
-        if (img.isNull() && !m_missing.contains(i))
-            img = loadingPlaceholder(sz);
-        const int flags = m_slots[slot]->setTile(i, img, sz, srcRect, dstRect, scale);
+        //   ★ 还没解出来就**留空**（用户 2026-12-09）：矩形照旧留给它（位置/高度不挪），
+        //     只是不画内容；图到了再画一次。不画任何"占位图"。
+        const int flags = m_slots[slot]->setTile(i, imageOf(i), sz, srcRect, dstRect, scale);
         if (flags & 1) ++m_slotImg;
         if (flags & 2) ++m_slotGeom;
         if (flags & 8) ++m_slotIdx;
@@ -1938,22 +1935,6 @@ bool ViewerModel::entryReady(int item) const
 
 //   这一条备好时的那张图（缺 / 等密码 / 在飞 / 区间外 ⇒ 空图）。
 //   "还没解出来"的占位：**一张 8×8 纯色，全应用复用**（不每帧画像素、不每帧传纹理）
-QImage ViewerModel::loadingPlaceholder(const QSize &itemSize) const
-{
-    //   ★ 用户 2026-12-09："有尺寸为什么要画 8×8 纯色" —— 按**这一条的宽高比**画一张
-    //     小占位（≤ 240×320，缓存在本类里）。几何用的是 `srcSize`（扫描期已知），
-    //     所以占位图不需要按原尺寸分配。
-    const QSize sz = itemSize.isValid() ? itemSize : QSize(1000, 1400);
-    static QHash<QSize, QImage> cache;
-    const auto it = cache.constFind(sz);
-    if (it != cache.constEnd()) return *it;
-    const QSize small = placeholder::screenSize(sz).scaled(240, 320, Qt::KeepAspectRatio);
-    const QImage img = placeholder::draw(small.isValid() ? small : QSize(120, 160));
-    if (cache.size() >= 8) cache.clear();
-    cache.insert(sz, img);
-    return img;
-}
-
 QImage ViewerModel::imageOf(int item) const
 {
     if (item < 0) return QImage();

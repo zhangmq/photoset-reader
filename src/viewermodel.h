@@ -530,8 +530,6 @@ private:
     bool entryReady(int item) const;                 // 备好（真图或占位图）
     QImage imageOf(int item) const;
     //   "还没解出来"时的占位（全应用复用的一张 8×8）；**缺**（真没有）才不画
-    //   "还没解出来"的占位：**按已知尺寸的宽高比**画（缓存，多张图慢慢来时不重新画）
-    QImage loadingPlaceholder(const QSize &itemSize) const;
     bool isMissing(int item) const { return m_missing.contains(item); }
     bool waitsPassword(int item) const { return m_needsPassword.contains(item); }
     void markMissing(int item);                      // 缺（**不占额度、不重试**）
