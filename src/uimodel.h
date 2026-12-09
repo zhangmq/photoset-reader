@@ -123,8 +123,7 @@ public:
     //   日志级别（设置 → 系统）：debug / info / warning / error / off；改动立即生效并写盘
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY logLevelChanged)
     Q_PROPERTY(int  recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY recurseDepthChanged)
-    Q_PROPERTY(int  prefetchWindow READ prefetchWindow WRITE setPrefetchWindow
-                                    NOTIFY prefetchWindowChanged)
+    Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY prefetchChanged)
     //   内层压缩包上限（MB）：超过上限的内层压缩包不展开（判定在解压前）
     Q_PROPERTY(int  innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb
                                        NOTIFY innerArchiveMaxMbChanged)
@@ -291,8 +290,8 @@ public:
     void setScanHidden(bool on);
     int  recurseDepth() const;
     void setRecurseDepth(int v);
-    int  prefetchWindow() const;
-    void setPrefetchWindow(int v);
+    bool prefetch() const;
+    void setPrefetch(bool on);
     int  innerArchiveMaxMb() const;
     void setInnerArchiveMaxMb(int v);
     QString scaleAlgorithm() const;
@@ -324,7 +323,7 @@ Q_SIGNALS:
     void previewStripChanged();
     void logLevelChanged();
     void recurseDepthChanged();
-    void prefetchWindowChanged();
+    void prefetchChanged();
     void innerArchiveMaxMbChanged();
     void scaleAlgorithmChanged();
     void softwareBackendChanged();

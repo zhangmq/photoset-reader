@@ -12,6 +12,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 p1;   // x=fscale y=radius z=encode(1=linear→sRGB) w=lobes
     vec4 p2;   // x=mitchellB y=mitchellC z=antiring w=outOffset（输出空间起点）
     vec4 p3;   // x=flipY（GL 需要把垂直趟的索引翻过来）y=axisSize（沿轴的目标像素数）
+    vec4 p4;   // x=行带起点 y=行带高 z=纹理高 w=纹理宽（见 gpuscale.h 的 Plan::srcBandY）
 };
 
 layout(binding = 1) uniform sampler2D uIn;
@@ -73,7 +74,18 @@ void main()
     // 沿轴的输出索引（+ 可见窗口起点 off）；★ GL 上垂直趟必须翻转，理由见 gpuscale.h / resample.frag
     float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y) - 0.5;
     float r = (flipY > 0.5 && axis == 1) ? (axisSize - 1.0 - coord) : coord;
-    float i = r + off;
+    //   ★ 窗口模式（整窗矩形 + 采样偏移）：条目行 r + off 落在 [0, outN) 之外 ⇒ discard
+    //     （本趟永远是垂直趟）。细节与"页模式下永不成立"的理由见 gpuscale_resample.frag。
+    float j = r + off;
+    //   ① 只画**目标矩形**那几行（相邻条目的源矩形都被裁到可见部分，谁也不许画到别人身上）；
+    //   ② 目标矩形之外（图像上下边界外）不写 ⇒ 保留全透明的清屏色。
+    if (axis == 1 && (j < -0.5 || j > float(outN) - 0.5)) {
+        //   图像自身的上下边界之外不写 ⇒ 保留清屏色（透明）。
+        //   ★ "只画目标矩形"不在这里做：那是 **scissor** 的活（见 Pipeline 的 drawFinal），
+        //     每像素判断既贵、又管不住"别碰别人的像素"。
+        discard;
+    }
+    float i = j;
     float scale = float(inN) / float(outN);
     float center = (i + 0.5) * scale - 0.5;
 
@@ -93,8 +105,13 @@ void main()
         float w = (flt == 2) ? mitchellBC(x, B, C)
                                 : ((flt == 1) ? 1.0 : lanczosN(x, lobes));
         vec2 uv = vUv;
-        if (axis == 0) uv.x = (float(k) + 0.5) / float(inN);
-        else           uv.y = (float(k) + 0.5) / float(inN);
+        if (axis == 0) {
+            uv.x = (float(k) + 0.5) / float(inN);
+            uv.y = clamp((p4.x + vUv.y * p4.y) / p4.z, 0.0, 1.0);
+        } else {
+            //   输入是**行带**纹理：绝对源行 k → 带内行 (k - bandY)
+            uv.y = clamp((float(k) - p4.x + 0.5) / p4.z, 0.0, 1.0);
+        }
         acc += textureLod(uIn, uv, 0.0) * w;
         sum += w;
         vmin = min(vmin, textureLod(uMin, uv, 0.0).rgb);

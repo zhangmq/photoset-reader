@@ -29,7 +29,7 @@ class SettingsDraft : public QObject
     Q_PROPERTY(bool previewStrip READ previewStrip WRITE setPreviewStrip NOTIFY changed)
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY changed)
     Q_PROPERTY(int recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY changed)
-    Q_PROPERTY(int prefetchWindow READ prefetchWindow WRITE setPrefetchWindow NOTIFY changed)
+    Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY changed)
     Q_PROPERTY(int innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb NOTIFY changed)
     Q_PROPERTY(QString favoritesDir READ favoritesDir WRITE setFavoritesDir NOTIFY changed)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
@@ -52,7 +52,7 @@ public:
     bool previewStrip() const { return m_settings.previewStrip(); }
     QString logLevel() const { return m_settings.logLevel(); }
     int recurseDepth() const { return m_settings.recurseDepth(); }
-    int prefetchWindow() const { return m_settings.prefetchWindow(); }
+    bool prefetch() const { return m_settings.prefetch(); }
     int innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
     QString favoritesDir() const { return m_settings.favoritesDir(); }
     QString language() const { return m_settings.language(); }
@@ -68,7 +68,7 @@ public:
     void setPreviewStrip(bool v) { m_settings.setPreviewStrip(v); emit changed(); }
     void setLogLevel(const QString &v) { m_settings.setLogLevel(v); emit changed(); }
     void setRecurseDepth(int v) { m_settings.setRecurseDepth(v); emit changed(); }
-    void setPrefetchWindow(int v) { m_settings.setPrefetchWindow(v); emit changed(); }
+    void setPrefetch(bool on) { m_settings.setPrefetch(on); emit changed(); }
     void setInnerArchiveMaxMb(int v) { m_settings.setInnerArchiveMaxMb(v); emit changed(); }
     void setFavoritesDir(const QString &v) { m_settings.setFavoritesDir(v); emit changed(); }
     void setLanguage(const QString &v) { m_settings.setLanguage(v); emit changed(); }

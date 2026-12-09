@@ -33,11 +33,13 @@
 //     · 那个 bug 的机制：以前 `judge()` 每被调一次就可能 `screen()` → `armBeat(0)` ——
 //       0ms 单发闹钟被反复重启，`onBeat` 永远轮不到 ⇒ 画面冻结。
 //
-//   ## 预取份额（`L` 按**图**计，双幅**不**×2）
-//     `insurance(L) = (L >= 4) ? max(1, L/4) : 0`（反方向保险）；`ahead(L) = L − insurance`。
-//     `L = 0` 合法（只备本屏，没有预取）。方向 `m_dir`：换屏取那一次的方向；
-//     **跳转回前向**；**换版面不改方向**。份额**不随步数漂移**（没有 `f/b` 那套 ±1）：
-//     要哪些条目由 `reconcile()` 每拍重算，`L` 决定数量、`m_dir` 决定谁在前。
+//   ## 预取深度（`L` 按**图**计，双幅**不**×2）
+//     ★ 2026-12-09 用户定：**没有档位**，只有一个开关。开着时
+//       `L = clamp(ceil(翻页速度 × 单张耗时), 1, min(核数, 256MB/单张字节))`，
+//       实现是纯函数 `prefetch::depthFor()`（`prefetchdepth.h`），每次 `reconcile()` 重算。
+//     · **反方向不预取**：只保留已经解好的 ≤2 张（`kRetainedBehind`），不派新活；
+//     · 方向 `m_dir`：换屏取那一次的方向；**跳转回前向**；**换版面不改方向**。
+//     · 旧口径 `insurance(L) = max(1, L/4)` 已作废（见 `docs/design/slideshow-cache.md` §15）。
 //
 //   ## 版面（单幅 / 双幅）
 //     · **换版面 = 换个开关**：保留**当前位置**，屏由序列重算（`anchorOf`）⇒ 不重新分组。
@@ -69,6 +71,7 @@ class QTimer;
 #include "appsettings.h"   // ★ app::Layout：阅读版面 = 一份枚举（本类只"持有并投影"，不定义）
 #include "exifmeta.h"     // OSD 的 EXIF 行（缓存成员需要完整类型）
 #include "sequence.h"
+#include "canvassource.h"
 #include "previewprovider.h"
 
 namespace fetch {
@@ -85,53 +88,59 @@ class WebtoonSlot : public QObject
     //     若所有属性共用一个信号，QML 的 `sourceImage` 绑定也会跟着重算 ⇒ 每帧把同一张图
     //     再赋一次（格式转换 + 重传纹理），就是"滚动卡顿 + 闪"的来源。
     Q_PROPERTY(QImage image READ image NOTIFY imageChanged)
-    Q_PROPERTY(qreal  y READ y NOTIFY yChanged)        // 窗口坐标（逻辑像素）
-    Q_PROPERTY(qreal  h READ h NOTIFY yChanged)        // 显示高度（逻辑像素）
-    Q_PROPERTY(qreal  zoom READ zoom NOTIFY zoomChanged)  // 设备像素/源像素（每条可能不同）
-    Q_PROPERTY(int    index READ index NOTIFY indexChanged) // 条目下标（-1 = 空槽）
+    //   ★ 一张图 = 「源矩形 → 目标矩形」（用户 2026-12-09 定的算法，**全物理像素**）：
+    //     `scale` = 屏幕物理宽 × 倍率 / 源宽（默认满宽 = 1）；`srcRect` = 源像素里
+    //     要取的那一块（已裁到屏幕可见段）；`dstRect` = 落到窗口的哪几行哪几列（物理）。
+    //   **每个属性各带一个 changed 信号**（2026-12-08）：滚动时 `dstRect` 每帧都在变，
+    //   共用一个信号会让 QML 的 `sourceImage` 绑定跟着重算 ⇒ 每帧重传纹理 = 卡顿 + 闪。
+    Q_PROPERTY(qreal  scale READ scale NOTIFY placementChanged)    // 物理像素 / 源像素
+    Q_PROPERTY(QRect  srcRect READ srcRect NOTIFY placementChanged) // 源像素
+    Q_PROPERTY(QRect  dstRect READ dstRect NOTIFY placementChanged) // 窗口物理像素
+    Q_PROPERTY(int    index READ index NOTIFY indexChanged)     // 条目下标（-1 = 空槽）
     Q_PROPERTY(bool   used READ used NOTIFY indexChanged)
 public:
     explicit WebtoonSlot(QObject *parent = nullptr) : QObject(parent) {}
     QImage image() const { return m_image; }
-    qreal  y() const { return m_y; }
-    qreal  h() const { return m_h; }
-    qreal  zoom() const { return m_zoom; }
+    qreal  scale() const { return m_scale; }
+    QRect  srcRect() const { return m_srcRect; }
+    QRect  dstRect() const { return m_dstRect; }
     int    index() const { return m_index; }
     bool   used() const { return m_index >= 0; }
-    void setTile(int index, const QImage &img, qreal y, qreal h, qreal zoom)
-    {
+    int  setTile(int index, const QImage &img, const QRect &srcRect, const QRect &dstRect,
+                 qreal scale)
+    {   //   返回值 = 这一拍发了哪些信号（位掩码；给诊断用）
         const bool idxNew  = (index != m_index);
         //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
         const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
-        const bool geomNew = idxNew || !qFuzzyCompare(m_y + 1.0, y + 1.0)
-                             || !qFuzzyCompare(m_h + 1.0, h + 1.0);
-        const bool zoomNew = idxNew || !qFuzzyCompare(m_zoom + 1.0, zoom + 1.0);
-        if (imgNew)  { m_image = img;  emit imageChanged(); }
-        if (geomNew) { m_y = y; m_h = h; emit yChanged(); }
-        if (zoomNew) { m_zoom = zoom; emit zoomChanged(); }
-        if (idxNew)  { m_index = index; emit indexChanged(); }
+        const bool tileNew = idxNew || srcRect != m_srcRect || dstRect != m_dstRect
+                              || !qFuzzyCompare(m_scale + 1.0, scale + 1.0);
+        if (imgNew)   { m_image = img; emit imageChanged(); }
+        if (tileNew) { m_srcRect = srcRect; m_dstRect = dstRect; m_scale = scale;
+                        emit placementChanged(); }
+        if (idxNew)   { m_index = index; emit indexChanged(); }
+        return (imgNew ? 1 : 0) | (tileNew ? 2 : 0) | (idxNew ? 8 : 0);
     }
     void clear()
     {
         if (m_index < 0 && m_image.isNull()) return;
-        m_index = -1; m_image = QImage(); m_y = m_h = 0; m_zoom = 1;
+        m_index = -1; m_image = QImage(); m_srcRect = QRect(); m_dstRect = QRect(); m_scale = 1;
         emit imageChanged();
-        emit yChanged();
-        emit zoomChanged();
+        emit placementChanged();
         emit indexChanged();
     }
 signals:
     void imageChanged();
-    void yChanged();
-    void zoomChanged();
+    void placementChanged();
     void indexChanged();
 private:
     QImage m_image;
-    qreal  m_y = 0, m_h = 0, m_zoom = 1;
+    QRect  m_srcRect;
+    QRect  m_dstRect;
+    qreal  m_scale = 1;
     int    m_index = -1;
 };
 
-class ViewerModel : public QObject
+class ViewerModel : public QObject, public app::CanvasSource
 {
     Q_OBJECT
 
@@ -205,6 +214,8 @@ class ViewerModel : public QObject
     Q_PROPERTY(QObject *slot1 READ slot1 CONSTANT)
     Q_PROPERTY(QObject *slot2 READ slot2 CONSTANT)
     Q_PROPERTY(QObject *slot3 READ slot3 CONSTANT)
+    Q_PROPERTY(QObject *slot4 READ slot4 CONSTANT)
+    Q_PROPERTY(QObject *slot5 READ slot5 CONSTANT)
     Q_PROPERTY(bool  osdVisible READ osdVisible WRITE setOsdVisible NOTIFY osdVisibleChanged)
     Q_PROPERTY(QString scaleAlgorithm READ scaleAlgorithm WRITE setScaleAlgorithm
                                     NOTIFY scaleAlgorithmChanged)
@@ -215,10 +226,12 @@ class ViewerModel : public QObject
 
 
 public:
-    explicit ViewerModel(int prefetchLength, QObject *parent = nullptr);
-    //   ★ 预取长度是**运行时参数**（设置里改它不该重建 reader，更不该重扫来源）：
-    //     改完立刻按新窗口派活。变短不会回收已派发的，等它们回来自然空出。
-    void setPrefetchWindow(int prefetchLength);
+    explicit ViewerModel(bool prefetchEnabled, QObject *parent = nullptr);
+    //   ★ 预取是**运行时开关**（设置里改它不该重建 reader，更不该重扫来源）：
+    //     关掉 ⇒ 只备本屏；打开 ⇒ 深度按"翻页速度 × 单张耗时"自己算（`prefetchdepth.h`）。
+    //     ★ 2026-12-09 用户定：不再有"预取窗口 0–8"这个数字档位。
+    void setPrefetchEnabled(bool on);
+    bool prefetchEnabled() const { return m_prefetchOn; }
     ~ViewerModel() override;
 
     ViewerModel(const ViewerModel &) = delete;
@@ -276,10 +289,21 @@ public:
     static constexpr qreal kWebtoonMinZoom = 0.25;
     static constexpr qreal kWebtoonMaxZoom = 1.0;
     int   webtoonIndex() const;
-    QObject *slot0() const { return m_slots[0]; }
-    QObject *slot1() const { return m_slots[1]; }
-    QObject *slot2() const { return m_slots[2]; }
-    QObject *slot3() const { return m_slots[3]; }
+    //   ★ 槽位是 `QVector`（数量可变），访问器按越界安全取；
+    //     QML 侧固定实例化 slot0..slot5（构造时就给了 >=6 个槽）。
+    QObject *slotAt(int k) const { return (k >= 0 && k < m_slots.size()) ? m_slots[k] : nullptr; }
+    //   ── `app::CanvasSource`：画布组件照这份留存清单整份重画 ──
+    int    surfaceCount() const override { return m_slots.size(); }
+    QImage surfaceImage(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
+    QRect  surfaceSrcRect(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcRect() : QRect(); }
+    QRect  surfaceDstRect(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->dstRect() : QRect(); }
+    qreal  surfaceScale(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->scale() : 1.0; }
+    QObject *slot0() const { return slotAt(0); }
+    QObject *slot1() const { return slotAt(1); }
+    QObject *slot2() const { return slotAt(2); }
+    QObject *slot3() const { return slotAt(3); }
+    QObject *slot4() const { return slotAt(4); }
+    QObject *slot5() const { return slotAt(5); }
     void  setZoomLocked(bool on);
     bool  osdVisible() const { return m_osdVisible; }
     void  setOsdVisible(bool on);
@@ -350,7 +374,21 @@ public:
     //     （AGENTS.md「信息性数据用 getter，不进 VM 状态」），界面要看时才读一次。
     //   返回"列"：单幅 1 列、双幅 2 列；每列 = 该幅的行（`{k, v, section}`；
     //   EXIF 行**有才出现** —— 不同图片标签集不同，绝不固化）。
+    //   ★ OSD 的"贵"数据（probe + EXIF）改成**工作线程**读（2026-12-09）：
+    //     GUI 线程上做"容器取成员 + EXIF"实测 p50 = 16 ms / p90 = 129 ms（4103 张的收藏库），
+    //     每换一屏都要卡一下。行先用序列里已知的信息拼出来，读完再补。
+    //   ★ 快翻时**降级**（只显示已知行）：阈值 `kOsdFastFlipRate`，不做别的状态机 ——
+    //     工作线程返回时图可能已经翻过去了，那份详细数据本来也没人看。
+    //   这个计数器在"详细数据到了"或"快翻/慢下来的状态变了"时 +1：QML 把它并进
+    //   `screenKey()`，于是**不用额外信号连接**也能触发一次重建。
+    Q_PROPERTY(int osdRevision READ osdRevision NOTIFY osdDetailReady)
+    int osdRevision() const { return m_osdRevision; }
     Q_INVOKABLE QVariantList osdRows();
+    //   ★ "停下来补一下"（用户 2026-12-09）：OSD 显示期间由 QML 的 200 ms 兜底轮询调用 ——
+    //     幻灯片停了 / 条漫不滚了以后，如果当前屏还有条目**从没派过** probe，就返回 true，
+    //     前端据此重建一次（那次 `osdRows()` 会把活派出去）。
+    //     已派过（含在飞占位）就返回 false，不会 200 ms 一次地反复重建。
+    Q_INVOKABLE bool osdNeedsDetail();
 
     QImage imageA() const { return m_imageA; }
     QImage imageB() const { return m_imageB; }      // 单幅 / 坏的空位：空图
@@ -398,6 +436,9 @@ Q_SIGNALS:
     void webtoonChanged();
     void webtoonScrollYChanged();
     void webtoonZoomChanged();
+    //   "画面上的每张图"变了（滚动 / 缩放 / 换页 / 图到了）⇒ 画布组件重画一次
+    void surfacesChanged();
+
     void webtoonSpeedChanged();          // 切片的几何变了（zoom / pan / 视口 / 画布内容）
     //   ★ 解码失败且原因是密码：`item` = 条目下标，`level` = 层号（0 = 最外层容器）
     void passwordRequired(int item, int level);
@@ -408,6 +449,8 @@ Q_SIGNALS:
     void panChanged();
     void zoomLockedChanged();
     void osdVisibleChanged();
+    //   OSD 的详细数据到了 / 快翻状态变了（配合 `osdRevision`，见 `osdRows` 的注释）
+    void osdDetailReady();
     void scaleAlgorithmChanged();
     void intervalChanged();
     void loopModeChanged();
@@ -446,11 +489,12 @@ private:
     // ── 结果回主线程 ────────────────────────────────────────────────────
     //   先比记号，再比"条目表里还要不要这一条"；任一条不符 ⇒ 直接丢（白干，不算数）。
     //   ★ 用**条目下标**交接（不是槽位号）：条目表是 `item → Entry`，中间没有可复用的槽。
+    //   `readMs` / `decodeMs` = 工作线程量的两段耗时（预取自适应的输入，§15）
     void onLoaded(quint64 epoch, int item, const QImage &image, int passwordLevel,
-                  bool passwordUsed);
+                  bool passwordUsed, qint64 readMs, qint64 decodeMs);
 
     // ══ 后台线：预取（**只**生产"某条目有结论"这一事实）══════════════════════
-    //   每拍重算 desired（本屏 pinned → 行进方向 ahead 张 → 反方向 insurance 张）：
+    //   每拍重算 desired（本屏 pinned → 行进方向 ahead = L 张 → 反方向**只保留** ≤2 张）：
     //   派缺失的、丢不要的。**幂等**：同一状态下重算不产生任何副作用。
     void reconcile();
     //   完成一条后的通知（投递到 GUI 线程、**合并去抖**）：前端收到后自己检查当前屏。
@@ -525,15 +569,40 @@ private:
     //     用户（否则打开一份漫画会连着弹好几个卷）。见设计 22 §5.3。
     void maybeAskPassword(const QVector<int> &items);
 
-    //   ★★ 解码并发（2026-11-05 用户定，**实时值**）：
-    //        `min(当前屏未满足的图数 + 预取张数, 设备线程数)`
+    //   ★★ 解码并发（**实时值**）：`min(本屏未满足的图数 + L, 核数)`。
     //     「未满足」= 本屏还没拿到图、且不是缺 / 不是等密码的格（真正要解的那几张）——
     //     本屏越接近齐，这条线越低（本屏齐了就只剩预取在跑）。
     //   ★ 慢盘实测（150 页、1.45 MB/页、NOBUF）：1 线程 18 页/s、4 线程 51、8 线程 121
-    //     ⇒ 想连续 60 fps 双幅要约 8 并发；但这个上限**跟着预取走**，默认 1 就只有 1~3 条。
+    //     ⇒ 想连续 60 fps 双幅要约 8 并发。`L` 由翻页速度算出来（§15），这条线跟着它。
     int inFlightLimit() const;
 
-    int m_length;                            // 预取长度 L（按**图**计；0 = 只备本屏）
+    // ── 预取自适应的两个**实测**输入（2026-12-09）────────────────────────
+    int    prefetchDepth() const;          // 派生 L（开关关 ⇒ 0）
+    double demandRateItemsPerS() const;    // 当前"消费速度"（张/s）
+    //   单条**解码后**的字节数（RGBA8）；尺寸未知按 `prefetch::kUnknownItemBytes` 估，
+    //   用来给"要派的那批条目"卡累计字节预算（窗口洪水修复，2026-12-09）
+    qint64 itemBytes(int item) const;
+    void   noteScreenAdvance(int items);   // 换屏采样（页模式手翻）
+    void   noteWebtoonScroll(qreal dyPx);  // 条漫滚动采样（px 位移累加后换算成条/s）
+
+    //   反方向**只保留不预取**的条数（用户 2026-12-09：「保留已经经过的一两张」）
+    static constexpr int    kRetainedBehind   = 2;
+    //   空闲判定：这么久没换屏 ⇒ 速度按 0 算（L 回到下限 1）
+    static constexpr qint64 kIdleResetMs      = 1500;
+    //   帧间隔（幻灯片 0 ms 时"需求速度"按 60 fps 算）
+    static constexpr qint64 kFrameIntervalMs  = 16;
+
+    bool   m_prefetchOn = true;              // 预取开关（设置里的那个）
+    int    m_depth      = 0;                 // 派生：当前预取深度 L（开关关 ⇒ 0）
+    double m_rateItemsPerS = 0.0;            // 实测翻页速度 EMA（张/s）
+    double m_decodeMs      = 60.0;           // 单张耗时 EMA（读字节 + 解码；样本不足按 60）
+    //   ★ 最近 256 张里**最慢的那一张**（2026-12-09）：跨卷第一张要 120–370 ms，
+    //     是普通张（30–40 ms）的好几倍，用 EMA 算深度会把它平均掉 ⇒ 跨卷必然来不及。
+    QVector<int> m_decodeRing;               // 最近 256 个样本（ms）
+    int    m_decodePeakMs  = 60;             // 上面那批里的最大值
+    qint64 m_advanceMs     = 0;              // 上一次换屏的时刻（0 = 没有样本）
+    qint64 m_wtRateMs      = 0;              // 条漫速度采样窗口起点
+    qreal  m_wtRateDy      = 0.0;            // 窗口内累计 |Δy|
     const Sequence *m_seq = nullptr;         // 来源（非拥有；只有主线程读）
     std::shared_ptr<Poster> m_poster;        // 工作线程 post 回来的落点（见上）
 
@@ -620,21 +689,34 @@ private:
     qint64  nowMs() const { return m_now ? m_now() : 0; }
 
     bool     m_playing = false;               // ★ 只是一个状态（没有幻灯片对象）
+    int      m_statFrames = 0;                // 每秒体检：这一秒来了多少帧（区分"没帧"和"帧被门挡"）
     int      m_intervalMs = 300;              // 间隔（初值由上层从全局默认下发；UI 改动不回写）
 
     // ── 视图态（viewer 领域）──
     QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页拼成的一张画布
-    //   OSD 的"贵"部分（probe + EXIF）按条目缓存：OSD 开着滚动态会每 40 ms 读一次，
-    //   不缓存的话每次都要开文件 / 从容器里取成员（实测可感知卡顿）。
-    struct OsdProbe {
-        int     item = -1;
-        quint64 stamp = 0;                 // 条目修改序号（换来源 / 重扫时作废）
-        imageread::Probe    pb;
-        exifmeta::Info      info;
-        bool    valid = false;
+    //   OSD 的"贵"部分（probe + EXIF）**在工作线程读**，按条目缓存（2026-12-09）。
+    //   以前是同步 2 槽缓存：OSD 开着时每换一屏就要在 GUI 线程上开容器取成员 + 解 EXIF，
+    //   实测 p90 = 129 ms ⇒ 每次换屏 / 换条目都卡一下（用户报的"条漫里卡顿"就是它）。
+    struct OsdDetail {
+        quint64 epoch = 0;
+        bool    ready = false;             // false = 在飞占位
+        QSize   size;
+        bool    rotated = false;
+        QString format;
+        int     pages = 1;
+        qint64  bytes = -1;
+        QString colorSpace;
+        QVector<QPair<QString, QString>> exif;   // 已裁好的（键, 值）
+        int     exifTotal = 0;
     };
-    mutable OsdProbe m_osdProbe[2];        // 单幅/双幅最多同时看两条 ⇒ 两格足够
-    mutable int      m_osdProbeNext = 0;   // 轮换替换
+    QHash<int, OsdDetail> m_osdDetail;      // item → 结论
+    static constexpr int kOsdCacheMax = 8;  // 只挡"来回翻"，不做大缓存
+    static constexpr double kOsdFastFlipRate = 3.0;   // 张/秒：超过就当"快翻"，OSD 降级
+    bool m_osdFast = false;                 // 当前是否处于降级态
+    int  m_osdRevision = 0;                 // 见上面 `osdRevision` 的注释
+    bool updateOsdFast();                   // 算"是不是快翻"，变化时 bump revision（返回是否快翻）
+    void requestOsdDetail(int item);        // 派活（幂等：已缓存 / 在飞 / 快翻 ⇒ 不派）
+    void onOsdDetail(quint64 epoch, int item, const OsdDetail &d);
 
     //   一个条目的可见切片（逻辑像素 + 设备像素的 pan）
     struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panX = 0, panY = 0; };
@@ -661,22 +743,32 @@ private:
     void webtoonEnsureYs() const;
     //   可见区间首条目（前缀和二分）：滚动时不再从头扫全表
     int  webtoonFirstVisible(qreal top) const;
+    //   条漫：**这一帧会落到屏上的条目**（可见 + 屏外半屏余量），按顺序，受槽位上限约束。
+    //   ★ 它是**派生量**（由 index/offset/缩放 现算），不是留存状态；
+    //     同时充当"解码结果不许释放"的判据（用户 2026-12-09）。
+    QVector<int> webtoonPlacedItems() const;
     //   窗口里可见的条目（滚动方向、解码窗口、并发上限都用这一份）
     QVector<int> webtoonVisibleItems() const;
-    static constexpr int kSlotCount = 4;
-    WebtoonSlot *m_slots[kSlotCount] = { nullptr, nullptr, nullptr, nullptr };
+    //   ★★ 槽位数 = **ceil(1.5 × 视口内条数)**（用户 2026-12-09："一屏有 n 个图就常备 1.5n"），
+    //     夹在 [kSlotMin, kSlotMax]。播放中只增不减、停下后再收 —— 否则视口内条数 ±1
+    //     就会让 QML 的 `Repeater` 反复重建委托（比重画一遍还贵）。
+    static constexpr int kSlotMin = 6;   // QML 固定实例化 6 个（slot0..slot5）
+    static constexpr int kSlotMax = 16;
+    QVector<WebtoonSlot *> m_slots;
+    void ensureSlotCapacity(int want);   // 只增（播放中）；停下时由 recalcSlots 收缩
     //   列宽（逻辑像素）= 视口宽 × zoom
     qreal webtoonColumnW() const;
     //   条目 i 的显示高度（逻辑像素）：等比缩放到列宽
     qreal webtoonItemH(int i) const;
     //   条目 i 的顶边（逻辑像素，未减滚动量）
     qreal webtoonItemY(int i) const;
-    void  recalcSlots();                 // 重算 4 个槽位（窗口里的那几条）
+    void  recalcSlots();                 // 重排槽位（可见的 + 屏外预渲染的）
     void  webtoonScrollBy(qreal dyLogical);
     bool   m_osdVisible = false;
     QString m_scaleAlgorithm = QStringLiteral("lanczos3");
     QString m_screenName;                     // 当前这一屏的文件名（上屏时按真实条目算）
     QString m_screenPath;                     // 当前这一屏的路径（同上）
+    int m_slotImg = 0, m_slotGeom = 0, m_slotIdx = 0;   // 诊断：槽位信号计数（图 / 切片 / 条目）
     QVariantList osdColumn(int itemIndex);    // OSD 的一列（按需读；见 osdRows）
     QString      relativePathOf(int itemIndex) const;   // 相对图集根的路径（`A!/B`）
     QTimer  *m_beat = nullptr;                // 单发闹钟（只负责"到点叫醒"，不参与节奏）
@@ -689,8 +781,13 @@ private:
     bool     m_beatArmed = false;             // 闹钟已挂（同一 deadline 不重复 start）
     qint64   m_beatDeadline = 0;              // 这一枪的到期时刻（= m_reqAt + interval）
     bool     m_beatElapsed = false;           // 间隔已到点（**换屏还要等下一帧**）
-    bool     m_screenPainted = true;          // 当前这一屏是否已经画过至少一帧（每帧最多换一屏）
-    bool     m_inFrame = false;               // 正在 `framePresented()` 里（此刻 announce 的屏本帧就会画出来）
+    //   ★★ "每屏至少呈现一帧"用**回执**表达（2026-12-09 重做）：
+    //     `m_pendingPresent` = 本帧要求呈现的屏（屏起点）；下一帧到来时它才算"确实呈现过"
+    //     （`m_presentedKey`）。只有"已呈现过的那一屏 == 当前屏"才允许换下一屏。
+    //     这样 0 ms 时是**每帧一屏**，且与"换屏发生在帧内还是帧间"无关（旧的两个标志
+    //     `m_screenPainted`/`m_inFrame` 正是 30/60 抖动的来源）。
+    int      m_presentedKey = -1;             // 上一帧**确实呈现过**的屏起点（-1 = 还没确认）
+    int      m_pendingPresent = -1;           // 本帧要呈现的屏起点（下一帧确认）
     Want     m_want = Want::None;             // 折叠器（一个槽）
     int      m_wantArg = 0;
 };

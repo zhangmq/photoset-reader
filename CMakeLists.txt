@@ -74,6 +74,9 @@ add_library(ibcore STATIC
     # ── 分类日志（`QLoggingCategory`）：全应用日志的唯一入口（名字 / 级别见 src/logging.h）──
     src/logging.cpp
     src/logging.h
+    # ── CPU 拓扑：性能核数（混合架构上解码池按大核开，用户 2026-12-09）──
+    src/cputopology.cpp
+    src/cputopology.h
     src/sevenzcheck.cpp
     src/sevenzcheck.h
     src/viewermodel.cpp

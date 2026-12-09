@@ -3,7 +3,7 @@
 #include <QImage>
 #include <QQuickRhiItem>
 
-#include "gpuscale.h"
+#include "canvassource.h"
 #include "gpuscale.h"
 
 // ══ GPU 缩放渲染组件（QML 可用）════════════════════════════════════════════
@@ -39,6 +39,15 @@ class GpuScalerItem : public QQuickRhiItem
 {
     Q_OBJECT
 
+public:
+    //   画布模式下"这一帧要画的一条"（从模型那份留存清单现取；不改模型状态）
+    struct Snapshot {
+        QImage image;
+        QRect  srcRect;
+        QRect  dstRect;
+        qreal  scale = 1.0;
+    };
+
     // 源图（C++ 与 **QML 绑定**都可用；QImage 隐式共享，零拷贝）
     Q_PROPERTY(QImage sourceImage READ sourceImage WRITE setSourceImage NOTIFY sourceChanged)
     Q_PROPERTY(QSize viewport READ viewport WRITE setViewport NOTIFY viewportChanged)
@@ -46,6 +55,24 @@ class GpuScalerItem : public QQuickRhiItem
     Q_PROPERTY(qreal panX READ panX WRITE setPanX NOTIFY panChanged)
     Q_PROPERTY(qreal panY READ panY WRITE setPanY NOTIFY panChanged)
     Q_PROPERTY(bool autoSize READ autoSize WRITE setAutoSize NOTIFY autoSizeChanged)
+
+    // ── 条漫：一张图 = 「源矩形 → 目标矩形」（用户 2026-12-09 定的算法）──
+    //   模型侧由 (index, offset, 缩放) 算出这三个数（**全部是物理像素/源像素**，
+    //   不含 dpr 换算），这里只把它们交给缩放管线：
+    //     · `scale`    = **屏幕物理宽 × 倍率 / 源宽**（默认满宽 = 1；原图 7000、屏宽 3840、
+    //                    倍率 0.5 ⇒ 3840×0.5/7000）。它是"物理像素 / 源像素"。
+    //     · `srcRect`  = 要取的源像素矩形（已裁到屏幕可见那一段）。
+    //     · `dstRect`  = 落到渲染目标（= 整个窗口/颜色缓冲）的哪几行哪几列（物理像素）。
+    //   项的矩形固定 = 窗口（用户 2026-12-09："整个窗口区域都是你可渲染范围"），
+    //   滚动只改这几个数，不改几何。
+    Q_PROPERTY(qreal scale READ scale WRITE setScale NOTIFY placementChanged)
+    Q_PROPERTY(QRect srcRect READ srcRect WRITE setSrcRect NOTIFY placementChanged)
+    Q_PROPERTY(QRect dstRect READ dstRect WRITE setDstRect NOTIFY placementChanged)
+    //   ★ 保留模式组件（用户 2026-12-09）：一个铺满窗口的项，照着模型那份**留存的**
+    //     "画面上的每张图"整份重画（一次清屏 + 每张一次 draw）。
+    //     `source` 实现 `app::CanvasSource`；它发 `surfacesChanged` 时本项重画。
+    Q_PROPERTY(QObject *canvasSource READ canvasSource WRITE setCanvasSource NOTIFY canvasSourceChanged)
+    Q_PROPERTY(bool placementMode READ placementMode WRITE setPlacementMode NOTIFY placementModeChanged)
 
     // ── 算法（**唯一**的画质参数；键串与 `gpuscale::algorithmKey()` 同源）──
     Q_PROPERTY(QString algorithm READ algorithm WRITE setAlgorithm NOTIFY paramsChanged)
@@ -74,6 +101,17 @@ public:
     bool autoSize() const { return m_autoSize; }
     void setAutoSize(bool on);
 
+    QObject *canvasSource() const { return m_sourceObj; }
+    void setCanvasSource(QObject *o);
+    bool placementMode() const { return m_placementMode; }
+    void setPlacementMode(bool on);
+    qreal scale() const { return m_scale; }
+    void setScale(qreal v);
+    QRect srcRect() const { return m_srcRect; }
+    void setSrcRect(const QRect &r);
+    QRect dstRect() const { return m_dstRect; }
+    void setDstRect(const QRect &r);
+
     // ── 算法（唯一画质参数）──
     gpuscale::Params params() const;
     void setParams(const gpuscale::Params &p);
@@ -86,6 +124,9 @@ public:
 
     // 当前渲染计划（渲染线程在 synchronize() 里读；纯派生值）
     gpuscale::Plan plan() const { return m_plan; }
+    //   画布模式：这一帧要画的 N 条（图 + 三个数）与它们的计划（缺图那条计划无效）
+    QVector<Snapshot> surfaces() const { return m_surf; }
+    QVector<gpuscale::Plan> plans() const { return m_plans; }
     void setPlanForTest(const gpuscale::Plan &p) { m_plan = p; }
 
     // ── 便利入口（QML 可调）──
@@ -96,6 +137,9 @@ Q_SIGNALS:
     void zoomChanged();
     void panChanged();
     void autoSizeChanged();
+    void placementModeChanged();
+    void canvasSourceChanged();
+    void placementChanged();
     void paramsChanged();
     void sourceChanged();
     void targetSizeChanged();
@@ -118,6 +162,16 @@ private:
     qreal m_panX = 0.0;
     qreal m_panY = 0.0;
     bool m_autoSize = true;
+    QObject *m_sourceObj = nullptr;
+    QMetaObject::Connection m_sourceConn;
+
+    QVector<Snapshot> m_surf;                 // 这一帧要画的（从 canvasSource 现取）
+    QVector<gpuscale::Plan> m_plans;          // 与 m_surf 一一对应（缺图那条无效）
+    bool m_canvasMode = false;
+    bool m_placementMode = false;
+    qreal m_scale = 1.0;
+    QRect m_srcRect;
+    QRect m_dstRect;
 
     gpuscale::Params m_params;
     gpuscale::Plan m_plan;
@@ -125,4 +179,7 @@ private:
     bool m_inUpdate = false;
 
     friend class GpuScalerRenderer;
+
+public Q_SLOTS:
+    void markDirty() { updatePlan(); }     // 模型说清单变了 ⇒ 重算 + 标脏
 };

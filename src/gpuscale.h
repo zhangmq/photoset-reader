@@ -108,8 +108,30 @@ struct Plan {
     Params params;
     QSize src;                       // 源图像素尺寸
     QSize full;                      // 完整缩放后尺寸（scale = src/full）
-    QSize dst;                       // 本次渲染尺寸 = min(full - off, 视口)
-    int   offX = 0, offY = 0;        // 可见窗口在 full 中的起点（输出像素）
+    QSize dst;                       // 本次渲染尺寸 = min(full - off, 视口)，窗口模式下 = 视口
+    //   这一张画在渲染目标的**哪一块**（物理像素，左闭右开）—— 就是用户说的"目标矩形"。
+    //   空 = 整块 dst（页模式的单张路径）。多头共用一个目标时（双幅并排 / 条漫列居中），
+    //   末端那一趟用它设 viewport：矩形外根本不会被光栅化（不是裁剪，是"画在哪"）。
+    QRect dstRect;
+    // 可见窗口在 full 中的起点（输出像素）。
+    //   ★ 窗口模式下 **offY 可以是负数**（图的顶边在渲染目标内部）⇒ 末端 V 趟把
+    //     `条目行 = 输出行 + offY` 落在 [0, full) 之外的像素 discard 掉。页模式下
+    //     offY ≥ 0 且 offY + dst.h ≤ full.h，那条判断永不成立（行为与以前逐字相同）。
+    int   offX = 0, offY = 0;
+    // ── 源行带：只有 [srcBandY, srcBandY + srcBandH) 这些**源行**参与本次渲染 ──
+    //   ★ 2026-12-09 用户："落到屏幕上的像素最多只有屏幕像素所对应的显存"。
+    //     中间纹理（线性化 / H 趟 / AR min-max）以前按**整幅源高**分配：
+    //     一条 800×12000 的条漫切片在 3840 宽的窗口下要 3840×12000×8B×3 ≈ 1.1 GB，
+    //     而真正会落到屏幕上的只有窗口那一段。带 = 可见输出行对应的源行 + 核支撑 + 余量。
+    //   ⇒ 好性质：**每个槽位只为自己真正露出的那一段付显存**，
+    //     所以"所有槽位加起来"就是一块屏幕（不需要共享池）。
+    //   派生值，但只在这里算一次（单一事实源）；页模式同样受益（放大到 8× 时）。
+    int   srcBandY = 0;              // 行带起点（源行）
+    int   srcBandH = 0;              // 行带行数（0 = 整幅）
+    // 目标矩形在渲染目标里的**行**范围（设备像素，左闭右开）。
+    //   由 `ImagePlacement::dstRect` 给出；页模式 = [0, dst.height())（= 整块都画）。
+    //   shader 用它把"目标矩形以外"的像素丢弃 —— 相邻条目的源矩形被裁到可见部分后，
+    //   谁也不许画到别人那一行上去（否则后画的槽位会盖住前一条）。
     int   filterIdx = 0;             // 0=lanczos 1=box 2=mitchell 3=nearest
     int   lobes = 3;
     float mB = 1.0f / 3.0f;
@@ -120,7 +142,9 @@ struct Plan {
     bool  useAR = false;             // quality == Best（三附件 H 趟 + V 趟钳位）
     bool  useLinearize = true;       // mode == Nearest 时为 false（像素完美：不来回转换色彩空间）
 
-    bool valid() const { return !src.isEmpty() && !dst.isEmpty() && !full.isEmpty(); }
+    //   目标矩形为空 = 这一张没有可画的地方（没有图 / 没有可见段）⇒ 不是有效计划
+    bool valid() const { return !src.isEmpty() && !dst.isEmpty() && !full.isEmpty()
+                                && !dstRect.isEmpty(); }
     bool operator==(const Plan &o) const;
     bool operator!=(const Plan &o) const { return !(*this == o); }
 };
@@ -129,9 +153,38 @@ struct Plan {
 Plan makePlan(const QSize &src, const QSize &viewport, qreal zoom,
               qreal panX, qreal panY, const Params &p);
 
+// ── 一次渲染 = 「源矩形 → 目标矩形」（用户 2026-12-09 定的算法）──────────────
+//
+//   用户原话："正确的算法是：1. 基于 index、offset 和当前缩放算落到屏幕的每张图的缩放、
+//   原图 rect 和目标 rect；2. 将原图 rect 的内容按照缩放算法输出，映射到目标 rect。"
+//
+//   ★ 命名：就叫 **ImagePlacement**（"一张图落在哪" = 缩放 + 原图矩形 + 目标矩形）。
+//     **不要**用 tile —— 项目里 tile 指"巨幅图分块渲染"，是**非目标**；
+//     也不要用 slice（那是造出来的词，用户不认识）。
+//
+//   ⇒ **几何归模型**：由 (index, offset, 缩放) 算出每个可见条目的三样东西；
+//     **渲染只认这三样**：源矩形里的内容按算法重采样，落进目标矩形。
+//   `ImagePlacement` 就是这三个数（渲染侧不再出现 zoom / pan / "窗口模式" 这类说法）。
+//   用户给的口径（webtoon）：`scale` 是**相对屏幕宽度**算的，单位一律**屏幕物理像素** ——
+//   原图宽 7000、屏宽（物理）3840、倍率 0.5 ⇒ scale = 3840 × 0.5 / 7000 = 0.2743，
+//   即"每个源像素占多少屏幕物理像素"。目标矩形的高 = srcRect.h × scale。
+struct ImagePlacement {
+    QRect  srcRect;      // 源像素矩形：要取的那一块（**已裁到可见部分**，整数边界）
+    QRect  dstRect;      // **渲染目标坐标**（设备像素，左闭右开）：落到哪几行/哪几列
+    qreal  scale = 1.0;  // 源→目标缩放（设备像素 / 源像素，两轴一致）
+    bool valid() const { return !srcRect.isEmpty() && !dstRect.isEmpty() && scale > 0; }
+};
+
+// `targetSize` = 渲染目标（QQuickRhiItem 的颜色缓冲 / 离屏纹理）尺寸。
+//   dst = targetSize（**整块**都是可渲染范围）；可见性由 `dstRect` + shader 的 discard 表达。
+//   行带 = `srcRect` 的行（+ 核支撑余量）⇒ 中间纹理只按这一条带分配（见 Plan::srcBandY）。
+Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const ImagePlacement &im,
+                   const Params &p);
+
 // ── 每趟的 uniform（**单一事实源**：产品管线与离屏自检都用这一个）──────────
 //   与 shader 的 std140 块一致：p0=(filter,axis,outN,inN) p1=(fscale,radius,encode,lobes)
-//   p2=(mitchellB,mitchellC,antiring,outOffset) p3=(flipY,axisSize,0,0)
+//   p2=(mitchellB,mitchellC,antiring,outOffset) p3=(flipY,axisSize,-,-)
+//   p4=(rowOff,rowSpan,texN,-) ← 源行带
 //
 //   ★ flipY / axisSize 是**跨后端朝向**的关键（有证据，不是猜的）：
 //     我们的管线把「图像第 0 行」写进**纹理行 0**（QImage 原样上传 + 用 gl_FragCoord 推索引），
@@ -146,11 +199,24 @@ struct PassUniforms {
     float fscale = 1, radius = 1, encode = 0, lobes = 3;
     float mB = 1.0f / 3.0f, mC = 1.0f / 3.0f, antiring = 0, outOffset = 0;
     float flipY = 0, axisSize = 0;
-    void pack(float out[16]) const;
+    //   ★ p4 = 源行带（2026-12-09）：本趟在**源行**方向的坐标换算。
+    //     线性化 / 水平趟：`uv.y = (rowOff + vUv.y * rowSpan) / texN`
+    //     垂直趟：        `uv.y = (k - rowOff + 0.5) / texN`（k = 绝对源行索引）
+    //   线性化通路把行带也做成了纹理 ⇒ `rowOff = 0, texN = 带高`（1:1）；
+    //   像素完美通路（不线性化）直接采样源纹理 ⇒ `rowOff = bandY, texN = 源高`。
+    float rowOff = 0, rowSpan = 1, texN = 1;
+    //   ★ p5 = **目标矩形**（归一化到渲染目标：x0,y0,x1,y1）。顶点 shader 用它把四边形
+    //     铺成"这一张该占的那块"⇒ 矩形外的像素不被光栅化（不用 discard / scissor）。
+    float rectX0 = 0, rectY0 = 0, rectX1 = 1, rectY1 = 1;
+    void pack(float out[24]) const;
 };
 
 // pass: 0 = 线性化、1 = 水平趟、2 = 垂直趟（与 Pipeline::render 的趟序一致）
-PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY);
+//   ★ `linTexH` / `hTexH` = 中间纹理**实际分配**的高度（管线里只增不减，见 growOrKeep）。
+//     归一化必须按它们，而不是按 `plan.srcBandH` —— 按行带归一化会把画面**纵向拉伸**
+//     （2026-12-09 用户报的"缩放不对"正是这条）。
+PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY, int linTexH, int hTexH,
+                             int linTexW, int hTexW);
 
 // ── 抽头边界（lo/hi）**由 CPU 算好**，GPU 只读 ─────────────────────────────
 //   ★ 为什么不能让 shader 自己算（2026-10-12 真机实测，NVIDIA 615.78.08）：
@@ -191,6 +257,17 @@ public:
     bool render(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const Plan &plan,
                 QRhiRenderTarget *finalRT = nullptr, QRhiReadbackResult *readback = nullptr);
 
+    // ── 保留模式组件的两段式（2026-12-09）：N 张图先各跑 线性化+H，再一次 pass 全画 ──
+    //   `prepare()` 不收 finalRT：目标由调用方 begin（这样 N 张只清一次屏）。
+    bool prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const Plan &plan,
+                 QRhiRenderPassDescriptor *finalRp);
+    //   末端那趟：四边形按 `Plan::dstRect` 铺（见顶点 shader），viewport = 整个渲染目标。
+    void drawFinal(QRhiCommandBuffer *cb);
+
+    //   把渲染目标清成**全透明**（预乘 0,0,0,0）。没有内容可画时必须调它 ——
+    //   否则颜色缓冲里留着上一帧（条漫的整窗项叠在一起就是鬼影）。
+    void clear(QRhiCommandBuffer *cb, QRhiRenderTarget *rt);
+
     QRhiTexture *outputTexture() const { return m_outTex; }
     QRhiRenderTarget *outputRenderTarget() const { return m_rtOut; }
     QSize outputSize() const { return m_outSize; }
@@ -223,7 +300,8 @@ private:
     QString m_err;        // 致命（构造/资源创建）
     QString m_lastErr;    // 最近一次 render 的错误（每次 render 清空）
     QString m_passLog;
-    float m_uboScratch[16] = {};
+    float m_uboScratch[24] = {};
+    bool  m_lastAr = false;       // 最近一次 prepare 的算法是否带 anti-ringing（drawFinal 用）
 
     // shader（qsb 烘焙产物，编译期进资源）与管线
     QShader m_vs, m_fsLin, m_fsRes, m_fsArH, m_fsArV;
@@ -267,6 +345,7 @@ private:
     QImage m_src;
     QSize m_srcSize;
     quint64 m_srcGen = 0;
+    QRhiTexture::Format m_srcFmt = QRhiTexture::RGBA8;
     quint64 m_uploadedGen = ~0ull;
 
     QRhiTexture *m_linTex = nullptr;

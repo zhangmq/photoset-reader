@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdio>
 
 namespace gpuscale {
 namespace {
@@ -135,31 +137,27 @@ QPointF panForAnchoredZoom(const QSize &src, const QSize &viewport,
                    qBound(qreal(0), cy - anchorY, slackY));
 }
 
-Plan makePlan(const QSize &src, const QSize &viewport, qreal zoom,
-              qreal panX, qreal panY, const Params &p)
+namespace {
+
+// 几何（full / dst / off）+ 算法 → 完整计划。
+//   ★ **核参数只有这一份**（fscale / radius / filterIdx / AR / linearize）：页模式与
+//     窗口模式两个入口都从这里出去，避免"两份 makePlan 慢慢分叉"。
+//   `off` 可以是负数（窗口模式），语义见 gpuscale.h 的 makeWindowPlan。
+//   `bandY/bandH` = 调用方**语义上**要的源行带（0/≤0 ⇒ 由 offY+dst 推）。
+//   核支撑余量与夹取在这里统一加 —— 只有这一处，别在别处再算一遍。
+Plan planCore(const QSize &src, const QSize &full, const QSize &dst, int offX, int offY,
+              int bandY, int bandH, const Params &p)
 {
     Plan pl;
     pl.params = p;
     pl.src = src;
-    if (src.isEmpty())
-        return pl;
-
-    const QSize vs = QSize(std::max(1, viewport.width()), std::max(1, viewport.height()));
-    if (!(zoom > 0))
-        zoom = 1.0;
-    pl.full = clampPositive(QSize(qRound(src.width() * zoom), qRound(src.height() * zoom)));
-
-    // 可见窗口：图像比视口小 → 全幅；否则 = 视口大小，起点由 pan 决定（夹在合法范围内）
-    const int dw = std::min(pl.full.width(), vs.width());
-    const int dh = std::min(pl.full.height(), vs.height());
-    pl.dst = QSize(dw, dh);
-    pl.offX = (pl.full.width()  <= vs.width())  ? 0
-              : qBound(0, qRound(panX), pl.full.width() - dw);
-    pl.offY = (pl.full.height() <= vs.height()) ? 0
-              : qBound(0, qRound(panY), pl.full.height() - dh);
+    pl.full = clampPositive(full);
+    pl.dst = clampPositive(dst);
+    pl.offX = offX;
+    pl.offY = offY;
 
     // 核宽：fscale = max(1, scale)（放大时不夹会把核拉宽 —— 12 号调研的坑）
-    //   缩放比一律由**完整输出尺寸** full 决定，pan 不许改变采样
+    //   缩放比一律由**完整输出尺寸** full 决定，off 不许改变采样
     pl.fscaleX = std::max(1.0f, float(src.width()) / float(pl.full.width()));
     pl.fscaleY = std::max(1.0f, float(src.height()) / float(pl.full.height()));
 
@@ -181,7 +179,136 @@ Plan makePlan(const QSize &src, const QSize &viewport, qreal zoom,
         pl.radiusX = ks.support * pl.fscaleX;
         pl.radiusY = ks.support * pl.fscaleY;
     }
+
+    // ── 源行带：只把"会真正落到 dst 里的输出行"对应的源行纳入本次渲染 ──
+    //   （调用方没给（bandH<=0）就自己按可见输出区间推 —— 页模式走这条）
+    //   ★ 2026-12-09（用户："落到屏幕上的像素最多只有屏幕像素所对应的显存"）：
+    //     中间纹理按整幅源高分配是**错的** —— 一条 12000 行高的条漫切片，屏幕上只露
+    //     2160 行，另外 9840 行的中间结果没人看。这里把范围压到"可见 + 核支撑 + 2 行余量"。
+    //   · 窗口模式下窗口外的那一段不需要（i0/i1 夹在 full 之内）；
+    //   · 页模式放大到 8× 时同样受益（full 可能几万像素高，可见只有一屏）。
+    {
+        const int i0 = std::max(offY, 0);
+        const int i1 = std::min(offY + pl.dst.height(), pl.full.height()) - 1;
+        if (bandH > 0) {
+            //   调用方给了语义上的源矩形（Tile）：加核支撑余量后夹进源
+            const double rad = double(pl.radiusY);
+            int a = bandY - int(std::ceil(rad)) - 2;
+            int b = bandY + bandH - 1 + int(std::ceil(rad)) + 2;
+            a = std::clamp(a, 0, src.height() - 1);
+            b = std::clamp(b, a, src.height() - 1);
+            pl.srcBandY = a;
+            pl.srcBandH = b - a + 1;
+        } else if (i1 < i0) {
+            //   整条都在窗口外（窗口模式的相邻槽位）⇒ 留一行，全部由 shader discard
+            pl.srcBandY = 0;
+            pl.srcBandH = 1;
+        } else {
+            const double scale = double(src.height()) / double(pl.full.height());
+            const double rad = double(pl.radiusY);
+            const double c0 = (i0 + 0.5) * scale - 0.5;
+            const double c1 = (i1 + 0.5) * scale - 0.5;
+            int a = int(std::floor(c0 - rad)) - 2;      // -2 = 核边界 + 取整余量
+            int b = int(std::ceil(c1 + rad)) + 2;
+            a = std::clamp(a, 0, src.height() - 1);
+            b = std::clamp(b, a, src.height() - 1);
+            pl.srcBandY = a;
+            pl.srcBandH = b - a + 1;
+        }
+    }
     return pl;
+}
+
+QSize fullFor(const QSize &src, qreal zoom)
+{
+    if (!(zoom > 0))
+        zoom = 1.0;
+    return QSize(qRound(src.width() * zoom), qRound(src.height() * zoom));
+}
+
+// 中间纹理的**行带高度**策略（2026-12-09）：只增不减，需求缩到一半以下才缩。
+//   带高随滚动 / 换条 / 换缩放变化，每帧重建纹理 = 每帧一次显存分配 + FBO 重建 = 掉帧。
+//
+//   ★★ **只有高度可以被过分配，宽度绝对不行**（2026-12-09 的教训）：
+//     纹理比"本趟要用的宽"更大时，shader 里按**源宽**归一化的 `uv.x` 就会取到错的列
+//     ⇒ 画面被**横向拉伸**（换一张更窄的图时最明显）。换图本来就要重建纹理，
+//     所以宽度一律精确；行带高度是唯一会频繁变化的那一维。
+int growBandHeight(int have, int want)
+{
+    if (want <= 0)
+        return have > 0 ? have : 1;
+    if (have <= 0 || want > have)
+        return want;                           // 长到需求
+    //   需求比现有小：缩得不多就复用（避免每帧重建）
+    return (qint64(want) * 2 >= qint64(have)) ? have : want;
+}
+
+QSize viewportAtLeast1(const QSize &viewport)
+{
+    return QSize(std::max(1, viewport.width()), std::max(1, viewport.height()));
+}
+
+} // namespace
+
+Plan makePlan(const QSize &src, const QSize &viewport, qreal zoom,
+              qreal panX, qreal panY, const Params &p)
+{
+    Plan pl;
+    pl.params = p;
+    pl.src = src;
+    if (src.isEmpty())
+        return pl;
+
+    const QSize vs = viewportAtLeast1(viewport);
+    pl.full = clampPositive(fullFor(src, zoom));
+
+    // 可见窗口：图像比视口小 → 全幅；否则 = 视口大小，起点由 pan 决定（夹在合法范围内）
+    const int dw = std::min(pl.full.width(), vs.width());
+    const int dh = std::min(pl.full.height(), vs.height());
+    pl.dst = QSize(dw, dh);
+    pl.offX = (pl.full.width()  <= vs.width())  ? 0
+              : qBound(0, qRound(panX), pl.full.width() - dw);
+    pl.offY = (pl.full.height() <= vs.height()) ? 0
+              : qBound(0, qRound(panY), pl.full.height() - dh);
+    Plan out = planCore(src, pl.full, pl.dst, pl.offX, pl.offY, 0, 0, p);
+    out.dstRect = QRect(0, 0, out.dst.width(), out.dst.height());   // 整块
+    return out;
+}
+
+// ── 一次渲染 = 「源矩形 → 目标矩形」（用户 2026-12-09 的算法）──────────────
+//   用户给的口径：webtoon 的缩放**基于屏幕宽度**（默认满宽 = 1）；原图 7000、屏宽（物理）
+//   3840、倍率 0.5 ⇒ `scale = 3840 × 0.5 / 7000`（物理像素/源像素）。
+//   模型据此算出每张图的 (scale, srcRect, dstRect)，渲染侧只做"源矩形 → 目标矩形"。
+Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const ImagePlacement &im,
+                   const Params &p)
+{
+    const QSize target = viewportAtLeast1(targetSize);
+    if (srcSize.isEmpty() || !im.valid()) {
+        //   没有源图 / 没有可见矩形：颜色缓冲尺寸照旧定成目标尺寸（不重建），
+        //   但**必须真跑一趟**（哪怕全丢弃）—— 否则颜色缓冲里留着上一帧的像素（残影）。
+        //   ⇒ full 给 1×1、目标矩形行范围给空 ⇒ 末端 V 趟每个像素都 discard，
+        //     只留下清屏色（全透明）。
+        if (srcSize.isEmpty()) {
+            Plan pl;
+            pl.params = p;
+            pl.dst = target;
+            return pl;
+        }
+        //   full 用 1:1（= srcSize）而不是 1×1：1×1 会让 scale=源高 ⇒ 核半径几千像素
+        //   ⇒ 行带被撑成整幅（白白分配）。1:1 时核半径只有 3，带只有几行。
+        Plan out = planCore(srcSize, srcSize, target, 0, 0, 0, 1, p);
+        return out;
+    }
+    const QSize full = clampPositive(
+        QSize(qRound(srcSize.width() * im.scale), qRound(srcSize.height() * im.scale)));
+    //   目标行 r 对应的 **full（整幅缩放后）行** = r + (源矩形顶对应的 full 行 − 目标矩形顶)
+    //   这样 shader 里 `i = r + off` 仍然只有一种含义（full 行），图像范围判断不用改。
+    const int srcTopFull = qRound(im.srcRect.top() * im.scale);
+    const int srcLeftFull = qRound(im.srcRect.left() * im.scale);
+    Plan out = planCore(srcSize, full, target, srcLeftFull - im.dstRect.left(),
+                        srcTopFull - im.dstRect.top(), im.srcRect.top(), im.srcRect.height(), p);
+    out.dstRect = im.dstRect;        // 画在目标的这一块（末端那趟用它设 viewport）
+    return out;
 }
 
 bool Plan::operator==(const Plan &o) const
@@ -233,17 +360,20 @@ QByteArray tapBoundsBytes(int srcN, int fullN, int startOut, int count,
 
 // ── Pipeline ─────────────────────────────────────────────────────────
 
-void PassUniforms::pack(float out[16]) const
+void PassUniforms::pack(float out[24]) const
 {
-    // 与 shader 的 std140 块一致：4 × vec4（p0..p2 有用，p3 保留）
-    const float v[16] = { filter, axis, outN, inN,
+    // 与 shader 的 std140 块一致：6 × vec4（p0..p5）
+    const float v[24] = { filter, axis, outN, inN,
                           fscale, radius, encode, lobes,
                           mB, mC, antiring, outOffset,
-                          flipY, axisSize, 0, 0 };
+                          flipY, axisSize, 0, 0,
+                          rowOff, rowSpan, texN, 0,
+                          rectX0, rectY0, rectX1, rectY1 };
     std::memcpy(out, v, sizeof(v));
 }
 
-PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY)
+PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY, int linTexH, int hTexH,
+                             int linTexW, int hTexW)
 {
     PassUniforms u;
     u.filter = float(plan.filterIdx);
@@ -251,7 +381,12 @@ PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY)
     u.mB = plan.mB;
     u.mC = plan.mC;
     u.flipY = flipY ? 1.0f : 0.0f;
-    if (pass == 1) {              // 水平趟：沿轴 = 宽
+    if (pass == 0) {              // 线性化趟：读整幅源、写**行带**
+        //   `uv.y = (srcBandY + vUv.y * bandH) / srcH` —— 第 r 行 = 源第 bandY+r 行
+        u.rowOff = float(plan.srcBandY);
+        u.rowSpan = float(plan.srcBandH);
+        u.texN = float(plan.src.height());
+    } else if (pass == 1) {       // 水平趟：沿轴 = 宽；纹理行 = 行带行
         u.axis = 0.0f;
         u.outN = float(plan.full.width());
         u.inN = float(plan.src.width());
@@ -261,7 +396,24 @@ PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY)
         u.encode = 0.0f;
         u.antiring = plan.antiring;
         u.outOffset = float(plan.offX);
+        //   线性化纹理**只装行带** ⇒ 第 r 行就是带的第 r 行；像素完美通路直接采样源纹理。
+        //   ★ 归一化一律按**纹理实际分配的高度**（只增不减，见 growOrKeep）：
+        //     按行带高度归一化会把画面**纵向拉伸**（2026-12-09 "缩放不对"的根因）。
+        u.rowOff = plan.useLinearize ? 0.0f : float(plan.srcBandY);
+        u.rowSpan = float(plan.srcBandH);
+        u.texN = plan.useLinearize ? float(linTexH) : float(plan.src.height());
     } else if (pass == 2) {       // 垂直趟：沿轴 = 高，回编码 + anti-ringing 钳位
+        //   输入是**行带**纹理：绝对源行 k → 带内行 (k - bandY)，按**纹理高**归一化
+        u.rowOff = float(plan.srcBandY);
+        u.rowSpan = float(plan.srcBandH);
+        u.texN = float(hTexH > 0 ? hTexH : std::max(1, plan.srcBandH));
+        //   目标矩形（归一化）——四边形就铺这一块
+        if (!plan.dstRect.isEmpty() && plan.dst.width() > 0 && plan.dst.height() > 0) {
+            u.rectX0 = float(plan.dstRect.left()) / float(plan.dst.width());
+            u.rectY0 = float(plan.dstRect.top()) / float(plan.dst.height());
+            u.rectX1 = float(plan.dstRect.right() + 1) / float(plan.dst.width());
+            u.rectY1 = float(plan.dstRect.bottom() + 1) / float(plan.dst.height());
+        }
         u.axis = 1.0f;
         u.axisSize = float(plan.dst.height());
         u.outN = float(plan.full.height());
@@ -319,7 +471,7 @@ Pipeline::Pipeline(QRhi *rhi)
     m_vbufPending = true;
 
     auto makeUbo = [this](const char *name) {
-        QRhiBuffer *b = m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64);
+        QRhiBuffer *b = m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 96);
         b->setName(QByteArray(name));
         if (!b->create()) {
             delete b;
@@ -473,16 +625,26 @@ void Pipeline::setSourceImage(const QImage &img)
         ++m_srcGen;
         return;
     }
-    // 统一成 **RGBA8888 预乘**（2026-12-05）：① QRhiTexture 的 RGBA8 上传要求格式匹配；
-    //   ② Qt 场景图要求**预乘 alpha**（`qquickrhiitem.cpp` 文档原文），且缩放/滤波在预乘空间
-    //   才不会有透明边缘的黑边/亮边。无 alpha 的图转换后 alpha 恒为 255，等价于原来的行为。
-    const QImage conv = (img.format() == QImage::Format_RGBA8888_Premultiplied)
-                            ? img
-                            : img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-    if (conv.size() == m_srcSize && conv.constBits() == m_src.constBits())
-        return;   // 同一个缓冲区（隐式共享）→ 不必重传
+    // 纹理格式跟图的内存布局对齐（2026-12-09）：
+    //   · `Format_RGB32`（照片/漫画解码出来的常态）= 小端 BGRA 字节序 ⇒ **BGRA8 直传**；
+    //   · 其余（预乘 RGBA / 需要预乘的带 alpha 图）⇒ RGBA8。
+    //   两者都是"按 QImage 的字节原样上传"，不做逐像素转换（场景图要的是预乘，见
+    //   `GpuScalerItem::setSourceImage`：有 alpha 的图在那里已经转好了）。
+    const QRhiTexture::Format want = (img.format() == QImage::Format_RGB32)
+                                         ? QRhiTexture::BGRA8 : QRhiTexture::RGBA8;
+    //   万一某个后端不支持 BGRA8：退回预乘 RGBA8（罕见；转一次，之后照旧）
+    QImage conv = img;
+    QRhiTexture::Format fmt = want;
+    if (fmt == QRhiTexture::BGRA8 && !m_rhi->isTextureFormatSupported(fmt)) {
+        fmt = QRhiTexture::RGBA8;
+        conv = img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    }
+    if (conv.size() == m_srcSize && conv.constBits() == m_src.constBits()
+        && fmt == m_srcFmt)
+        return;   // 同一个缓冲区（隐式共享）+ 同一格式 → 不必重传
     m_src = conv;
     m_srcSize = conv.size();
+    m_srcFmt = fmt;
     ++m_srcGen;
 }
 
@@ -490,13 +652,13 @@ bool Pipeline::ensureSource(QRhiResourceUpdateBatch *rub)
 {
     if (m_src.isNull() || m_srcSize.isEmpty())
         return false;
-    if (!m_srcTex || m_srcTexSize != m_srcSize) {
+    if (!m_srcTex || m_srcTexSize != m_srcSize || m_srcTex->format() != m_srcFmt) {
         if (m_srcTex) { m_srcTex->destroy(); delete m_srcTex; m_srcTex = nullptr; }
         //   ★ 诊断（`--log-level debug`）：新纹理 = VRAM 分配，一张 2900×2200 就是 25 MB；
         //     条漫里同时挂着 3~4 块 ⇒ 上传/分配那一下就是"滚着滚着卡一下"（2026-12-09 实测）。
         QElapsedTimer texClock;
         texClock.start();
-        m_srcTex = m_rhi->newTexture(QRhiTexture::RGBA8, m_srcSize, 1, QRhiTexture::UsedAsTransferSource);
+        m_srcTex = m_rhi->newTexture(m_srcFmt, m_srcSize, 1, QRhiTexture::UsedAsTransferSource);
         m_srcTex->setName(QByteArrayLiteral("gpuscale.src"));
         const bool texOk = m_srcTex->create();
         const qint64 texMs = texClock.nsecsElapsed() / 1000000;
@@ -619,8 +781,12 @@ bool Pipeline::ensureFinalPipelines(QRhiRenderPassDescriptor *rp)
 
 bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
 {
-    const QSize linSize(plan.src.width(), plan.src.height());
-    const QSize hSize(plan.dst.width(), plan.src.height());
+    //   中间纹理只覆盖**行带**：线性化 = 源宽 × 带高，H 趟 = 目标宽 × 带高。
+    //   （以前是按整幅源高分配 —— 一条 12000 行的条要 3840×12000×8×3 ≈ 1.1 GB。）
+    //   宽度 = **精确**（换图就重建），高度可以过分配（见 growBandHeight 的说明）
+    const int bandH = std::max(1, plan.srcBandH);
+    const QSize linSize(plan.src.width(), growBandHeight(m_linSize.height(), bandH));
+    const QSize hSize(plan.dst.width(), growBandHeight(m_hSize.height(), bandH));
     const QSize outSize(plan.dst);
     const bool ar = plan.useAR;
 
@@ -628,7 +794,10 @@ bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
     const bool hKeep = (hSize == m_hSize) && (ar == m_hAr) && m_hTex
                        && (ar ? (m_rtHAr != nullptr) : (m_rtH != nullptr));
     const bool outKeep = !needOwnOut || ((outSize == m_outSize) && m_outTex && m_rtOut);
-    // 抽头边界纹理：只在 (src, full, 核, nearest) 变化时重建 —— pan 不重建（边界按**完整输出**索引）
+    // 抽头边界纹理：**尺寸**只跟 dst 有关（dst.w / dst.h 个 texel 的一行），
+    //   **内容**跟 (src, full, off, 核) 有关 —— 两者必须分开对待：
+    //   条漫的窗口模式每帧只改 offY ⇒ 每帧只有**内容**变（重传 ~20 KB），
+    //   纹理对象 / SRB / 管线一律不动（那些是 QRhi 对象，每帧重建 = 白花几百 µs）。
     BoundsKey bk;
     bk.src = plan.src;
     bk.full = plan.full;
@@ -638,9 +807,23 @@ bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
     bk.filterIdx = plan.filterIdx;
     bk.lobes = plan.lobes;
     bk.nearest = !plan.useLinearize;
-    const bool boundsKeep = m_boundsValid && (bk == m_boundsKey) && m_boundsH && m_boundsV;
-    if (linKeep && hKeep && outKeep && boundsKeep)
-        return true;
+    // 纹理只按**可见窗口**大小（放大到 8× 时 full 可能几万像素，超过最大纹理尺寸）
+    const QSize boundsSizeH(qMax(1, plan.dst.width()), 1);
+    const QSize boundsSizeV(qMax(1, plan.dst.height()), 1);
+    const bool boundsSizeOk = m_boundsH && m_boundsV
+                              && m_boundsH->pixelSize() == boundsSizeH
+                              && m_boundsV->pixelSize() == boundsSizeV;
+    const bool boundsKeep = m_boundsValid && (bk == m_boundsKey) && boundsSizeOk;
+    if (linKeep && hKeep && outKeep) {
+        if (boundsKeep)
+            return true;
+        if (boundsSizeOk) {
+            // 只换了边界**内容**：记下键、标脏，render() 里重传；对象一个都不碰
+            m_boundsKey = bk;
+            m_boundsUploaded = false;
+            return true;
+        }
+    }
 
     // 纹理要换 → 引用了它们的 SRB 内容必须重建（在 ensureBindings 里）
     invalidateSrbs();
@@ -650,25 +833,36 @@ bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
         destroyH();
     if (!outKeep)
         destroyOut();
-    if (!boundsKeep) {
+    if (!boundsSizeOk) {
         destroyBounds();
-        m_boundsKey = bk;
-        m_boundsValid = true;
-        // 纹理只按**可见窗口**大小（放大到 8× 时 full 可能几万像素，超过最大纹理尺寸）
-        m_boundsH = m_rhi->newTexture(QRhiTexture::RGBA32F, QSize(qMax(1, plan.dst.width()), 1), 1);
-        m_boundsV = m_rhi->newTexture(QRhiTexture::RGBA32F, QSize(qMax(1, plan.dst.height()), 1), 1);
+        m_boundsH = m_rhi->newTexture(QRhiTexture::RGBA32F, boundsSizeH, 1);
+        m_boundsV = m_rhi->newTexture(QRhiTexture::RGBA32F, boundsSizeV, 1);
         m_boundsH->setName(QByteArrayLiteral("gpuscale.boundsH"));
         m_boundsV->setName(QByteArrayLiteral("gpuscale.boundsV"));
         if (!m_boundsH->create() || !m_boundsV->create()) {
             m_lastErr = QStringLiteral("tap-boundary texture creation failed (is RGBA32F sampling supported?)");
             return false;
         }
-        m_boundsUploaded = false;      // 内容在 render 里随 rub 上传
-        m_srbDirty = true;
+        m_srbDirty = true;             // 纹理对象换了 ⇒ SRB 绑定要重建
     }
+    m_boundsKey = bk;
+    m_boundsValid = true;
+    m_boundsUploaded = false;          // 内容在 render 里随 rub 上传
 
     if (!m_linTex) {
         m_linSize = linSize;
+        //   ★ 诊断（debug）：中间纹理的**实际**字节 = "渲染只付屏幕"这条主张的证据。
+        //     行带生效后这里应当只有"带高"，不是整幅源高。
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] targets: lin %1x%2 (%3 MB)  H %4x%5 (%6 MB ×%7)  "
+                              "band y=%8 h=%9 of src %10")
+                   .arg(linSize.width()).arg(linSize.height())
+                   .arg(double(linSize.width()) * linSize.height() * 8 / 1048576.0, 0, 'f', 1)
+                   .arg(hSize.width()).arg(hSize.height())
+                   .arg(double(hSize.width()) * hSize.height() * 8 / 1048576.0, 0, 'f', 1)
+                   .arg(ar ? 3 : 1)
+                   .arg(plan.srcBandY).arg(plan.srcBandH)
+                   .arg(plan.src.height());
         m_linTex = m_rhi->newTexture(QRhiTexture::RGBA16F, m_linSize, 1, QRhiTexture::RenderTarget);
         m_linTex->setName(QByteArrayLiteral("gpuscale.lin"));
         if (!m_linTex->create()) { m_lastErr = QStringLiteral("linearize texture creation failed"); return false; }
@@ -752,7 +946,9 @@ bool Pipeline::ensureBindings(bool useLin, QRhiRenderPassDescriptor *finalRp)
         for (const SrbSpec &s : specs) {
             s.srb->destroy();   // 复用同一对象（QRhi 文档的 reuse 约定）
             QList<QRhiShaderResourceBinding> binds;
-            binds << QRhiShaderResourceBinding::uniformBuffer(0, fs, s.ubo, 0, 64);
+            binds << QRhiShaderResourceBinding::uniformBuffer(
+                0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+                s.ubo, 0, 96);
             binds << QRhiShaderResourceBinding::sampledTexture(1, fs, s.a, m_sampler);
             if (s.bounds)
                 binds << QRhiShaderResourceBinding::sampledTexture(2, fs, s.bounds, m_sampler);
@@ -777,8 +973,23 @@ bool Pipeline::ensureBindings(bool useLin, QRhiRenderPassDescriptor *finalRp)
     return ensureFinalPipelines(finalRp);
 }
 
-bool Pipeline::render(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const Plan &plan,
-                      QRhiRenderTarget *finalRT, QRhiReadbackResult *readback)
+void Pipeline::clear(QRhiCommandBuffer *cb, QRhiRenderTarget *rt)
+{
+    if (!cb || !rt || !m_err.isEmpty())
+        return;
+    const QColor clearColor(0, 0, 0, 0);          // 预乘口径：全透明
+    const QRhiDepthStencilClearValue ds(1.0f, 0);
+    cb->beginPass(rt, clearColor, ds, nullptr);
+    cb->endPass();
+}
+
+//   ── 保留模式组件的两段式接口（2026-12-09）──────────────────────────────
+//   一个铺满窗口的组件要画 N 张图：**每张先各跑 线性化 + H 趟**（各自一趟、各自的中间纹理），
+//   然后**一次 pass 里把 N 个矩形都画出来**（清屏只发生一次 ⇒ 不会擦掉前一张）。
+//   `prepare()` = 前两趟 + 把末端 V 趟的 uniform 先推上去；`drawFinal()` = 在调用方已
+//   beginPass 的 pass 里画那 4 个顶点。
+bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const Plan &plan,
+                       QRhiRenderPassDescriptor *finalRp)
 {
     m_passLog.clear();
     m_lastErr.clear();
@@ -794,18 +1005,17 @@ bool Pipeline::render(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const
                         .arg(m_srcSize.width()).arg(m_srcSize.height());
         return false;
     }
-    if (!finalRT && plan.dst.isEmpty()) {
-        m_lastErr = QStringLiteral("offscreen output size is empty");
+    if (plan.dst.isEmpty()) {
+        m_lastErr = QStringLiteral("target size is empty");
         return false;
     }
 
-    // 目标纹理（尺寸驱动；尺寸不变则复用，不跨帧保存缩放结果，只是一帧内的工作区）
-    if (!ensureTargets(plan, finalRT == nullptr))
+    if (!ensureTargets(plan, false))          // 画布不自己建输出纹理（目标由调用方给）
         return false;
     if (!ensureSource(rub))
         return false;
-    // SRB（填好内容）→ 管线（必须带 SRB 建）；最终两趟按**实际渲染目标**的附件结构建
-    if (!ensureBindings(plan.useLinearize, finalRT ? finalRT->renderPassDescriptor() : m_tplRp8))
+    // SRB（填好内容）→ 管线（必须带 SRB 建）；末端两趟按**实际渲染目标**的附件结构建
+    if (!ensureBindings(plan.useLinearize, finalRp ? finalRp : m_tplRp8))
         return false;
     if (m_vbufPending) {
         static const float kQuad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
@@ -827,66 +1037,95 @@ bool Pipeline::render(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const
                                           0, 0, QRhiTextureSubresourceUploadDescription(vb))));
         m_boundsUploaded = true;
     }
-    if (!m_rtLin || !m_hTex || (!m_rtH && !m_rtHAr) || (!finalRT && !m_rtOut)) {
+    if (!m_rtLin || !m_hTex || (!m_rtH && !m_rtHAr)) {
         m_lastErr = QStringLiteral("render resources are incomplete");
         return false;
     }
 
     const QRhiCommandBuffer::VertexInput vi(m_vbuf, 0);
-    const QColor clear(0, 0, 0, 255);
+    const QColor clearColor(0, 0, 0, 0);      // 预乘口径：全透明
     const QRhiDepthStencilClearValue dsClear(1.0f, 0);
+    const int bandH = std::max(1, plan.srcBandH);
+    const QSize linPassSize(plan.src.width(), bandH);
+    const QSize hPassSize(plan.dst.width(), bandH);
+    const bool flipY = m_rhi->isYUpInFramebuffer();
 
-    auto pass = [&](QRhiRenderTarget *rt, QRhiGraphicsPipeline *pipe, QRhiShaderResourceBindings *srb,
-                    QRhiBuffer *ubo, const PassUniforms &u, QRhiResourceUpdateBatch *rubForPass,
-                    QRhiReadbackResult *rbAfter = nullptr) {
+    auto runPass = [&](QRhiRenderTarget *rt, QRhiGraphicsPipeline *pipe,
+                       QRhiShaderResourceBindings *srb, QRhiBuffer *ubo, const PassUniforms &u,
+                       QRhiResourceUpdateBatch *rubForPass, const QSize &passSize) {
         u.pack(m_uboScratch);
         QRhiResourceUpdateBatch *r = rubForPass ? rubForPass : m_rhi->nextResourceUpdateBatch();
-        r->updateDynamicBuffer(ubo, 0, 64, m_uboScratch);
-        cb->beginPass(rt, clear, dsClear, r);
+        r->updateDynamicBuffer(ubo, 0, 96, m_uboScratch);
+        cb->beginPass(rt, clearColor, dsClear, r);
         cb->setGraphicsPipeline(pipe);
         cb->setShaderResources(srb);
         cb->setVertexInput(0, 1, &vi);
-        const QSize px = rt->pixelSize();
-        cb->setViewport(QRhiViewport(0, 0, px.width(), px.height()));
+        cb->setViewport(QRhiViewport(0, 0, passSize.width(), passSize.height()));
         cb->draw(4);
-        if (rbAfter && m_outTex) {
-            QRhiResourceUpdateBatch *rbRub = m_rhi->nextResourceUpdateBatch();
-            rbRub->readBackTexture(QRhiReadbackDescription(m_outTex), rbAfter);
-            cb->endPass(rbRub);
-        } else {
-            cb->endPass();
-        }
+        cb->endPass();
     };
 
-    int nPass = 0;
     if (plan.useLinearize) {
-        PassUniforms u;
-        pass(m_rtLin, m_pLin, m_srbLin, m_uboLin, u, nPass == 0 ? rub : nullptr);
-        ++nPass;
+        PassUniforms u = passUniformsFor(plan, 0, flipY, m_linSize.height(), m_hSize.height(),
+                                           m_linSize.width(), m_hSize.width());
+        runPass(m_rtLin, m_pLin, m_srbLin, m_uboLin, u, rub, linPassSize);
+        rub = nullptr;                        // 已被上一趟消费
     }
+    const PassUniforms h = passUniformsFor(plan, 1, flipY, m_linSize.height(), m_hSize.height(),
+                                       m_linSize.width(), m_hSize.width());
+    runPass(plan.useAR ? m_rtHAr : m_rtH, plan.useAR ? m_pArH : m_pResH,
+            plan.useAR ? m_srbArH : m_srbResH, plan.useAR ? m_uboArH : m_uboResH,
+            h, rub, hPassSize);
 
-    // ② 水平趟：outN = 完整输出宽度，inN = 源宽，offset = 可见窗口起点
-    const bool flipY = m_rhi->isYUpInFramebuffer();
-    const PassUniforms h = passUniformsFor(plan, 1, flipY);
-    pass(plan.useAR ? m_rtHAr : m_rtH, plan.useAR ? m_pArH : m_pResH,
-         plan.useAR ? m_srbArH : m_srbResH, plan.useAR ? m_uboArH : m_uboResH,
-         h, nPass == 0 ? rub : nullptr);
-    ++nPass;
-
-    // ③ 垂直趟 + 回编码：outN = 完整输出高度，inN = 源高，offset = 可见窗口起点
-    const PassUniforms v = passUniformsFor(plan, 2, flipY);
-    QRhiRenderTarget *dst = finalRT ? finalRT : m_rtOut;
-    pass(dst, plan.useAR ? m_pArV : m_pResV, plan.useAR ? m_srbArV : m_srbResV,
-         plan.useAR ? m_uboArV : m_uboResV, v, nPass == 0 ? rub : nullptr, readback);
-    ++nPass;
-
-    m_passLog = QStringLiteral("%1 pass: linearize=%2 H(%3x%4) V(%5x%6) kernel=%7/radius=%8")
-                    .arg(nPass)
-                    .arg(plan.useLinearize ? QStringLiteral("yes") : QStringLiteral("skipped (nearest)"))
+    //   末端 V 趟的 uniform 现在推上去（pass 外面用 resourceUpdate 也不会被清屏影响）
+    m_lastAr = plan.useAR;
+    {
+        PassUniforms v = passUniformsFor(plan, 2, flipY, m_linSize.height(), m_hSize.height(),
+                                       m_linSize.width(), m_hSize.width());
+        v.pack(m_uboScratch);
+QRhiResourceUpdateBatch *r = m_rhi->nextResourceUpdateBatch();
+        r->updateDynamicBuffer(plan.useAR ? m_uboArV : m_uboResV, 0, 96, m_uboScratch);
+        cb->resourceUpdate(r);
+    }
+    m_passLog = QStringLiteral("prepare: lin=%1 H(%2x%3) V(%4x%5) band(y=%6 h=%7) kernel=%8")
+                    .arg(plan.useLinearize ? QStringLiteral("yes") : QStringLiteral("skip"))
                     .arg(plan.full.width()).arg(plan.full.height())
                     .arg(plan.dst.width()).arg(plan.dst.height())
-                    .arg(plan.filterIdx)
-                    .arg(double(plan.radiusX), 0, 'f', 2);
+                    .arg(plan.srcBandY).arg(plan.srcBandH).arg(plan.filterIdx);
+    return true;
+}
+
+void Pipeline::drawFinal(QRhiCommandBuffer *cb)
+{
+    const QRhiCommandBuffer::VertexInput vi(m_vbuf, 0);
+    cb->setGraphicsPipeline(m_lastAr ? m_pArV : m_pResV);
+    cb->setShaderResources(m_lastAr ? m_srbArV : m_srbResV);
+    cb->setVertexInput(0, 1, &vi);
+    cb->draw(4);
+}
+
+bool Pipeline::render(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, const Plan &plan,
+                      QRhiRenderTarget *finalRT, QRhiReadbackResult *readback)
+{
+    if (!prepare(cb, rub, plan, finalRT ? finalRT->renderPassDescriptor() : m_tplRp8))
+        return false;
+    QRhiRenderTarget *dst = finalRT ? finalRT : m_rtOut;
+    if (!dst) {
+        m_lastErr = QStringLiteral("offscreen output target missing");
+        return false;
+    }
+    const QColor clearColor(0, 0, 0, 0);
+    const QRhiDepthStencilClearValue dsClear(1.0f, 0);
+    QRhiResourceUpdateBatch *r = readback ? m_rhi->nextResourceUpdateBatch() : nullptr;
+    cb->beginPass(dst, clearColor, dsClear, nullptr);
+    cb->setViewport(QRhiViewport(0, 0, plan.dst.width(), plan.dst.height()));
+    drawFinal(cb);
+    if (readback && m_outTex) {
+        r->readBackTexture(QRhiReadbackDescription(m_outTex), readback);
+        cb->endPass(r);
+    } else {
+        cb->endPass();
+    }
     return true;
 }
 

@@ -11,7 +11,7 @@ import AppUi
 //      它是**滑动窗口** —— 向前/向后翻页时窗口跟着滑动，
 //      **两侧各分多少由机制动态决定**，不再让用户分别配"前进/后退"两个数
 //   （用户 2026-10-11：这三项从常规页拆出来独立成页）
-//   ★ 值一律**读写 ViewModel**（`ui.settingsDraft.scanHidden` / `ui.settingsDraft.recurseDepth` / `ui.settingsDraft.prefetchWindow` /
+//   ★ 值一律**读写 ViewModel**（`ui.settingsDraft.scanHidden` / `ui.settingsDraft.recurseDepth` / `ui.settingsDraft.prefetch` /
 //     `ui.settingsDraft.themeMode`）：设置是**语义状态**，单一来源在 ViewModel（本页不再存第二份占位属性）
 Item {
     id: page
@@ -43,24 +43,15 @@ Item {
             }
         }
 
-        //   ★ 预取窗口（2026-11-05 用户定）：**下拉、只给 0–8**（纯数字，含义写在描述里）。
-        //     0 = 只解当前屏；并行解码 = min(当前屏未满足数 + 预取数, 设备线程数)
-        //     ⇒ 这一项同时也是"功耗旋钮"，不需要让人填 64 那种没有意义的档位。
+        //   ★ 预取（2026-12-09 用户定）：**只有一个开关**，深度不再让用户填 ——
+        //     开着时按「翻页速度 × 单张耗时」自动算（连播顶到核数、手翻只多备一张），
+        //     关掉 = 只解当前屏。理由见 docs/design/slideshow-cache.md §15。
         SettingsRow {
-            label: qsTr("Prefetch window")
-            description: qsTr("Images decoded ahead; 0 = current screen only. Higher values raise decoding concurrency and power use")
-            DropdownButton {
-                label: String(ui.settingsDraft.prefetchWindow)
-                menuItems: [ { text: "0", selected: ui.settingsDraft.prefetchWindow === 0 },
-                             { text: "1", selected: ui.settingsDraft.prefetchWindow === 1 },
-                             { text: "2", selected: ui.settingsDraft.prefetchWindow === 2 },
-                             { text: "3", selected: ui.settingsDraft.prefetchWindow === 3 },
-                             { text: "4", selected: ui.settingsDraft.prefetchWindow === 4 },
-                             { text: "5", selected: ui.settingsDraft.prefetchWindow === 5 },
-                             { text: "6", selected: ui.settingsDraft.prefetchWindow === 6 },
-                             { text: "7", selected: ui.settingsDraft.prefetchWindow === 7 },
-                             { text: "8", selected: ui.settingsDraft.prefetchWindow === 8 } ]
-                onItemTriggered: function (i) { ui.settingsDraft.prefetchWindow = i }
+            label: qsTr("Prefetch")
+            description: qsTr("Decode ahead of the current screen; depth adapts to page-turn speed and CPU cores. Off = current screen only")
+            Switch {
+                checked: ui.settingsDraft.prefetch
+                onToggled: ui.settingsDraft.prefetch = !ui.settingsDraft.prefetch
             }
         }
 

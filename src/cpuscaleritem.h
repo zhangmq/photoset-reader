@@ -4,6 +4,7 @@
 #include <QQuickPaintedItem>
 #include <QSize>
 
+#include "canvassource.h"
 #include "gpuscale.h"
 
 #include <memory>
@@ -62,6 +63,8 @@ class CpuScalerItem : public QQuickPaintedItem
     Q_PROPERTY(qreal panX READ panX WRITE setPanX NOTIFY panChanged)
     Q_PROPERTY(qreal panY READ panY WRITE setPanY NOTIFY panChanged)
     Q_PROPERTY(bool autoSize READ autoSize WRITE setAutoSize NOTIFY autoSizeChanged)
+    //   与 `GpuScalerItem` 同一份数据来源（软件后端 / `Smooth` 的兜底路径）
+    Q_PROPERTY(QObject *canvasSource READ canvasSource WRITE setCanvasSource NOTIFY canvasSourceChanged)
 
     Q_PROPERTY(QSize targetSize READ targetSize NOTIFY targetSizeChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
@@ -84,6 +87,8 @@ public:
     qreal panY() const { return m_panY; }
     void setPanY(qreal y);
 
+    QObject *canvasSource() const { return m_sourceObj; }
+    void setCanvasSource(QObject *o);
     bool autoSize() const { return m_autoSize; }
     void setAutoSize(bool on);
 
@@ -92,12 +97,16 @@ public:
 
     void paint(QPainter *painter) override;
 
+public Q_SLOTS:
+    void markDirty() { update(); }        // 模型说清单变了 ⇒ 重画
+
 Q_SIGNALS:
     void sourceChanged();
     void viewportChanged();
     void zoomChanged();
     void panChanged();
     void autoSizeChanged();
+    void canvasSourceChanged();
     void targetSizeChanged();
     void statusChanged();
 
@@ -115,6 +124,8 @@ private:
     void updatePlan();
     void setStatus(const QString &s);
 
+    QObject *m_sourceObj = nullptr;
+    QMetaObject::Connection m_sourceConn;
     QImage m_source;
     QSize m_viewport = QSize(1, 1);
     qreal m_zoom = 1.0;

@@ -64,6 +64,11 @@ struct Loaded {
     QImage image;
     int    passwordLevel = -1;
     bool   hasBytes      = false;
+    //   ★ 预取自适应的输入（2026-12-09）：**取字节**与**解码**分开计时。
+    //     合起来 = 单张耗时 D（`prefetch::depthFor` 的入参）；分开计时是为了日志能
+    //     直接分清"读慢"还是"解慢"（容器取字节是串行的，见 slideshow-cache §15.3）。
+    qint64 readMs   = 0;
+    qint64 decodeMs = 0;
 };
 Loaded load(const Location &loc);
 

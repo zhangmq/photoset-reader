@@ -79,6 +79,17 @@ void CpuScalerItem::setAutoSize(bool on)
     updatePlan();
 }
 
+void CpuScalerItem::setCanvasSource(QObject *o)
+{
+    if (o == m_sourceObj) return;
+    if (m_sourceConn) disconnect(m_sourceConn);
+    m_sourceObj = o;
+    if (o) m_sourceConn = connect(o, SIGNAL(surfacesChanged()), this, SLOT(markDirty()),
+                                 Qt::UniqueConnection);
+    emit canvasSourceChanged();
+    update();
+}
+
 void CpuScalerItem::updatePlan()
 {
     if (m_inUpdate)
@@ -121,6 +132,24 @@ void CpuScalerItem::updatePlan()
 
 void CpuScalerItem::paint(QPainter *painter)
 {
+    //   ★ 画布模式（与 GPU 路径同一份清单）：逐条 `drawImage(目标矩形, 图, 原图矩形)`。
+    //     目标矩形是**窗口物理像素** ⇒ 除以 dpr 换成 QPainter 的逻辑像素。
+    if (m_sourceObj) {
+        auto *src = dynamic_cast<app::CanvasSource *>(m_sourceObj);
+        if (!src) return;
+        const qreal dpr = (window() ? window()->effectiveDevicePixelRatio() : 1.0);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const int n = src->surfaceCount();
+        for (int i = 0; i < n; ++i) {
+            const QImage img = src->surfaceImage(i);
+            const QRect s = src->surfaceSrcRect(i);
+            const QRect d = src->surfaceDstRect(i);
+            if (img.isNull() || s.isEmpty() || d.isEmpty()) continue;    // 缺图：跳过
+            painter->drawImage(QRectF(d.x() / dpr, d.y() / dpr, d.width() / dpr, d.height() / dpr),
+                               img, s);
+        }
+        return;
+    }
     const std::shared_ptr<const Snapshot> snap = std::atomic_load(&m_snapshot);
     if (!snap || snap->image.isNull() || !snap->plan.valid())
         return;

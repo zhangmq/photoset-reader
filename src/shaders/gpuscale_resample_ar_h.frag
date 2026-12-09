@@ -13,6 +13,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 p1;   // x=fscale y=radius z=encode(未用) w=lobes
     vec4 p2;   // x=mitchellB y=mitchellC z=antiring(未用) w=outOffset
     vec4 p3;   // x=flipY（本趟用不到：水平趟不翻）y=axisSize
+    vec4 p4;   // 源行带：uv.y=(x+vUv.y*y)/z（见 gpuscale.h 的 Plan::srcBandY）
 };
 
 layout(binding = 1) uniform sampler2D uIn;
@@ -88,8 +89,12 @@ void main()
         float w = (flt == 2) ? mitchellBC(x, B, C)
                                 : ((flt == 1) ? 1.0 : lanczosN(x, lobes));
         vec2 uv = vUv;
-        if (axis == 0) uv.x = (float(k) + 0.5) / float(inN);
-        else           uv.y = (float(k) + 0.5) / float(inN);
+        if (axis == 0) {
+            uv.x = (float(k) + 0.5) / float(inN);
+            uv.y = clamp((p4.x + vUv.y * p4.y) / p4.z, 0.0, 1.0);   // 行带
+        } else {
+            uv.y = clamp((float(k) - p4.x + 0.5) / p4.z, 0.0, 1.0);
+        }
         vec4 v4 = textureLod(uIn, uv, 0.0);
         vec3 v = v4.rgb;
         acc += v4 * w;

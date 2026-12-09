@@ -75,8 +75,10 @@ Item {
     function screenKey() {
         if (!ui.viewer) return ""
         //   再带上总数（换来源 / 扫描长进 ⇒ 进度分母变了）与语言（行文字是现拼的）
+        //   ★ 带上 `osdRevision`（2026-12-09）：OSD 的详细数据是**工作线程**读的，
+        //     读完（或"快翻/慢下来"状态变了）它 +1 ⇒ 这里比一下就知道该重建。
         return ui.viewer.cursor + "/" + ui.viewer.keyCount + "/" + ui.viewer.doublePage
-               + "/" + ui.viewer.count + "/" + Qt.locale().name
+               + "/" + ui.viewer.count + "/" + ui.viewer.osdRevision + "/" + Qt.locale().name
     }
 
     //   ★ 兜底轮询（**只在 OSD 显示期间跑**）：每 200ms 对一次"本屏起点"。
@@ -88,8 +90,16 @@ Item {
         repeat: true
         running: root.osdVisible
         onTriggered: {
-            if (ui.viewer && root.screenKey() !== root.shownKey)
+            if (!ui.viewer) return
+            //   ★ "停下来补一下"（2026-12-09）：幻灯片停了 / 条漫不滚了以后，当前屏可能
+            //     因为快翻降级而**从没派过** probe/EXIF。这里问一下，需要就强制重建一次
+            //     （`refresh()` 在 key 没变时会直接 return，所以先把 shownKey 清掉）。
+            if (ui.viewer.osdNeedsDetail()) {
+                root.shownKey = ""
                 root.refresh()
+            } else if (root.screenKey() !== root.shownKey) {
+                root.refresh()
+            }
         }
     }
 
@@ -109,6 +119,8 @@ Item {
         //   ★ 换版面：`cursor` 常常不变（同一页还是那一页），但一屏的位置数变了 ⇒ 也要重读。
         //     这一条**不看画面有没有备好**——OSD 是"我在哪一屏"的信息，不该等到解码完才更新。
         function onDoublePageChanged() { root.refresh() }
+        //   详细数据到了 ⇒ 立刻补上（不等 200 ms 兜底轮询）
+        function onOsdDetailReady() { root.shownKey = ""; root.refresh() }
     }
 
     implicitHeight: cols.height
