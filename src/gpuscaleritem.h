@@ -43,6 +43,7 @@ public:
     //   画布模式下"这一帧要画的一条"（从模型那份留存清单现取；不改模型状态）
     struct Snapshot {
         QImage image;
+        QSize  srcSize;      // 源尺寸（扫描期已知；图可能是小占位）
         QRect  srcRect;
         QRect  dstRect;
         qreal  scale = 1.0;

@@ -2,6 +2,7 @@
 
 #include <QImage>
 #include <QRect>
+#include <QSize>
 
 // ══ 画布组件的数据来源（模型实现）══════════════════════════════════════════
 //   用户 2026-12-09：一个铺满窗口的**保留模式组件**，模型里存一份**留存的**
@@ -21,6 +22,9 @@ public:
     virtual int     surfaceCount() const = 0;
     //   第 i 条：图（可空）、原图矩形（源像素）、目标矩形（窗口物理像素）、缩放（物理/源）
     virtual QImage  surfaceImage(int i) const = 0;
+    //   这一条的**源尺寸**（扫描期就知道；图还没解出来时也必须给——几何按它算，
+    //   占位图因此可以用一张小图，不必按原尺寸分配）
+    virtual QSize   surfaceSrcSize(int i) const = 0;
     virtual QRect   surfaceSrcRect(int i) const = 0;
     virtual QRect   surfaceDstRect(int i) const = 0;
     virtual qreal   surfaceScale(int i) const = 0;

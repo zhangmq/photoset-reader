@@ -389,6 +389,7 @@ void GpuScalerItem::updatePlan()
         for (int i = 0; i < n; ++i) {
             Snapshot s;
             s.image = src->surfaceImage(i);
+            s.srcSize = src->surfaceSrcSize(i);
             s.srcRect = src->surfaceSrcRect(i);
             s.dstRect = src->surfaceDstRect(i);
             s.scale = src->surfaceScale(i);
@@ -398,7 +399,9 @@ void GpuScalerItem::updatePlan()
                 im.srcRect = s.srcRect;
                 im.dstRect = s.dstRect;
                 im.scale = s.scale;
-                pl = gpuscale::makePlacementPlan(s.image.size(), vpPx, im, m_params);
+                //   几何按**源尺寸**算（图可能是一张小占位，尺寸不同不影响几何）
+                const QSize geom = s.srcSize.isValid() ? s.srcSize : s.image.size();
+                pl = gpuscale::makePlacementPlan(geom, vpPx, im, m_params);
             }
             m_surf << s;
             m_plans << pl;

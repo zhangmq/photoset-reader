@@ -101,20 +101,22 @@ class WebtoonSlot : public QObject
 public:
     explicit WebtoonSlot(QObject *parent = nullptr) : QObject(parent) {}
     QImage image() const { return m_image; }
+    QSize  srcSize() const { return m_srcSize; }
     qreal  scale() const { return m_scale; }
     QRect  srcRect() const { return m_srcRect; }
     QRect  dstRect() const { return m_dstRect; }
     int    index() const { return m_index; }
     bool   used() const { return m_index >= 0; }
-    int  setTile(int index, const QImage &img, const QRect &srcRect, const QRect &dstRect,
-                 qreal scale)
+    int  setTile(int index, const QImage &img, const QSize &srcSize, const QRect &srcRect,
+                 const QRect &dstRect, qreal scale)
     {   //   返回值 = 这一拍发了哪些信号（位掩码；给诊断用）
         const bool idxNew  = (index != m_index);
         //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
         const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
         const bool tileNew = idxNew || srcRect != m_srcRect || dstRect != m_dstRect
                               || !qFuzzyCompare(m_scale + 1.0, scale + 1.0);
-        if (imgNew)   { m_image = img; emit imageChanged(); }
+        const bool sizeNew = idxNew || srcSize != m_srcSize;
+        if (imgNew || sizeNew) { m_image = img; m_srcSize = srcSize; emit imageChanged(); }
         if (tileNew) { m_srcRect = srcRect; m_dstRect = dstRect; m_scale = scale;
                         emit placementChanged(); }
         if (idxNew)   { m_index = index; emit indexChanged(); }
@@ -123,7 +125,8 @@ public:
     void clear()
     {
         if (m_index < 0 && m_image.isNull()) return;
-        m_index = -1; m_image = QImage(); m_srcRect = QRect(); m_dstRect = QRect(); m_scale = 1;
+        m_index = -1; m_image = QImage(); m_srcSize = QSize(); m_srcRect = QRect();
+        m_dstRect = QRect(); m_scale = 1;
         emit imageChanged();
         emit placementChanged();
         emit indexChanged();
@@ -134,6 +137,7 @@ signals:
     void indexChanged();
 private:
     QImage m_image;
+    QSize  m_srcSize;
     QRect  m_srcRect;
     QRect  m_dstRect;
     qreal  m_scale = 1;
@@ -295,6 +299,7 @@ public:
     //   ── `app::CanvasSource`：画布组件照这份留存清单整份重画 ──
     int    surfaceCount() const override { return m_slots.size(); }
     QImage surfaceImage(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
+    QSize  surfaceSrcSize(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcSize() : QSize(); }
     QRect  surfaceSrcRect(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcRect() : QRect(); }
     QRect  surfaceDstRect(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->dstRect() : QRect(); }
     qreal  surfaceScale(int i) const override { return (i >= 0 && i < m_slots.size()) ? m_slots[i]->scale() : 1.0; }
@@ -525,7 +530,8 @@ private:
     bool entryReady(int item) const;                 // 备好（真图或占位图）
     QImage imageOf(int item) const;
     //   "还没解出来"时的占位（全应用复用的一张 8×8）；**缺**（真没有）才不画
-    QImage loadingPlaceholder() const;
+    //   "还没解出来"的占位：**按已知尺寸的宽高比**画（缓存，多张图慢慢来时不重新画）
+    QImage loadingPlaceholder(const QSize &itemSize) const;
     bool isMissing(int item) const { return m_missing.contains(item); }
     bool waitsPassword(int item) const { return m_needsPassword.contains(item); }
     void markMissing(int item);                      // 缺（**不占额度、不重试**）
