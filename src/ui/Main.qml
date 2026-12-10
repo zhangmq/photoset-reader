@@ -11,6 +11,7 @@ import AppUi
 //   ⚠️ 根对象必须是 Window：否则 QQmlApplicationEngine 拿不到窗口（显示与截图都会失败，
 //      实测报 "[shot] 根对象不是 QQuickWindow"）
 ApplicationWindow {
+    id: appWindow
     width: 1500
     height: 950
     visible: true
@@ -23,10 +24,15 @@ ApplicationWindow {
     //       盖住时画面仍在屏上，用户可能正看着（用户 2026-12-09 定）。
     //     · 恢复走 `setPlaying(true)`：它会把条漫的 dt 基准（`m_wtLastMs`）与幻灯片的
     //       间隔起点（`m_reqAt`）归零 ⇒ 隐藏期间"攒下的时间"不会在回来时补跳一屏。
+    //     · `onVisibilityChanged` 是 `QWindow::visibilityChanged(Visibility)` 的处理器，
+    //       直接写 `visibility` 会被当成**注入的信号参数**（Qt 6 已弃用：
+    //       "Parameter "visibility" is not declared. Injection of parameters …"）⇒
+    //       显式用根属性 `appWindow.visibility`。
     property bool resumePlayback: false
     onVisibilityChanged: {
         if (!ui.viewer) return
-        const hidden = (visibility === Window.Minimized || visibility === Window.Hidden)
+        const hidden = (appWindow.visibility === Window.Minimized
+                        || appWindow.visibility === Window.Hidden)
         if (hidden) {
             if (ui.viewer.playing) { resumePlayback = true; ui.viewer.playing = false }
         } else if (resumePlayback) {

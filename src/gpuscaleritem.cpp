@@ -58,6 +58,12 @@ public:
         QSize   size;
         QRhiTexture *tex = nullptr;
         quint64 lastUse = 0;      // 帧号（淘汰用）
+        //   ★ 建纹理与拷像素**拆到两帧**（2026-12-10 实测：一次 100–170 MB 的源纹理上传
+        //     让那帧从 17 ms 变成 34–43 ms，40 次上传里 30 次直接掉帧）。
+        //     创建那一帧只分配、不拷；像素先留在这条里，下一帧再传 ⇒ 一帧只背一笔成本。
+        QImage  data;             // 还没传的像素（隐式共享，不复制）
+        quint64 createdFrame = 0;
+        bool    uploaded = false;
     };
     //   ★ 源纹理的**格式必须跟图的内存布局对齐**：`Format_RGB32`（解码出来的常态）
     //     在小端上是 **BGRA** 字节序 ⇒ 建 `BGRA8` 直传，不逐像素转换。
@@ -84,11 +90,24 @@ public:
         ne.size = size;
         ne.tex = rhi()->newTexture(fmtForImage(rhi(), img), size, 1);
         ne.tex->setName(QByteArrayLiteral("gpuscale.srcpool"));
-        if (!ne.tex->create()) {              // 分配失败 ⇒ 这一张这一帧不画（不报死）
+        QElapsedTimer clock;
+        clock.start();
+        const bool made = ne.tex->create();
+        const qint64 createMs = clock.nsecsElapsed() / 1000000;
+        if (!made) {                          // 分配失败 ⇒ 这一张这一帧不画（不报死）
             delete ne.tex;
             return nullptr;
         }
+        //   诊断：建纹理本身多贵（与"拷像素"分开量，见文件头 2026-12-10 那条）
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] srcpool create %1x%2 (%3 MB) %4ms (frame %5)")
+                   .arg(size.width()).arg(size.height())
+                   .arg(qint64(size.width()) * size.height() * 4 / 1048576)
+                   .arg(createMs).arg(m_frame);
+        ne.data = img;                        // 像素先存着，下一帧再传
+        ne.createdFrame = m_frame;
         m_srcPool << ne;
+        ++m_creates;
         *created = true;
         return &m_srcPool.last();
     }
@@ -114,6 +133,7 @@ public:
         m_draw.clear();
         m_wantIdx.clear();
         m_uploads = 0;
+        m_creates = 0;
         for (int pass = 0; pass < 2; ++pass) {
             for (int i = 0; i < plans.size() && i < surf.size(); ++i) {
                 const bool onScreen = plans[i].valid();
@@ -151,21 +171,39 @@ public:
             m_lastDrawn = 0;
             return;
         }
-        //  ③ 再建/传（顺序 = 屏内先、屏外后）
+        //  ③ 再建 / 再传（顺序 = 屏内先、屏外后）
+        //   ★★ 建与传**分帧**（2026-12-10）：一帧只背一笔成本。屏上那条等不起（当帧就要画），
+        //     所以它建完立刻传；屏外的（"下一张"）建在 N 帧、传在 N+1 帧。
         QRhiResourceUpdateBatch *rub = rhi()->nextResourceUpdateBatch();
         for (int i : m_wantIdx) {
             const auto &s = surf[i];
             bool created = false;
             SrcEntry *e = ensureSrc(s.image.cacheKey(), s.srcSize, s.image, &created);
             if (!e) continue;
-            if (created) {
+            const bool onScreen = plans[i].valid();
+            const bool due = !e->uploaded && (onScreen || e->createdFrame < m_frame);
+            if (due) {
                 //   格式对齐时按字节原样上传；退回 RGBA8 时先转成 RGBA8888（预乘）
-                QImage up = s.image;
+                QImage up = e->data;
+                if (up.isNull())
+                    up = s.image;
                 if (e->tex->format() == QRhiTexture::RGBA8
                     && up.format() != QImage::Format_RGBA8888
                     && up.format() != QImage::Format_RGBA8888_Premultiplied)
                     up = up.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                QElapsedTimer clock;
+                clock.start();
                 rub->uploadTexture(e->tex, up);
+                const qint64 issueMs = clock.nsecsElapsed() / 1000000;
+                qCDebug(lcGpu).noquote()
+                    << QStringLiteral("[gpu] srcpool upload %1x%2 (%3 MB) %4ms issue%5")
+                           .arg(e->size.width()).arg(e->size.height())
+                           .arg(qint64(e->size.width()) * e->size.height() * 4 / 1048576)
+                           .arg(issueMs)
+                           .arg(onScreen ? QStringLiteral(" (on screen)")
+                                         : QStringLiteral(" (1 ahead)"));
+                e->uploaded = true;
+                e->data = QImage();           // 传完就放手（隐式共享，本来也不复制）
                 ++m_uploads;
             }
             e->lastUse = m_frame;
@@ -175,16 +213,24 @@ public:
             m_lastSrcMb += qint64(e.size.width()) * e.size.height() * 4 / 1048576;
 
         //  ④ 每条：源纹理 → 线性化 → H（各自一趟）。末端 V 趟留到共享的那个 pass 里画。
-        while (m_pipes.size() < m_draw.size()) {
+        //     ⚠️ 管线按绘制顺序复用（对象常驻）；按图池化的教训见成员处的注释。
+        while (m_pipes.size() < m_draw.size())
             m_pipes << new gpuscale::Pipeline(rhi());
-        }
+        m_drawPipes.clear();
         int prepared = 0;
+        m_refills = 0;
         for (int n = 0; n < m_draw.size(); ++n) {
             const auto &s = surf[m_draw[n]];
-            m_pipes[n]->setSourceTexture(findSrc(s.image.cacheKey())->tex, s.srcSize);
+            //   ★ 源纹理的**内容键**（cacheKey）一起传：行带缓存靠它判断"还是不是同一张图"
+            //     （指针会在释放后被重用，只比指针会把新图当成旧图）。
+            m_pipes[n]->setSourceTexture(findSrc(s.image.cacheKey())->tex, s.srcSize,
+                                         s.image.cacheKey());
             if (m_pipes[n]->prepare(cb, n == 0 ? rub : nullptr, plans[m_draw[n]],
                                     const_cast<QRhiRenderPassDescriptor *>(rp))) {
                 ++prepared;
+                if (m_pipes[n]->bandRefilled())
+                    ++m_refills;
+                m_drawPipes << m_pipes[n];
             } else if (!m_canvasWarned) {
                 m_canvasWarned = true;
                 qCWarning(lcGpu).noquote()
@@ -200,8 +246,8 @@ public:
         cb->beginPass(rt, QColor(0, 0, 0, 0), QRhiDepthStencilClearValue(1.0f, 0), nullptr);
         cb->setViewport(QRhiViewport(0, 0, target.width(), target.height()));
         cb->setScissor(QRhiScissor(0, 0, target.width(), target.height()));  // 全目标：别继承上一趟的剪裁
-        for (int n = 0; n < m_draw.size(); ++n)
-            m_pipes[n]->drawFinal(cb);              // 四边形 = 该条的目标矩形
+        for (gpuscale::Pipeline *pipe : m_drawPipes)
+            pipe->drawFinal(cb);                    // 四边形 = 该条的目标矩形
         cb->endPass();
     }
 
@@ -244,15 +290,20 @@ public:
                 //     慢帧（>3ms）、这一帧新烘了图、或者拼图张数变了。
                 //     滚动到"全是缓存命中"之后每帧 < 1ms，不能每帧刷日志
                 //     （也不能因为"<3ms 就不打"而看不见状态变化）。
+                //   ★ debug 级别 ⇒ **每帧一行**（2026-12-09：轻微跳动低于原来 3 ms 的门槛，
+                //     看不到"抖的那一帧"）；产品级别（warning）下保持原来的安静门槛。
                 const bool interesting = us > 3000 || self->m_uploads > 0
                                          || self->m_lastDrawn != self->m_loggedDrawn;
-                if (!interesting)
+                const bool trace = lcGpu().isDebugEnabled();
+                if (!trace && !interesting)
                     return;
                 self->m_loggedDrawn = self->m_lastDrawn;
                 qCDebug(lcGpu).noquote()
-                    << QStringLiteral("[gpu] render %1us (surf=%2 drawn=%3 upload=%4 srcpool=%5MB sync=%6)")
+                    << QStringLiteral("[gpu] render %1us (surf=%2 drawn=%3 upload=%4 "
+                                      "create=%5 refill=%6 srcpool=%7MB sync=%8)")
                            .arg(us).arg(self->m_surf.size()).arg(self->m_lastDrawn)
-                           .arg(self->m_uploads).arg(self->m_lastSrcMb)
+                           .arg(self->m_uploads).arg(self->m_creates).arg(self->m_refills)
+                           .arg(self->m_lastSrcMb)
                            .arg(qEnvironmentVariableIsSet("PHOTOSET_GPU_SYNC") ? 1 : 0);
             }
         } rtLog{ this, &rtClock, rhi() };
@@ -262,7 +313,13 @@ public:
 
 private:
     gpuscale::Pipeline *m_pipe = nullptr;
-    QVector<gpuscale::Pipeline *> m_pipes;      // 每条一份（复用、只增不减）；持中间纹理
+    //   ★ 管线**按绘制顺序、对象常驻**（只增不减）。
+    //     ⚠️ 2026-12-10 试过"按图池化"（键 = cacheKey、用完淘汰）：**更糟** ——
+    //        进屏那一帧要现场 `new Pipeline`（5 个 qsb 加载 + 采样器 + 顶点缓冲），
+    //        比按顺序复用时的"纹理按尺寸重建"还贵。要再做，必须是"对象池常驻 +
+    //        按图缓存中间纹理"两件事分开，且先用离屏 harness 量过。
+    QVector<gpuscale::Pipeline *> m_pipes;
+    QVector<gpuscale::Pipeline *> m_drawPipes;   // 这一帧要画的（与 m_draw 对齐）
     QRhi *m_pipeRhi = nullptr;
     QVector<GpuScalerItem::Snapshot> m_surf;
     QVector<gpuscale::Plan> m_plans;
@@ -271,7 +328,9 @@ private:
     QVector<int> m_wantIdx;     // 这一帧要的 surface 下标（顺序 = 上传顺序）
     QVector<SrcEntry> m_srcPool;
     quint64 m_frame = 0;
-    int m_uploads = 0;       // 这一帧上传了几张（诊断）
+    int m_uploads = 0;       // 这一帧传了几张的像素（诊断）
+    int m_creates = 0;       // 这一帧建了几张纹理（诊断：与 upload 应分在不同帧）
+    int m_refills = 0;       // 这一帧重烘了几条行带（诊断：0 = 全部命中缓存）
     qint64 m_lastSrcMb = 0;  // 池里源纹理总量 MB（诊断）
     int  m_lastDrawn = 0;      // 上一帧真正拼了几张（诊断）
     int  m_loggedDrawn = -1;   // 上次打日志时的拼图张数（只在变化时打）

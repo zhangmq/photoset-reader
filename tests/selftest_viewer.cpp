@@ -3,6 +3,7 @@
 //   ★ 占位图的目标尺寸规则是**产品口径**（等比装进 1920×1080 / 1080×1080 方图），
 //     测试直接引用实现，避免在测试里再抄一份常量。
 #include "canvassource.h"
+#include "gpuscale.h"
 #include "placeholder.h"
 #include "cputopology.h"
 #include "prefetchdepth.h"
@@ -16,6 +17,7 @@
 #include <QFile>
 #include <QImage>
 #include <QObject>
+#include <QSet>
 #include <QSize>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -487,6 +489,19 @@ int runViewerSelfTest(const QString &realDir)
         vm.setViewport(800, 600, 1.0);
         check(qAbs(vm.zoom() - zf) < 1e-6,
               QStringLiteral("⑩ 自由缩放后改窗口：倍率不动（%1 → %2）").arg(zf).arg(vm.zoom()));
+
+        //   ★ 页模式滚轮缩放以**指针（逻辑像素）**为锚点（设计 01 §591，2026-12-10 接线）。
+        //     判据：1:1、panX=100 时锚点 (50,50) 下的内容点在放大后仍在指针下。
+        vm.setViewport(200, 200, 1.0);
+        vm.zoomToRatio(1.0);                            // 1:1 ⇒ 全幅 400×600，横向余量 200
+        vm.panBy(-100, 0);                              // 往左拖 100 ⇒ panX = 100（逻辑像素）
+        check(qAbs(vm.panX() - 100.0) < 1.0,
+              QStringLiteral("⑩ 锚点夹具：panX = 100（实际 %1）").arg(vm.panX()));
+        //   放大一档（1.00 → 1.10）：内容点 = (100+50)/1 = 150 ⇒ 新 pan = 150×1.1 − 50 = 115
+        vm.zoomStepAt(+1, 50, 50);
+        check(qAbs(vm.zoom() - 1.10) < 1e-6 && qAbs(vm.panX() - 115.0) < 1.0,
+              QStringLiteral("⑩ 滚轮以指针为锚点：zoom 1.1、panX 115（实际 %1 / %2）")
+                  .arg(vm.zoom()).arg(vm.panX()));
     }
 
     // ══ ⑪ 双幅 = **一张画布**：尺寸 = 两页拼接，fit / pan 都按整幅算 ══
@@ -1280,6 +1295,80 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑯ 收到通知后行变多（%1 → %2，补上类型/大小/色彩/EXIF）")
                       .arg(rows0).arg(rows1));
         }
+    }
+
+    // ══ ⑰ 条漫：条目**自己的**屏幕高不随滚动变（小数高时不许在 ⌊h⌋/⌈h⌉ 之间翻）══
+    //   以前用两条 `qRound` 边相减 ⇒ 每帧变 ±1 ⇒ 渲染侧 `full`（采样几何）每帧变、
+    //   行带白重烘（2026-12-10 实测 refill 占比 68%）。改成 `ceil(itemOffsetHeight × G)`。
+    {
+        const QString rootH = tmp.filePath(QStringLiteral("stablebox"));
+        bool made = QDir().mkpath(rootH);
+        for (int i = 0; made && i < 3; ++i) {
+            QImage img(QSize(400, 750), QImage::Format_RGB32);   // 400×750：设备高 201/400 倍 = 小数
+            img.fill(QColor::fromHsv((i * 80) % 360, 120, 190));
+            made = img.save(QStringLiteral("%1/s%2.png").arg(rootH).arg(i), "PNG");
+        }
+        check(made, QStringLiteral("⑰ 夹具：三张 400×750 写入成功"));
+
+        Sequence sq;
+        const bool scanned = scanAll(sq, rootH);
+        check(scanned && sq.count() == 3, QStringLiteral("⑰ 夹具：扫描到 3 条（实际 %1）").arg(sq.count()));
+
+        fetch::ViewerModel vm(true);
+        vm.setSequence(&sq);
+        vm.setViewport(201, 200, 1.0);          // 列宽 400 ⇒ globalScale 0.5025，框高 376.875
+        vm.setWebtoon(true);
+        check(waitUntil([&] {
+                  auto *cs = dynamic_cast<app::CanvasSource *>(&vm);
+                  return cs && !cs->surfaceFullSize(0).isEmpty();
+              }, 30000),
+              QStringLiteral("⑰ 第一条进了留存清单"));
+
+        auto *cs = dynamic_cast<app::CanvasSource *>(&vm);
+        const int h0 = cs ? cs->surfaceFullSize(0).height() : 0;
+        check(h0 == 377,
+              QStringLiteral("⑰ 框高 = ceil(750 × 201/400) = 377（实际 %1）").arg(h0));
+        bool stable = true;
+        QString detail;
+        for (int dy : {1, 2, 3, 7, 13, 29}) {
+            vm.setWebtoonScrollY(dy);
+            const int h = cs ? cs->surfaceFullSize(0).height() : -1;
+            if (h != h0) {
+                stable = false;
+                detail = QStringLiteral("滚 %1px ⇒ 框高 %2").arg(dy).arg(h);
+            }
+        }
+        check(stable, QStringLiteral("⑰ 滚动 ±29px 框高恒为 %1%2")
+                          .arg(h0)
+                          .arg(detail.isEmpty() ? QString() : QStringLiteral("（%1）").arg(detail)));
+    }
+
+    // ══ ⑱ 行带**网格对齐**：可见段平移几十行，行带（y/h）必须纹丝不动 ══
+    //   只量化高度不够 —— 起点每帧跟着可见段 ±1 行地动 ⇒ 渲染侧 BandKey 每帧变、
+    //   一条几百 MB 的带被白重烘（800 px/s 实测 refill 占 68% 的帧）。
+    {
+        gpuscale::Params p;
+        const QSize src(7952, 12000);
+        const QSize viewport(7680, 2160);          // 渲染目标（设备像素）
+        gpuscale::ImagePlacement im;
+        im.scale = 0.5;                             // 设备像素 / 源像素
+        im.full  = QSize(3976, 6000);               // 整幅（= 框）
+        im.dstRect = QRect(0, 0, 3976, 1080);       // 目标矩形（可见切片）
+        im.off   = QPoint(0, 0);
+        QSet<QPair<int, int>> seen;
+        bool covered = true;
+        for (int s = 0; s <= 100; ++s) {            // 可见段顶部从 0 滚到 100 源行
+            im.srcRect = QRect(0, s, 7952, 4320);
+            const gpuscale::Plan pl = gpuscale::makePlacementPlan(src, viewport, im, p);
+            seen.insert({pl.srcBandY, pl.srcBandH});
+            //   覆盖不变式：可见段 + 核支撑必须整个落在带内
+            if (s < pl.srcBandY || s + 4320 > pl.srcBandY + pl.srcBandH)
+                covered = false;
+        }
+        check(covered, QStringLiteral("⑱ 100 个滚动位置都完整覆盖可见段"));
+        check(seen.size() == 1,
+              QStringLiteral("⑱ 平移 100 源行，行带 (y,h) 只有 1 种（实际 %1 种）")
+                  .arg(seen.size()));
     }
 
     return check.finish();

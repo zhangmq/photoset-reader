@@ -363,13 +363,18 @@ public:
     void setPreviewStore(const std::shared_ptr<PreviewStore> &store) { m_previewStore = store; }
     //   把 pan 夹回当前 zoom/视口允许的范围（视口/dpr 变化后必须调，否则 VM 与渲染不一致）
     void clampPan();
+    //   档位表里 `dir` 方向的下一个倍率（0 = 到头）；页/条漫共用这一份定义
+    static qreal nextZoomStep(qreal cur, int dir);
     //   换了一屏之后**位置**归位：向前 ⇒ 左上角；向后 ⇒ 右下角（x/y 同一规则，issue #9）
     void placePanForNewScreen();
     Q_INVOKABLE void zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY);
     //   绝对倍率（1 = 100%，即 1 图像像素 = 1 设备像素）：居中显示，并让 fit 让位
     Q_INVOKABLE void zoomToRatio(qreal ratio);
-    //   Chrome 式**档位**缩放：`dir > 0` 放大一档、`< 0` 缩小一档（档位见 .cpp）
+    //   Chrome 式**档位**缩放：`dir > 0` 放大一档、`< 0` 缩小一档（档位见 .cpp）。
+    //   页模式以**窗口中心**为锚点；条漫 = 列宽倍率（列居中）。
     Q_INVOKABLE void zoomStep(int dir);
+    //   同上，但页模式以**指针（逻辑像素）**为锚点（设计 01 §591）；条漫忽略锚点。
+    Q_INVOKABLE void zoomStepAt(int dir, qreal anchorX, qreal anchorY);
 
     // ── OSD 信息行（**按需读取**，用户 2026-10-21 定案）─────────────────────
     //   ★ 不是属性、没有 NOTIFY、不进任何成员：EXIF / 尺寸 / 色彩空间是**信息性数据**
@@ -630,6 +635,7 @@ private:
     quint64  m_previewGen = 0;
     //   缓存键 = `代-高度-下标`
     QString previewKeyOf(int heightPx, int index) const;
+    int     previewPxScale() const;      // 缩略图解码倍率（= ceil(dpr)）
     QFutureWatcher<QString> *m_previewWatcher = nullptr;
     void startPreviewBatch(const QVector<PreviewJob> &jobs);
     //   `center` 附近要铺的那几条（纯几何，O(条数)；`previewStrip` / `previewEnsure` 共用）

@@ -144,6 +144,30 @@ namespace {
 
 //   "输出行 [i0, i1] 会用到哪几行源行"（含核支撑 + 2 行取整余量，已夹进源）。
 //   ★ 这条公式只有这一份：页模式 / 窗口模式（`planCore`）都从这儿出去。
+//   ★★ 行带**网格对齐**（2026-12-10）：把"要覆盖的源行区间 [a, b]"扩成"起点是 step
+//     整数倍、高度也是 step 整数倍"的带。目的只有一个：**带的内容在一整档内不变**，
+//     渲染侧（`Pipeline` 的 BandKey）才能直接复用上一帧的行带，而不是每帧重烘一条
+//     几百 MB 的带（实测 800 px/s 下 refill 占 68% 的帧）。
+//   · 起点只**向下**对齐（更早），最多多读 step−1 行；
+//   · 高度按"覆盖 b"补齐 ⇒ 保证 `[a, b]` 始终在带内（不能为了对齐把可见行丢掉）；
+//   · 贴源尾时整体前移（与 `planCore` 原来的规则一致）。
+//   ★ 这是**唯一的**对齐实现：页模式（`sourceBandForOutput`）和窗口模式（`planCore`）共用。
+void alignBandToGrid(int srcH, int step, int *bandY, int *bandH)
+{
+    if (srcH <= 0 || step <= 0 || *bandH <= 0)
+        return;
+    const int aRaw = *bandY;
+    const int bRaw = *bandY + *bandH - 1;
+    int a = (aRaw / step) * step;
+    if (a < 0) a = 0;
+    //   高度补到 step 的整数倍，且一定覆盖到 bRaw（`a ≤ aRaw` ⇒ 需要多补 aRaw−a 行）
+    int quant = ((bRaw - a + 1 + step - 1) / step) * step;
+    if (a + quant > srcH)
+        a = std::max(0, srcH - quant);
+    *bandY = a;
+    *bandH = std::min(srcH - 1, a + quant - 1) - a + 1;
+}
+
 void sourceBandForOutput(const QSize &srcSize, const QSize &full, float radiusY,
                          int i0, int i1, int *bandY, int *bandH)
 {
@@ -165,6 +189,10 @@ void sourceBandForOutput(const QSize &srcSize, const QSize &full, float radiusY,
     b = std::clamp(b, a, srcSize.height() - 1);
     *bandY = a;
     *bandH = b - a + 1;
+    //   档高跟窗口模式同一公式（可见源行的 1/4，128 取整，夹 [128,4096]）
+    int step = ((*bandH) / 4 + 127) / 128 * 128;
+    step = std::clamp(step, 128, 4096);
+    alignBandToGrid(srcSize.height(), step, bandY, bandH);
 }
 
 // 几何（full / dst / off）+ 算法 → 完整计划。
@@ -227,12 +255,36 @@ Plan planCore(const QSize &src, const QSize &full, const QSize &dst, int offX, i
             b = std::clamp(b, a, src.height() - 1);
             //   ★ 带高**向上取整到 128 行**：中间纹理按带高精确分配（见 ensureTargets），
             //     量化一下就不会每帧重建 —— 滚动时只有带起点在动，带高只跨 128 行才变。
+            //   ★★ 带高要**稳定**（2026-12-10 日志：带高在相邻两档之间来回跳 ⇒
+            //     纹理每帧重建、高速滚动时抖）。两条规则把抖动源都堵掉：
+            //     ① 可见范围已经接近整幅（`want >= srcH − 64`）⇒ 直接用整幅：
+            //        省得在"整幅 / 量化档"之间翻来翻去（实测 5137 ↔ 4992 每帧翻）；
+            //     ② 其余情况：档高 = 向上量化到 128；**贴到源尾时把起点往前挪**，
+            //        让高度精确等于档高（高度由档高决定，不随滚动位置变）。
             const int want = b - a + 1;
-            const int quant = ((want + 127) / 128) * 128;
-            b = std::min(src.height() - 1, a + quant - 1);
-            if (b - a + 1 < want) {            // 到源尾了长不满 ⇒ 往前挪，别把带截短
-                a = std::max(0, std::min(a, src.height() - quant));
-                b = std::min(src.height() - 1, a + quant - 1);
+            const int srcH = src.height();
+            if (want >= srcH - 64) {
+                a = 0;
+                b = srcH - 1;
+            } else {
+                //   ★★ 档高（step）只由**几何**决定，与滚动速度无关：
+                //     一屏在源图里占多少行（`dstH × 源高/整幅高`）的四分之一，向上取整到 128。
+                //     为什么与速度无关：手动拖动没有"速度"这个量，档高必须对两种输入都一样；
+                //     跨一档只与**滚过的距离**有关（每 1/4 屏源行一次），与经过多少时间无关。
+                //     为什么取 1/4：档越大，图只有一条边在屏上时多读的行越多（显存）；
+                //     档越小，进出各屏时跨档越频繁（重建）。1/4 屏 ⇒ 极限多读 1/4 屏源行，
+                //     而一张图整个进出只跨 4–8 档。
+                const double fsY = double(srcH) / double(std::max(1, pl.full.height()));
+                const int winSrcRows = int(std::ceil(double(pl.dst.height()) * fsY));
+                int quantum = ((winSrcRows / 4 + 127) / 128) * 128;
+                if (quantum < 128) quantum = 128;
+                if (quantum > 4096) quantum = 4096;
+                //   ★★ 起点也对齐到档（2026-12-10）：只量化高度不够 —— 可见段顶部每帧
+                //     还在 ±1 行地动，起点跟着动 ⇒ 带内容每帧变、行带缓存永远命中不了。
+                int na = a, nh = b - a + 1;
+                alignBandToGrid(srcH, quantum, &na, &nh);
+                a = na;
+                b = na + nh - 1;
             }
             pl.srcBandY = a;
             pl.srcBandH = b - a + 1;
@@ -552,6 +604,7 @@ void Pipeline::destroyLin()
     if (m_rtLin) { m_rtLin->destroy(); delete m_rtLin; m_rtLin = nullptr; }
     if (m_linTex) { m_linTex->destroy(); delete m_linTex; m_linTex = nullptr; }
     m_linSize = QSize();
+    m_bandValid = false;          // 内容随纹理一起没了
 }
 
 void Pipeline::destroyH()
@@ -563,6 +616,7 @@ void Pipeline::destroyH()
     if (m_hMaxTex) { m_hMaxTex->destroy(); delete m_hMaxTex; m_hMaxTex = nullptr; }
     m_hSize = QSize();
     m_hAr = false;
+    m_bandValid = false;          // 内容随纹理一起没了
 }
 
 void Pipeline::destroyBounds()
@@ -670,14 +724,16 @@ void Pipeline::setSourceImage(const QImage &img)
 
 //   外部源纹理（渲染器维护的源纹理池）：管线只**用**，不创建、不上传、不销毁。
 //   ★ 同一个纹理连续多帧复用 ⇒ 这里对"没换"要幂等（不要每帧动 SRB）。
-void Pipeline::setSourceTexture(QRhiTexture *tex, const QSize &size)
+void Pipeline::setSourceTexture(QRhiTexture *tex, const QSize &size, quint64 key)
 {
-    const bool same = m_srcExternal && m_srcTex == tex && m_srcTexSize == size;
+    const bool same = m_srcExternal && m_srcTex == tex && m_srcTexSize == size
+                      && m_srcKey == key;
     m_srcExternal = true;
     if (same)
         return;
     m_srcTex = tex;
     m_srcTexSize = size;
+    m_srcKey = key;
     m_srcSize = size;
     m_srcFmt = tex ? tex->format() : QRhiTexture::RGBA8;
     m_uploadedGen = m_srcGen;          // 外部纹理：没有要上传的东西
@@ -1146,18 +1202,52 @@ bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, cons
         cb->endPass();
     };
 
-    if (plan.useLinearize) {
-        PassUniforms u = passUniformsFor(plan, 0, flipY, m_linSize.height(), m_hSize.height(),
-                                           m_linSize.width(), m_hSize.width());
-        runPass(m_rtLin, m_pLin, m_srbLin, m_uboLin, u, rub,
-                QRect(0, 0, linPassSize.width(), linPassSize.height()));
-        rub = nullptr;                        // 已被上一趟消费
+    //   ★★ 行带内容缓存（2026-12-10）：线性化 / H 两趟的输出**只**由"源图 + 行带位置 +
+    //     整幅几何 + 核"决定。条漫滚动时这些全不变，变的只是末端 V 趟的采样原点 `offY`
+    //     ⇒ 两趟不必重跑。以前没有这一步：**每帧**都把整条行带重新线性化 + 重做 H 趟
+    //     （7 900 宽的带 4 600 行 ≈ 700 MB/张/帧，屏上 3~4 张 ⇒ 每帧 ~2 GB 写入），
+    //     而结果与上一帧逐字节相同 —— 纯浪费，还会跟"分配/销毁纹理"叠在一起放大抖动。
+    BandKey bk;
+    bk.srcId = m_srcExternal ? m_srcKey : m_srcGen;
+    bk.src = plan.src;
+    bk.full = plan.full;
+    bk.dst = plan.dst;
+    bk.hLeft = hPassRect.left();
+    bk.hWidth = hPassRect.width();
+    bk.bandY = plan.srcBandY;
+    bk.bandH = plan.srcBandH;
+    bk.offX = plan.offX;
+    bk.filterIdx = plan.filterIdx;
+    bk.lobes = plan.lobes;
+    bk.mB = plan.mB;
+    bk.mC = plan.mC;
+    bk.antiring = plan.antiring;
+    bk.ar = plan.useAR;
+    bk.lin = plan.useLinearize;
+    m_bandRefilled = false;
+    if (m_bandValid && bk == m_bandKey) {
+        //   内容命中 ⇒ 两趟都不跑。但 `rub` 里可能有"源纹理刚上传"那一笔
+        //   （画布 N 条时只有第一条带 rub），必须交出去 —— 丢掉它 = 新图是空纹理。
+        if (rub)
+            cb->resourceUpdate(rub);
+    } else {
+        if (plan.useLinearize) {
+            PassUniforms u = passUniformsFor(plan, 0, flipY, m_linSize.height(), m_hSize.height(),
+                                               m_linSize.width(), m_hSize.width());
+            runPass(m_rtLin, m_pLin, m_srbLin, m_uboLin, u, rub,
+                    QRect(0, 0, linPassSize.width(), linPassSize.height()));
+            rub = nullptr;                        // 已被上一趟消费
+        }
+        const PassUniforms h = passUniformsFor(plan, 1, flipY, m_linSize.height(),
+                                               m_hSize.height(), m_linSize.width(),
+                                               m_hSize.width());
+        runPass(plan.useAR ? m_rtHAr : m_rtH, plan.useAR ? m_pArH : m_pResH,
+                plan.useAR ? m_srbArH : m_srbResH, plan.useAR ? m_uboArH : m_uboResH,
+                h, rub, hPassRect);
+        m_bandKey = bk;
+        m_bandValid = true;
+        m_bandRefilled = true;
     }
-    const PassUniforms h = passUniformsFor(plan, 1, flipY, m_linSize.height(), m_hSize.height(),
-                                       m_linSize.width(), m_hSize.width());
-    runPass(plan.useAR ? m_rtHAr : m_rtH, plan.useAR ? m_pArH : m_pResH,
-            plan.useAR ? m_srbArH : m_srbResH, plan.useAR ? m_uboArH : m_uboResH,
-            h, rub, hPassRect);
 
     //   末端 V 趟的 uniform 现在推上去（pass 外面用 resourceUpdate 也不会被清屏影响）
     m_lastAr = plan.useAR;

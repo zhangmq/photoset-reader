@@ -179,7 +179,13 @@ Item {
                 root.wakeUi()
                 if (!ui.viewer) return
                 if (w.modifiers & Qt.ControlModifier) {          // Ctrl+滚轮 = 缩放 / 列宽
-                    ui.viewer.zoomStep(w.angleDelta.y > 0 ? +1 : -1)
+                    //   ★ 锚点两种模式不一样（用户 2026-12-10）：
+                    //     页模式 = **指针位置**（缩放前后锚点下面的内容不动，设计 01 §591）；
+                    //     条漫 = 列宽倍率，列本来就居中 ⇒ 以**窗口中心线**为锚点。
+                    if (root.webtoon)
+                        ui.viewer.zoomStep(w.angleDelta.y > 0 ? +1 : -1)
+                    else
+                        ui.viewer.zoomStepAt(w.angleDelta.y > 0 ? +1 : -1, w.x, w.y)
                     return
                 }
                 //   ★ 条漫**单独滚轮**的步长按视口比例走（2026-12-09 用户定）：

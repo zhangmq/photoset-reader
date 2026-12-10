@@ -284,7 +284,9 @@ public:
     //     只有渲染器知道（屏上 + 屏外预取 + 屏后延迟卸载）。管线只管**用**，
     //     谁持有、什么时候传、什么时候卸，全在渲染器。
     //   `size` = 源图像素尺寸；同一个 `tex` 可以连续多帧复用（不重复 set）。
-    void setSourceTexture(QRhiTexture *tex, const QSize &size);
+    //   `key` = 纹理**内容**的标识（源图池给的 `QImage::cacheKey()`）：指针可能被
+    //   释放后重用，光比指针会把"新纹理恰好拿到旧地址"当成同一张图（行带缓存键用）。
+    void setSourceTexture(QRhiTexture *tex, const QSize &size, quint64 key = 0);
     void clearSourceTexture();
 
     //   把渲染目标清成**全透明**（预乘 0,0,0,0）。没有内容可画时必须调它 ——
@@ -297,6 +299,8 @@ public:
 
     // 诊断：本次 render 实际做了哪些趟（日志/自检用）
     QString lastPassLog() const { return m_passLog; }
+    //   本次 prepare 是否**重烘**了行带（false = 行带内容与上一次相同，直接复用）。
+    bool bandRefilled() const { return m_bandRefilled; }
 
     // 中间纹理（诊断/显存核算用）
     QSize linearTextureSize() const { return m_linSize; }
@@ -365,6 +369,7 @@ private:
     // 纹理 / 渲染目标（尺寸驱动，尺寸不变就复用）
     QRhiTexture *m_srcTex = nullptr;
     QSize m_srcTexSize;
+    quint64 m_srcKey = 0;         // 外部纹理的内容标识（池给的 cacheKey）
     QImage m_src;
     QSize m_srcSize;
     quint64 m_srcGen = 0;
@@ -408,6 +413,35 @@ private:
     BoundsKey m_boundsKey;
     bool m_boundsValid = false;
     bool m_boundsUploaded = false;
+
+    //   行带内容键（2026-12-10）：线性化 / H 两趟的输入**只**由这些量决定 ——
+    //   源图内容、行带在源里的位置与高度、整幅与目标几何、核参数、AR 开关。
+    //   滚动时只有 `offY` 变（采样原点），这三样都不变 ⇒ 两趟**不必重跑**。
+    //   ★ 以前没有这一步：每一帧都把整条行带重新线性化 + 重新做 H 趟
+    //     （7 900×4 600 的带 ≈ 700 MB/张/帧，3~4 张 ⇒ 每帧 2 GB 写入），
+    //     而结果与上一帧逐字节相同 —— 纯浪费，还是"分配/销毁纹理"之外的第二个抖动源。
+    struct BandKey {
+        quint64 srcId = 0;        // 源纹理内容（外部：cacheKey；自建：m_srcGen）
+        QSize src, full, dst;
+        int hLeft = 0, hWidth = 0;   // H 趟 viewport（目标列）；**不含 dstRect 的行范围** ——
+                                     // 行范围每帧都在动，而 H 趟每次都写满整条行带
+        int bandY = 0, bandH = 0, offX = 0;
+        int filterIdx = -1, lobes = 0;
+        float mB = 0, mC = 0, antiring = 0;
+        bool ar = false, lin = true;
+        bool operator==(const BandKey &o) const
+        {
+            return srcId == o.srcId && src == o.src && full == o.full && dst == o.dst
+                   && hLeft == o.hLeft && hWidth == o.hWidth
+                   && bandY == o.bandY && bandH == o.bandH
+                   && offX == o.offX && filterIdx == o.filterIdx && lobes == o.lobes
+                   && mB == o.mB && mC == o.mC && antiring == o.antiring && ar == o.ar
+                   && lin == o.lin;
+        }
+    };
+    BandKey m_bandKey;
+    bool m_bandValid = false;      // 行带纹理里是 m_bandKey 那份内容
+    bool m_bandRefilled = false;   // 本次 prepare 是否重烘了行带（诊断）
 };
 
 } // namespace gpuscale

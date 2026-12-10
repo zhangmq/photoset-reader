@@ -596,9 +596,20 @@ void ViewerModel::framePresented()
         //   ★ 诊断用（`--log-level debug`）：**只在慢帧上打**，一条不多。
         //     自动滚动的卡顿如果出现在"滚动本身"还是"两帧之间"，看这两列即可分辨。
         const qint64 costMs = clock.nsecsElapsed() / 1000000;
-        if (dt > 20 || costMs > 2)
+        //   ★ 诊断（2026-12-09 用户报"高速自动滚动仍有轻微跳动"）：以前只在
+        //     `dt > 20ms || cost > 2ms` 时打一行 —— 轻微跳动**正好低于这个门槛**，
+        //     所以日志里看不见。现在 debug 级别下**每帧一行**（默认级别是 warning ⇒
+        //     产品日志量不变；诊断开关打开时会自动把级别设成 debug）。
+        //     ★ 取数和格式化都放进 `isDebugEnabled()` 里：关掉时一个函数都不调。
+        if (lcUi().isDebugEnabled()) {
+            const int vis = webtoonVisibleItems().size();
+            const int placed = webtoonPlacedItems().size();
             qCDebug(lcUi).noquote()
-                << QStringLiteral("[ui] webtoon frame: dt=%1ms scrollCost=%2ms").arg(dt).arg(costMs);
+                << QStringLiteral("[ui] webtoon frame: dt=%1ms scrollCost=%2ms dy=%3px vis=%4 placed=%5 inflight=%6")
+                       .arg(dt).arg(costMs)
+                       .arg(webtoonScrollY() - before, 0, 'f', 2)
+                       .arg(vis).arg(placed).arg(m_inFlight);
+        }
         if (qAbs(webtoonScrollY() - before) < 0.01)
             stopPlaying(tr("End reached · auto-scroll stopped"));
         return;
@@ -1256,9 +1267,16 @@ void ViewerModel::recalcSlots()
         const QSize sz = m_seq->at(i).size;
         const qreal k = webtoonItemScale(i) * G;             // 设备像素 / 源像素
         const int top = webtoonScreenTop(i);                 // (itemOffset − scroll) × G，一次减法
-        const int boxH = qMax(1, webtoonScreenBottom(i) - top);
+        //   ★ 条目**自己的**屏幕高用 ceil —— 与布局的 `itemOffsetHeight = ceil(itemScale×srcH)`
+        //     同一口径（用户 2026-12-10）。**不能**拿两条 `qRound` 边相减：小数高时它每帧
+        //     在 ⌊h⌋/⌈h⌉ 之间翻，渲染侧的 `full`（= 采样几何）就每帧变 ⇒ 行带白重烘。
+        //     相邻两条的**目标矩形**仍由 `top`/`bottom`（同一组取整）决定，拼接不靠这个值。
+        const int boxH = qMax(1, int(std::ceil(double(m_wtItemHeight.at(i)) * G)));
         const int y0 = qMax(0, top);
-        const int y1 = qMin(winH, top + boxH);
+        //   ★ 画到屏上的矩形**必须止步于下一条的顶边**（`webtoonScreenBottom`）：
+        //     `boxH` 是 ceil 出来的采样几何，可能比"两条顶边相减"多 1 px；
+        //     不夹的话相邻两条会**重叠 1 行**（用户 2026-12-10 复现的接缝用例）。
+        const int y1 = qMin(winH, qMin(top + boxH, webtoonScreenBottom(i)));
         QRect srcRect, dstRect;
         if (y1 > y0 && k > 0) {
             const int srcW = (sz.isValid() && sz.width() > 0) ? sz.width() : kPlaceholderW;
@@ -1456,29 +1474,47 @@ void ViewerModel::zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY)
 //   （`m_freeZoom = true`，否则下一次视口变化会被 applyFit 覆盖回去）。
 //   Chrome 的缩放档位（110% / 125% / 150% …）。以**当前 zoom × 100** 找相邻档，
 //   而不是按倍率连乘 —— 这样从 43%（fit）按一次“放大”会落到 50%，符合预期。
-void ViewerModel::zoomStep(int dir)
+//   档位表里 `dir` 方向的**下一个**倍率（0 = 已经到头，不动）。
+//   ★ 到头就是**到头**：旧实现在 cur < 25%（fit 到比最小档还小）按"缩小"会跳回 25%
+//     —— 缩小反而变大；cur > 500% 按"放大"会跳到 500% —— 放大反而变小。
+qreal ViewerModel::nextZoomStep(qreal cur, int dir)
 {
-    //   条漫：`zoom` 是列宽倍率 ⇒ 同一档位表当倍率用（0.25×…5×），只改列宽、不动 pan
-    if (m_webtoon) {
-        //   ★ 连续倍率而不是档位表（用户 2026-12-08："档位太少"）：
-        //     每按一次 ×1.1（与页模式滚轮同一手感），下限 = **屏宽的 1/4**。
-        webtoonZoomBy(dir > 0 ? 1.1 : (1.0 / 1.1));
-        return;
-    }
     static const qreal steps[] = {0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90, 1.00,
                                   1.10, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00};
     const int n = int(sizeof(steps) / sizeof(steps[0]));
-    const qreal cur = m_zoom;
-    //   ★ 到头就是**到头**（不动），不许"倒着弹回最近一档"：
-    //     旧实现在 cur < 25%（fit 到比最小档还小）按"缩小"会跳回 25% —— 缩小反而变大；
-    //     cur > 500% 按"放大"会跳到 500% —— 放大反而变小。
     if (dir > 0) {
         for (int i = 0; i < n; ++i)
-            if (steps[i] > cur * 1.001) return zoomToRatio(steps[i]);
+            if (steps[i] > cur * 1.001) return steps[i];
     } else {
         for (int i = n - 1; i >= 0; --i)
-            if (steps[i] < cur * 0.999) return zoomToRatio(steps[i]);
+            if (steps[i] < cur * 0.999) return steps[i];
     }
+    return 0;
+}
+
+void ViewerModel::zoomStep(int dir)
+{
+    //   条漫：`zoom` 是列宽倍率 ⇒ 连续步进（用户 2026-12-08："档位太少"），只改列宽、不动 pan。
+    //   列始终居中 ⇒ 条漫的缩放天然以**窗口中心线**为锚点（没有指针锚点这回事）。
+    if (m_webtoon) {
+        webtoonZoomBy(dir > 0 ? 1.1 : (1.0 / 1.1));
+        return;
+    }
+    const qreal t = nextZoomStep(m_zoom, dir);
+    if (t > 0) zoomToRatio(t);
+}
+
+//   页模式滚轮缩放：**以指针为锚点**（设计 01 §591）—— 缩放前后，锚点下面的内容不动。
+//   ★ 条漫没有指针锚点（缩放 = 列宽倍率，列居中）⇒ 直接走 `zoomStep`。
+void ViewerModel::zoomStepAt(int dir, qreal anchorX, qreal anchorY)
+{
+    if (m_webtoon) {
+        zoomStep(dir);
+        return;
+    }
+    const qreal t = nextZoomStep(m_zoom, dir);
+    if (!(t > 0) || !(m_zoom > 0)) return;
+    zoomAtPoint(t / m_zoom, anchorX, anchorY);
 }
 
 void ViewerModel::zoomToRatio(qreal ratio)
@@ -1985,9 +2021,17 @@ void ViewerModel::markNeedsPassword(int item, int level)
 
 //   缩略图的缓存键 = **代 + 解码高度 + 条目下标**：换条高是另一张缩略图；
 //   换来源后"代"变了 ⇒ 同序号也不会命中上一个来源的图（2026-11-06）。
+//   缩略图的解码倍率：按**窗口 dpr** 向上取整（dpr=1 不做白工、dpr=2/3 也够锐）。
+//   ★ 它进 key：换屏（dpr 变）⇒ 缓存自然失效，不会拿旧倍率的图冒充新的。
+int ViewerModel::previewPxScale() const
+{
+    return qMax(1, int(std::ceil(m_dpr > 0 ? m_dpr : 1.0)));
+}
+
 QString ViewerModel::previewKeyOf(int heightPx, int index) const
 {
-    return QStringLiteral("%1-%2-%3").arg(m_previewGen).arg(heightPx).arg(index);
+    return QStringLiteral("%1-%2-%3-%4")
+        .arg(m_previewGen).arg(previewPxScale()).arg(heightPx).arg(index);
 }
 
 //   以 `center` 为中心左右交替取，直到铺满 `maxWidthPx`（最多 40 张）。
@@ -2077,7 +2121,7 @@ QVariantMap ViewerModel::previewStrip(int center, int heightPx, int maxWidthPx, 
         const QString key = previewKeyOf(heightPx, i);
         PreviewStore::Entry e;
         e.loc    = m_seq->at(i).loc;
-        e.target = QSize(iw * 2, heightPx * 2);
+        e.target = QSize(iw * previewPxScale(), heightPx * previewPxScale());
         entries.insert(key, e);
         if (!previewSettled(key)) ready = false;    // 在飞 / 还没解 ⇒ 这一批**还不能显示**
 
@@ -2174,7 +2218,8 @@ bool ViewerModel::previewEnsure(int center, int heightPx, int maxWidthPx, int ga
         PreviewJob j;
         j.key    = key;
         j.loc    = m_seq->at(i).loc;
-        j.target = QSize(previewItemWidth(i, heightPx) * 2, heightPx * 2);
+        j.target = QSize(previewItemWidth(i, heightPx) * previewPxScale(),
+                         heightPx * previewPxScale());
         jobs.append(j);
     }
     if (jobs.isEmpty()) return false;
