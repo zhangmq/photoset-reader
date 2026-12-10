@@ -6,6 +6,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QQuickItem>
 #include <QSGRendererInterface>
 #include <QQmlContext>
 #include <QCommandLineParser>
@@ -85,6 +86,69 @@ void onQuitSignal(int)
 }
 } // namespace
 #endif
+
+// ── 焦点/激活诊断（`--log-level debug`，一行）────────────────────────────────
+//   "应用里的快捷键全都不响应"只有两种第一现场，这条日志就回答是哪一种：
+//     ① 窗口不是**活动窗口**（Qt 收不到键 / `Shortcut` 只在活动窗口里触发）；
+//     ② 焦点被某个面板拿走（`Popup` / 对话框）—— `AppShortcuts` 的 A 系统会**整体让路**，
+//        这时的表现恰好也是"所有键都没反应"。
+//   ★ 平铺合成器（niri 等）多一种：**新窗口不一定被自动聚焦**（niri 的窗口规则
+//     `open-focused false`、`debug.strict-new-window-focus-policy` 都会让它不聚焦；
+//     layer-shell 启动器/菜单拿着键盘焦点时窗口也不匹配 `is-focused`）。窗口看着在、
+//     键全都不响 —— 就是这一条。2026-12-10 平板那次"所有热键无效"最后查到的就是没在前台。
+//   `inScope` = 按 `AppShortcuts` 的同一条判据算的（焦点为空 / 场景根 / 在查看界面子树里），
+//   所以这一行直接等于"快捷键门开没开"，不用再去猜 QML 的焦点链。
+class FocusTrace : public QObject
+{
+public:
+    explicit FocusTrace(QQuickWindow *win) : QObject(win), m_win(win) {}
+
+    void start()
+    {
+        //   `AppShortcuts`（objectName 固定为 appShortcuts，测试也在用）的父项 = 它声明的
+        //   `scope`（`FullscreenView` 根项）⇒ 用它的父链判"焦点是不是在查看界面里"。
+        if (QQuickItem *sc = m_win->findChild<QQuickItem *>(QStringLiteral("appShortcuts")))
+            m_scope = sc->parentItem();
+        connect(m_win, &QWindow::activeChanged, this, [this] { dump("active"); });
+        connect(m_win, &QWindow::visibilityChanged, this, [this] { dump("visibility"); });
+        connect(m_win, &QWindow::windowStateChanged, this, [this] { dump("state"); });
+        connect(m_win, &QQuickWindow::activeFocusItemChanged, this, [this] { dump("focus"); });
+        dump("start");
+    }
+
+private:
+    bool inScope(QQuickItem *f) const
+    {
+        if (!f || !f->parentItem()) return true;    // 空焦点 / 场景根 ⇒ A 系统生效
+        if (!m_scope) return true;                  // 找不到 scope 就不误报
+        for (QQuickItem *p = f; p; p = p->parentItem())
+            if (p == m_scope) return true;
+        return false;
+    }
+
+    void dump(const char *why)
+    {
+        QQuickItem *f = m_win->activeFocusItem();
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] focus: %1 active=%2 visible=%3 exposed=%4 state=%5 "
+                              "item=%6 parent=%7 inScope=%8 scope=%9")
+                   .arg(QLatin1String(why))
+                   .arg(m_win->isActive() ? 1 : 0)
+                   .arg(m_win->isVisible() ? 1 : 0)
+                   .arg(m_win->isExposed() ? 1 : 0)
+                   .arg(int(m_win->windowState()))
+                   .arg(f ? QString::fromLatin1(f->metaObject()->className())
+                          : QStringLiteral("-"))
+                   .arg(f && f->parentItem()
+                            ? QString::fromLatin1(f->parentItem()->metaObject()->className())
+                            : QStringLiteral("-"))
+                   .arg(inScope(f) ? 1 : 0)
+                   .arg(m_scope ? 1 : 0);
+    }
+
+    QQuickWindow *m_win = nullptr;
+    QQuickItem *m_scope = nullptr;      // = FullscreenView 根项（AppShortcuts 的父项）
+};
 
 // ── 应用级快捷键：只用 Qt 的**标准键**（QKeySequence），不自创键位 ──────────
 //   · 退出：`QKeySequence::Quit` = Ctrl+Q（Linux / Windows 一致）
@@ -435,6 +499,8 @@ int main(int argc, char *argv[])
             }
         };
         win->installEventFilter(new StandardShortcutFilter(win));   // 退出用平台标准键（Ctrl+Q）
+        //   焦点/激活诊断：`--log-level debug` 一行（见 FocusTrace 的说明）
+        (new FocusTrace(win))->start();
         //   全屏是**窗口管理器协议**：WM 改窗口状态（它自己的快捷键 / 最大化按钮）时，
         //   把状态回写到 VM，界面图标与行为跟着走；应用侧只发请求（QML 设 visibility）。
         QObject::connect(win, &QWindow::windowStateChanged, ui, [ui](Qt::WindowState st) {
