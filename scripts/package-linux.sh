@@ -165,6 +165,22 @@ for t in targets:
 print(f"  依赖闭包补进 {len(copied)} 个库 / {sum(s for s, _ in copied)/1048576:.1f} MB")
 PY
 
+# ④b **唯一随包带的依赖库：自编的 no-SMP libunrar**（2026-12-10）
+#     系统包的 unrar 带 `RAR_SMP`：每解压一次就 `new ThreadPool(≤8)`，而句柄是
+#     thread_local（每解码线程一个）⇒ 6 解码线程 = 103 条进程线程、20 句柄时在
+#     `Unpack::ProcessDecoded` 崩过；自编 no-SMP = 7 条。Windows 侧同一补丁是
+#     `RARCloseArchive` 死锁（docs/windows/pitfalls.md 坑-15）。
+#     编法见 `scripts/build-libunrar.sh`（下载上游 tarball + 去掉 -DRAR_SMP）。
+UNRAR_SO="${UNRAR_SO:-build/libunrar/${UNRAR_VERSION:-7.3.2}/libunrar.so}"
+if [ ! -f "$UNRAR_SO" ]; then
+  echo "  ✗ 缺少自编 libunrar：$UNRAR_SO" >&2
+  echo "    先跑：scripts/build-libunrar.sh --version ${UNRAR_VERSION:-7.3.2}" >&2
+  echo "    （不要用系统包的 libunrar：它带 RAR_SMP，线程数会翻十几倍）" >&2
+  exit 1
+fi
+cp "$UNRAR_SO" "$OUT/lib/libunrar.so"
+echo "  libunrar：自编 no-SMP（$UNRAR_SO）"
+
 # ⑤ strip 可执行文件（RelWithDebInfo 带 -g，68 MB → ~5 MB）；插件也 strip 一次
 strip --strip-unneeded "$OUT/bin/photoset-reader"
 find "$OUT" -name '*.so*' -type f -exec strip --strip-unneeded {} \; 2>/dev/null || true
