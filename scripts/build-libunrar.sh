@@ -33,6 +33,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+#   依赖：tar、make、（没给 --source 时）curl
+for tool in tar make; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "缺 $tool：先装构建工具（Arch: pacman -S $tool）" >&2; exit 1; }
+done
+[ -n "$SRC_TARBALL" ] || command -v curl >/dev/null 2>&1 || { echo "缺 curl（或给 --source 用本地缓存）" >&2; exit 1; }
+
 [ -n "$OUT" ] || OUT="build/libunrar/$VERSION"
 mkdir -p "$OUT"
 SO="$OUT/libunrar.so"

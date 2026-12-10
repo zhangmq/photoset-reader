@@ -10,6 +10,7 @@ name: linux
 #     发行版那个带 `RAR_SMP` ⇒ 每个打开着的包句柄一份线程池（6 解码线程 = 103 条进程线程，
 #     20 句柄时崩过），自编 no-SMP = 7 条；Windows 侧同一补丁是 `RARCloseArchive` 死锁。
 #     CI 里只拿 pacman 的 libunrar 当**构建期**的 -lunrar；**随包带的是自编那份**（见 Package 步）。
+#     ★ 自编走上游的 `makefile`（`make lib`）⇒ 依赖列表里必须有 **make**。
 #   ★ 发行版覆盖说明（给用户，不是给 CI）：`scripts/install-deps.sh` 覆盖
 #     Arch / Debian·Ubuntu / Fedora / openSUSE，含 libunrar 在各家的出处。
 #     本工作流只负责"这棵树能编、能过测试、能力探测正常"，**不是发布渠道**。
@@ -58,7 +59,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm
           pacman -S --noconfirm --needed \
-            git cmake ninja gcc pkgconf \
+            git cmake ninja make gcc pkgconf \
             qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-svg qt6-imageformats \
             libarchive libexif xz zlib libunrar \
             gdk-pixbuf2 \
@@ -220,7 +221,7 @@ jobs:
           #   !! 注释不能夹在 `\` 续行中间 —— shell 会把续行末尾的注释当成行尾，
           #      后面的参数就变成"命令找不到"（qt6-tools: command not found）。
           pacman -S --noconfirm --needed \
-            git cmake ninja gcc pkgconf \
+            git cmake ninja make gcc pkgconf \
             python \
             qt6-tools \
             zlib xz libarchive libexif libunrar \
