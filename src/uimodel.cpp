@@ -16,6 +16,7 @@
 #include "viewermodel.h"
 
 #include <QDateTime>
+#include <QtConcurrent>
 #ifdef IB_HAVE_DBUS
 #  include <QDBusConnection>
 #  include <QDBusMessage>
@@ -236,6 +237,7 @@ UiModel::~UiModel()
     }
     if (m_inhibitCookie && m_src.vm) { m_src.vm->setPlaying(false); updateScreenSaverInhibit(); }
     autosaveProgress();          // 退出前补一次（有变化且条件满足才写）
+    flushProgressWrites();       // 它走的是异步路 ⇒ 必须等它落地再拆来源
     releaseNow(m_src);
 }
 
@@ -1355,7 +1357,7 @@ void UiModel::setOpenedFromProgress(bool on)
 
 //   把当前来源写成 filePath。**元数据里所有"进度相关"的字段都按**当前浏览状态**取**
 //   —— 位置（label 链 + 页号）、第 N 条 / 共 M 条、版面（单/双）；不用任何缓存值。
-bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswords)
+bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswords, bool async)
 {
     //   * 只读模式只锁"当前关联的那一份"；另存 / 收藏写的是别的路径，照常（各自过锁）。
     if (m_progressReadOnly && filePath == m_progressFile) {
@@ -1429,6 +1431,45 @@ bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswo
             d.rows[row.first].password = m_src.seq->passwordToTry(key);
     }
 
+    //   ★★ 写盘分两条路（2026-12-10）：
+    //     · 显式保存（收藏 / 另存 / 提交密码 / 退出）**同步** —— 调用方紧接着要用结果；
+    //     · 自动保存**异步** —— 30 秒一次的 2685 行写盘会挡住 GUI 线程 28–132 ms，
+    //       正好落在高速滚动的帧里。挪到一条独立线程（`QThreadPool` 上限 1 ⇒ 串行）。
+    if (async) {
+        //   快照已经取好了：之后的变化会重新把 dirty 打上
+        m_progressDirty = false;
+        if (m_writeBusy) {                       // 在飞 ⇒ 合并成"写完再拍一次最新的"
+            m_writePending = true;
+            m_pendingPath = filePath;
+            m_pendingQuiet = quiet;
+            m_pendingSavePasswords = savePasswords;
+            return true;
+        }
+        if (!m_writePool) {
+            m_writePool = new QThreadPool(this);
+            m_writePool->setMaxThreadCount(1);
+            m_writeWatch = new QFutureWatcher<QPair<bool, QString>>(this);
+            connect(m_writeWatch, &QFutureWatcher<QPair<bool, QString>>::finished,
+                    this, &UiModel::finishProgressWrite);
+        }
+        m_writeBusy = true;
+        m_writingMeta = d.meta;
+        m_writingRows = d.rows.size();
+        m_writingPath = filePath;
+        m_writingSavePasswords = savePasswords;
+        m_writeClock.start();
+        m_writingEpoch = ++m_writeEpoch;
+        m_writeWatch->setFuture(QtConcurrent::run(
+            m_writePool, [data = std::move(d), filePath]() -> QPair<bool, QString> {
+                QString err;
+                const bool ok = progressfile::write(filePath, data, &err);
+                return {ok, err};
+            }));
+        return true;
+    }
+
+    //   同步路：先把还在飞的写等完（同一个文件不许两条线程一起写）
+    flushProgressWrites();
     QString err;
     if (!progressfile::write(filePath, d, &err)) {
         if (!quiet) notify(err.isEmpty() ? tr("Failed to save progress") : err);
@@ -1443,6 +1484,50 @@ bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswo
         m_src.seq->markPasswordsSaved();
     return true;
 }
+
+//   把在飞的异步写等完。**同步写 / 换关联文件 / 退出之前必须调** —— 否则两条路会抢
+//   同一个文件，或者退出时那次写还在跑。等完之后旧 future 的收尾一律作废（epoch 变了）。
+void UiModel::flushProgressWrites()
+{
+    if (!m_writeBusy && !m_writePending)
+        return;
+    if (m_writePool)
+        m_writePool->waitForDone();
+    ++m_writeEpoch;                 // 作废在途的 finished
+    m_writeBusy = false;
+    m_writePending = false;
+}
+
+//   异步写完成（GUI 线程）：记"已保存状态"、按结果决定是否重试、处理排队的那一次。
+void UiModel::finishProgressWrite()
+{
+    if (!m_writeWatch || m_writingEpoch != m_writeEpoch)
+        return;                     // 已被 flush 作废
+    m_writeBusy = false;
+    const QPair<bool, QString> r = m_writeWatch->result();
+    const qint64 ms = m_writeClock.isValid() ? m_writeClock.elapsed() : 0;
+    if (r.first) {
+        qCInfo(lcUi).noquote()
+            << QStringLiteral("[ui] progress saved: %1 (%2 rows, async %3ms)")
+                   .arg(m_writingPath).arg(m_writingRows).arg(ms);
+        snapshotSavedState(m_writingMeta, m_writingRows);
+        if (m_writingSavePasswords && m_src.seq)
+            m_src.seq->markPasswordsSaved();
+    } else {
+        qCWarning(lcUi).noquote()
+            << QStringLiteral("[ui] autosave failed: %1 (%2)").arg(m_writingPath, r.second);
+        m_progressDirty = true;     // 失败 ⇒ 下一拍再试
+    }
+    if (m_writePending) {
+        m_writePending = false;
+        //   路径换了（切来源 / 另存）⇒ 丢掉这次排队：那是旧来源的存档，
+        //   把当前来源的内容写进去就是错的。
+        if (m_pendingPath == m_progressFile)
+            writeProgress(m_pendingPath, m_pendingQuiet, m_pendingSavePasswords,
+                          /*async=*/true);
+    }
+}
+
 
 bool UiModel::saveProgressToFavorites(bool savePasswords)
 {
@@ -1674,7 +1759,8 @@ void UiModel::autosaveProgress()
         m_progressDirty = false;
         return;
     }
-    if (!writeProgress(m_progressFile, /*quiet=*/true))
+    if (!writeProgress(m_progressFile, /*quiet=*/true, /*savePasswords=*/false,
+                       /*async=*/true))
         return;
     m_progressDirty = false;
     qCDebug(lcUi).noquote() << QStringLiteral("[ui] autosave: %1").arg(m_progressFile);
@@ -1711,6 +1797,8 @@ bool UiModel::progressChangedSinceSave() const
 
 void UiModel::startTrackingProgress(const QString &file)
 {
+    //   换关联文件之前把在飞的写等完（否则那次写可能落在"刚被换掉的"路径上）
+    flushProgressWrites();
     m_progressFile = file;
     m_progressDirty = false;              // 刚写过 / 刚读过 ⇒ 不算有变化
 
@@ -1736,6 +1824,7 @@ void UiModel::startTrackingProgress(const QString &file)
 
 void UiModel::stopTrackingProgress()
 {
+    flushProgressWrites();       // 放开锁之前先让它写完
     m_progressFile.clear();
     m_progressDirty = false;
     m_progressLock.release();

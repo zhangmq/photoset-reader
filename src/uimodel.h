@@ -33,6 +33,9 @@
 
 #include <QImage>
 #include <QObject>
+#include <QElapsedTimer>
+#include <QFutureWatcher>
+#include <QThreadPool>
 #include <QHash>
 #include <memory>
 
@@ -355,9 +358,16 @@ private:
     void pumpSession();
     void onSequenceChanged();           // 序列长了 / 收尾了 ⇒ 通知 viewer
     void applyViewerDefaults(int layout = -1);         // 新建 viewer ⇒ 把全局默认下发一次
-    //   进度文件：把当前来源写成 `filePath`（保存的两条路 + 自动保存共用这一份实现）
+    //   进度文件：把当前来源写成 `filePath`（保存的两条路 + 自动保存共用这一份实现）。
+    //   ★ 默认**同步**（用户在等结果：收藏 / 另存 / 提交密码 / 退出），
+    //     `async=true` 只给自动保存用 —— 写盘挪到一条单独的线程，GUI 线程不再被
+    //     30 秒一次的 28–132 ms 挡住（2026-12-10 实测）。
     bool writeProgress(const QString &filePath, bool quiet = false,
-                       bool savePasswords = false);
+                       bool savePasswords = false, bool async = false);
+    //   把还在飞的异步写等完（切来源 / 关文件 / 写同一路径前必须先调）
+    void flushProgressWrites();
+    //   异步写完成（GUI 线程）：记"已保存状态" + 处理排队的那一次
+    void finishProgressWrite();
     // 加密压缩包：检查"这次扫描是不是卡在密码上"
     void checkPasswordNeeded();
     void restartScan();                 // 同一个序列再扫（提交密码后）
@@ -462,6 +472,26 @@ private:
     std::shared_ptr<PreviewStore> m_previewStore = std::make_shared<PreviewStore>();
     QTimer *m_autosave = nullptr;       // 固定间隔的自动保存
     bool    m_progressDirty = false;    // 位置 / 版面 / 行变过（没变就不重写）
+    //   ── 异步写盘（只有自动保存走）─────────────────────────────────────────
+    //    一条独立线程（QThreadPool 上限 1）⇒ 写盘串行、不跟解码抢线程池；
+    //    排队策略 = "写完再拍一次最新的"（最后写的赢，和设置文件同一口径）。
+    QThreadPool *m_writePool = nullptr;
+    QFutureWatcher<QPair<bool, QString>> *m_writeWatch = nullptr;   // ok / 错误串
+    bool    m_writeBusy = false;
+    bool    m_writePending = false;     // 在飞期间又来了一次请求（写完再写一次最新的）
+    QString m_pendingPath;
+    bool    m_pendingQuiet = true;
+    bool    m_pendingSavePasswords = false;
+    //   这次异步写要写进去的内容摘要（完成后据此记录"已保存状态"）
+    progressfile::Meta m_writingMeta;
+    int     m_writingRows = 0;
+    QString m_writingPath;
+    bool    m_writingSavePasswords = false;
+    QElapsedTimer m_writeClock;
+    //   代号：`flushProgressWrites()` 之后旧 future 的 finished 会被丢弃
+    //   （否则它会把"已经过时的快照"再记一遍，或者覆盖同步写的结果）
+    quint64 m_writeEpoch = 0;
+    quint64 m_writingEpoch = 0;
     //   * 独占锁（sidecar）：只在"当前关联了某份 .prsave"期间持有；切来源 / 另存时换锁。
     app::SettingsDraft *m_draft = nullptr;      // 设置对话框的草稿（构造时 new，父对象=this）
     progresslock::Guard m_progressLock;
