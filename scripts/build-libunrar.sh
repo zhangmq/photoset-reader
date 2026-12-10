@@ -75,7 +75,12 @@ make -C "$SRC" -j"$(nproc)" lib >&2
 cp "$SRC/libunrar.so" "$SO"
 
 # 自检：导出的符号在（链接我们二进制要 RAROpenArchiveEx）
-nm -D --defined-only "$SO" | grep -q ' RAROpenArchiveEx$' \
-  || { echo "编出来的 .so 没有 RAROpenArchiveEx —— 不是 libunrar？" >&2; exit 1; }
+#   ★ 不要用 `nm … | grep -q`：脚本开了 `pipefail`，而 `grep -q` 命中就退出会让 nm 吃
+#     SIGPIPE（141）⇒ 整条管道算失败（CI 上就这么红过一次，本地因为快没复现）。
+SYMS=$(nm -D --defined-only "$SO" 2>/dev/null || true)
+case "$SYMS" in
+  *RAROpenArchiveEx*) ;;
+  *) echo "编出来的 .so 没有 RAROpenArchiveEx —— 不是 libunrar？" >&2; exit 1 ;;
+esac
 echo "  编好：$SO（$(du -h "$SO" | cut -f1)，RAR_SMP 关闭）" >&2
 echo "$SO"
