@@ -87,8 +87,8 @@ inline int webtoonNextSpeed(int cur, int dir)
 // ══ 应用设置（配置文件）════════════════════════════════════════
 //   设计：docs/design/11-应用ViewModel设计.md §二 / 14 §9.3 / §10
 //
-//   · 位置：`~/.config/photoset-reader/settings.json`
-//     （`PHOTOSET_SETTINGS_FILE` / `PHOTOSET_CONFIG_DIR` 可覆盖，照旧）
+//   · 位置：`~/.config/photoset-reader/settings.json`（`QStandardPaths::AppConfigLocation`）
+//     —— 产品**没有**私有 env 后门（2026-11-04）；自测用标准的 `XDG_CONFIG_HOME` 隔离
 //   · 写法：**整文件全量写入**（用户定案：最后写的赢，不做事务）
 //   · **只存设置**。阅读进度 / 扫描结果**不存**（2026-10-31：图集库与 SQLite 已删；
 //     只有显式的「保存阅读进度」才落盘 —— 那一批还没做）。

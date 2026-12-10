@@ -17,8 +17,10 @@
 //   ③ 再起第二个**带路径**的实例 ⇒ 它必须启动、写自己的日志、且不写 `forwarded`；
 //   ④ 观察 4 秒，**两个进程都还在**。
 //
-//   ★ 用 `PHOTOSET_CONFIG_DIR` 把设置指到临时目录：多实例各写各的 settings.json，
-//     绝不能碰用户真实配置（这条套件也不例外）。
+//   ★ 用**标准的 `XDG_CONFIG_HOME`**把设置指到临时目录：多实例各写各的 settings.json，
+//     绝不能碰用户真实配置（这条套件也不例外）。产品里**没有**私有的配置 env 后门
+//     —— `PHOTOSET_CONFIG_DIR` 在 `3a4ffee` 就删了，别再用（2026-12-10 本机红的直接原因：
+//     测试读到了用户的真配置，`diagnostics: true` 的保留日志把 `--log-file` 换掉了）。
 
 #include <QDir>
 #include <QFile>
@@ -77,7 +79,7 @@ int main(int argc, char *argv[])
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             //    套件本身跑在 offscreen 上；子进程也一样（没有显示器也能验多实例）
             env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
-            env.insert(QStringLiteral("PHOTOSET_CONFIG_DIR"), cfg);
+            env.insert(QStringLiteral("XDG_CONFIG_HOME"), cfg);
             p->setProcessEnvironment(env);
             p->setProcessChannelMode(QProcess::MergedChannels);
             p->start(app, QStringList{src,
