@@ -38,6 +38,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: archlinux:latest
+    #   ★ libunrar 的版本**只在这里写一次**（两个 package 步骤都读它；Windows 在 windows.yml
+    #     顶部同样一个 `UNRAR_VERSION`）。构建时从 rarlab 下载，按我们的补丁关 RAR_SMP。
+    env:
+      UNRAR_VERSION: "7.3.2"
     steps:
       #   ★ 缓存 pacman 的包目录（2026-11-28）：容器每次都是全新的，`pacman -Syu` + 装
       #     ~40 个包要重下一遍。Arch 是滚动源，key 会随 workflow 变化而失效（失效就重下，
@@ -147,8 +151,6 @@ jobs:
         #   ★ 与 Windows 同一个补丁（那边屏蔽 os.hpp 的 `#define RAR_SMP`；这里改 makefile
         #     的 DEFINES，等价且不碰源码）。版本**钉在**脚本/环境变量里，构建时联网下载。
         #     理由与实测数字见 `scripts/build-libunrar.sh` 顶部。
-        env:
-          UNRAR_VERSION: "7.3.2"
         run: bash scripts/build-libunrar.sh --version "$UNRAR_VERSION" --out "build/libunrar/$UNRAR_VERSION"
 
       - name: Package
@@ -156,7 +158,6 @@ jobs:
         #      容器里启动 QGuiApplication 会直接 abort（exit 134，实测踩到）。
         env:
           QT_QPA_PLATFORM: offscreen
-          UNRAR_VERSION: "7.3.2"
         run: |
           cmake --install build --prefix dist
           #   ★ **唯一随包带的依赖库**：自编 no-SMP libunrar（理由见 build-libunrar.sh 顶部）。
