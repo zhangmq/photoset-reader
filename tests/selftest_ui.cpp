@@ -743,22 +743,35 @@ int main(int argc, char *argv[])
             auto vm = [&]() { return qobject_cast<fetch::ViewerModel *>(ui.viewer()); };
             //   ★ 判据用**夹具特征**（画布 1000 = 400+600）而不是"换了对象"：
             //     openPath 是异步的，旧来源可能也 ≥2 条。
+            //   几何一律读**留存清单**（设备像素）—— 产品与用例同一个事实源；
+            //   需要和窗口坐标比较时按 dpr 换回逻辑像素（与 QML 的坐标同一口径）。
+            const qreal tdpr = (win && win->devicePixelRatio() > 0) ? win->devicePixelRatio() : 1.0;
+            auto surfaceAt = [&](int i) {
+                auto *src = dynamic_cast<app::CanvasSource *>(vm());
+                return src ? src->surfaceDstRect(i) : QRect();
+            };
+            auto surfaceW = [&](int i) { return surfaceAt(i).width(); };
+            auto tile = [&](int i) {                     // 逻辑像素的切片矩形
+                const QRect r = surfaceAt(i);
+                return QRectF(r.x() / tdpr, r.y() / tdpr, r.width() / tdpr, r.height() / tdpr);
+            };
+
             bool ok = testsupport::waitFor([&] {
                 return vm() && vm()->totalPages() == 2 && vm()->canvasWidth() == 1000;
             }, 3000);
             if (vm()) vm()->setDoublePage(true);
             ok = ok && testsupport::waitFor([&] {
                 return vm() && vm()->keyCount() == 2 && vm()->canvasWidth() == 1000
-                       && vm()->tileAW() > 0 && vm()->tileBW() > 0;
+                       && surfaceW(0) > 0 && surfaceW(1) > 0;
             }, 10000);
             testsupport::waitFor([] { return false; }, 400);
 
-            //   ★ 2026-12-09：QML 里**不再有** tileA/tileB 容器（画布统一成一个保留模式组件），
-            //     几何改读**模型**的 `tileA*/tileB*`（本来就是单一事实源），另外再验一次
-            //     "画布拿到的 Surface"（`app::CanvasSource`）与它一致。
+            //   ★ 几何一律读**留存清单**（`app::CanvasSource`，设备像素）——
+            //     QML 里早就没有 tileA/tileB 容器，模型上那把"逻辑像素"的尺子也已删掉
+            //     （2026-12-10）。下面的断言按 dpr 换回逻辑像素，与窗口坐标可比。
             if (vm()) vm()->setDoublePage(true);
             testsupport::waitFor([&] { return vm() && vm()->keyCount() == 2
-                                              && vm()->tileAW() > 0 && vm()->tileBW() > 0; }, 10000);
+                                              && surfaceW(0) > 0 && surfaceW(1) > 0; }, 10000);
 
             auto *cs = dynamic_cast<app::CanvasSource *>(vm());
             check(cs != nullptr && cs->surfaceCount() >= 2,
@@ -775,9 +788,9 @@ int main(int argc, char *argv[])
             }
 
             {
-                const qreal ax = vm()->tileAX(), aw = vm()->tileAW();
-                const qreal bx = vm()->tileBX(), bw = vm()->tileBW();
-                const qreal ah = vm()->tileAH(), bh = vm()->tileBH();
+                const QRectF A = tile(0), B = tile(1);
+                const qreal ax = A.x(), aw = A.width(), ah = A.height();
+                const qreal bx = B.x(), bw = B.width(), bh = B.height();
                 //   ① 并排**无缝**：A 的右沿 == B 的左沿
                 check(qAbs(ax + aw - bx) < 0.6,
                       QStringLiteral("⑨ 两页无缝并排（A 右沿 %1，B 左沿 %2）")
@@ -787,11 +800,11 @@ int main(int argc, char *argv[])
                       QStringLiteral("⑨ 两页各自保持宽高比（A %1，B %2）").arg(aw / ah).arg(bw / bh));
                 //   ③ 放大到 3 倍：A 铺满左段，B 接在 A 右边、被窗口裁到剩余宽度
                 //   ★ 期望值要除 dpr：`zoom` 是"设备像素/源像素"，切片是**逻辑像素**（HiDPI 用例）。
-                const qreal dpr = win->devicePixelRatio();
+                const qreal dpr = tdpr;
                 vm()->setZoom(3.0);
                 testsupport::waitFor([] { return false; }, 400);
-                const qreal aw3 = vm()->tileAW(), bx3 = vm()->tileBX();
-                const qreal bw3 = vm()->tileBW();
+                const qreal aw3 = tile(0).width(), bx3 = tile(1).x();
+                const qreal bw3 = tile(1).width();
                 const qreal want3 = 1200.0 / dpr;
                 check(qAbs(aw3 - want3) < 1.0 && qAbs(bx3 - want3) < 1.0,
                       QStringLiteral("⑨ 3 倍：A 宽 %1、B 左沿 %2（期望 %3 / %3，dpr %4）")
@@ -803,11 +816,11 @@ int main(int argc, char *argv[])
                 vm()->panBy(-100, 0);          // 逻辑像素位移 ⇒ 设备像素 = 100*dpr
                 testsupport::waitFor([] { return false; }, 400);
                 const qreal wantPan = 100.0 * dpr;
-                check(qAbs(vm()->tileAW() - (want3 - 100.0)) < 1.0
-                          && qAbs(vm()->tileBX() - (want3 - 100.0)) < 1.0
+                check(qAbs(tile(0).width() - (want3 - 100.0)) < 1.0
+                          && qAbs(tile(1).x() - (want3 - 100.0)) < 1.0
                           && qAbs(vm()->panX() - wantPan) < 1.0,
                       QStringLiteral("⑨ 拖 100：A 宽 %1、B 左沿 %2、panX %3（期望 %4 / %4 / %5）")
-                          .arg(vm()->tileAW()).arg(vm()->tileBX()).arg(vm()->panX())
+                          .arg(tile(0).width()).arg(tile(1).x()).arg(vm()->panX())
                           .arg(want3 - 100.0).arg(wantPan));
             }
         }

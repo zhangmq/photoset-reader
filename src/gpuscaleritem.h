@@ -51,69 +51,19 @@ public:
         QPoint off;              // 整幅 (0,0) 在画布里的位置（可负）= 采样原点
     };
 
-    // 源图（C++ 与 **QML 绑定**都可用；QImage 隐式共享，零拷贝）
-    Q_PROPERTY(QImage sourceImage READ sourceImage WRITE setSourceImage NOTIFY sourceChanged)
-    Q_PROPERTY(QSize viewport READ viewport WRITE setViewport NOTIFY viewportChanged)
-    Q_PROPERTY(qreal zoom READ zoom WRITE setZoom NOTIFY zoomChanged)
-    Q_PROPERTY(qreal panX READ panX WRITE setPanX NOTIFY panChanged)
-    Q_PROPERTY(qreal panY READ panY WRITE setPanY NOTIFY panChanged)
-    Q_PROPERTY(bool autoSize READ autoSize WRITE setAutoSize NOTIFY autoSizeChanged)
-
-    // ── 条漫：一张图 = 「源矩形 → 目标矩形」（用户 2026-12-09 定的算法）──
-    //   模型侧由 (index, offset, 缩放) 算出这三个数（**全部是物理像素/源像素**，
-    //   不含 dpr 换算），这里只把它们交给缩放管线：
-    //     · `scale`    = **屏幕物理宽 × 倍率 / 源宽**（默认满宽 = 1；原图 7000、屏宽 3840、
-    //                    倍率 0.5 ⇒ 3840×0.5/7000）。它是"物理像素 / 源像素"。
-    //     · `srcRect`  = 要取的源像素矩形（已裁到屏幕可见那一段）。
-    //     · `dstRect`  = 落到渲染目标（= 整个窗口/颜色缓冲）的哪几行哪几列（物理像素）。
-    //   项的矩形固定 = 窗口（用户 2026-12-09："整个窗口区域都是你可渲染范围"），
-    //   滚动只改这几个数，不改几何。
-    Q_PROPERTY(qreal scale READ scale WRITE setScale NOTIFY placementChanged)
-    Q_PROPERTY(QRect srcRect READ srcRect WRITE setSrcRect NOTIFY placementChanged)
-    Q_PROPERTY(QRect dstRect READ dstRect WRITE setDstRect NOTIFY placementChanged)
     //   ★ 保留模式组件（用户 2026-12-09）：一个铺满窗口的项，照着模型那份**留存的**
     //     "画面上的每张图"整份重画（一次清屏 + 每张一次 draw）。
     //     `source` 实现 `app::CanvasSource`；它发 `surfacesChanged` 时本项重画。
     Q_PROPERTY(QObject *canvasSource READ canvasSource WRITE setCanvasSource NOTIFY canvasSourceChanged)
-    Q_PROPERTY(bool placementMode READ placementMode WRITE setPlacementMode NOTIFY placementModeChanged)
 
     // ── 算法（**唯一**的画质参数；键串与 `gpuscale::algorithmKey()` 同源）──
     Q_PROPERTY(QString algorithm READ algorithm WRITE setAlgorithm NOTIFY paramsChanged)
 
-    Q_PROPERTY(QSize sourceSize READ sourceSize NOTIFY sourceChanged)
-    Q_PROPERTY(QSize targetSize READ targetSize NOTIFY targetSizeChanged)
-    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
-
 public:
     explicit GpuScalerItem(QQuickItem *parent = nullptr);
 
-    // ── 源图（从 C++ 设；QImage 隐式共享，零拷贝）──
-    void setSourceImage(const QImage &img);
-    QImage sourceImage() const { return m_source; }
-    quint64 sourceGeneration() const { return m_sourceGen; }
-
-    // ── 视口 / fit / 交互缩放 / 平移 ──
-    QSize viewport() const { return m_viewport; }
-    void setViewport(const QSize &s);
-    qreal zoom() const { return m_zoom; }
-    void setZoom(qreal z);
-    qreal panX() const { return m_panX; }
-    void setPanX(qreal x);
-    qreal panY() const { return m_panY; }
-    void setPanY(qreal y);
-    bool autoSize() const { return m_autoSize; }
-    void setAutoSize(bool on);
-
     QObject *canvasSource() const { return m_sourceObj; }
     void setCanvasSource(QObject *o);
-    bool placementMode() const { return m_placementMode; }
-    void setPlacementMode(bool on);
-    qreal scale() const { return m_scale; }
-    void setScale(qreal v);
-    QRect srcRect() const { return m_srcRect; }
-    void setSrcRect(const QRect &r);
-    QRect dstRect() const { return m_dstRect; }
-    void setDstRect(const QRect &r);
 
     // ── 算法（唯一画质参数）──
     gpuscale::Params params() const;
@@ -121,32 +71,13 @@ public:
     QString algorithm() const;
     void setAlgorithm(const QString &key);      // "nearest"|"bicubic"|"lanczos2"|"lanczos3"（"smooth" 见头注释）
 
-    QSize sourceSize() const { return m_source.size(); }
-    QSize targetSize() const { return m_plan.dst; }        // 设备像素
-    QString status() const { return m_status; }
-
-    // 当前渲染计划（渲染线程在 synchronize() 里读；纯派生值）
-    gpuscale::Plan plan() const { return m_plan; }
-    //   画布模式：这一帧要画的 N 条（图 + 三个数）与它们的计划（缺图那条计划无效）
+    //   这一帧要画的 N 条（图 + 几何）与它们的计划（缺图那条计划无效）
     QVector<Snapshot> surfaces() const { return m_surf; }
     QVector<gpuscale::Plan> plans() const { return m_plans; }
-    void setPlanForTest(const gpuscale::Plan &p) { m_plan = p; }
-
-    // ── 便利入口（QML 可调）──
-    Q_INVOKABLE void resetView();                    // zoom=1、pan=0
 
 Q_SIGNALS:
-    void viewportChanged();
-    void zoomChanged();
-    void panChanged();
-    void autoSizeChanged();
-    void placementModeChanged();
     void canvasSourceChanged();
-    void placementChanged();
     void paramsChanged();
-    void sourceChanged();
-    void targetSizeChanged();
-    void statusChanged();
 
 protected:
     QQuickRhiItemRenderer *createRenderer() override;
@@ -155,30 +86,15 @@ protected:
 
 private:
     void updatePlan();
-    void setStatus(const QString &s);
 
-    QImage m_source;
-    quint64 m_sourceGen = 0;
-
-    QSize m_viewport = QSize(1, 1);
-    qreal m_zoom = 1.0;
-    qreal m_panX = 0.0;
-    qreal m_panY = 0.0;
-    bool m_autoSize = true;
     QObject *m_sourceObj = nullptr;
     QMetaObject::Connection m_sourceConn;
 
     QVector<Snapshot> m_surf;                 // 这一帧要画的（从 canvasSource 现取）
     QVector<gpuscale::Plan> m_plans;          // 与 m_surf 一一对应（缺图那条无效）
-    bool m_canvasMode = false;
-    bool m_placementMode = false;
-    qreal m_scale = 1.0;
-    QRect m_srcRect;
-    QRect m_dstRect;
+    QSize m_targetPx;                         // 颜色缓冲（= 组件尺寸 × dpr，设备像素）
 
     gpuscale::Params m_params;
-    gpuscale::Plan m_plan;
-    QString m_status;
     bool m_inUpdate = false;
 
     friend class GpuScalerRenderer;

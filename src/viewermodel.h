@@ -111,9 +111,9 @@ public:
     QRect  dstRect() const { return m_dstRect; }
     int    index() const { return m_index; }
     bool   used() const { return m_index >= 0; }
-    int  setTile(int index, const QImage &img, const QSize &srcSize, const QRect &srcRect,
+    void setTile(int index, const QImage &img, const QSize &srcSize, const QRect &srcRect,
                  const QRect &dstRect, qreal scale, const QSize &full, const QPoint &off)
-    {   //   返回值 = 这一拍发了哪些信号（位掩码；给诊断用）
+    {   //   每个属性各发各的信号（见类头注释：共用信号会让 QML 每帧重传纹理）
         const bool idxNew  = (index != m_index);
         //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
         const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
@@ -126,7 +126,6 @@ public:
                         m_full = full; m_off = off;
                         emit placementChanged(); }
         if (idxNew)   { m_index = index; emit indexChanged(); }
-        return (imgNew ? 1 : 0) | (tileNew ? 2 : 0) | (idxNew ? 8 : 0);
     }
     void clear()
     {
@@ -162,23 +161,6 @@ class ViewerModel : public QObject, public app::CanvasSource
     //   ★ QML 边界的那一份**投影**（界面只要"是不是双幅"这一个布尔）：
     //     概念本身 = `app::Layout`（`appsettings.h`）＝ 库里 `reading_layout` 存的那份。
     Q_PROPERTY(bool doublePage READ doublePage WRITE setDoublePage NOTIFY doublePageChanged)  // 写 = 换版面
-    //   每个条目在窗口里的**可见切片**（几何全在模型里算，QML 只照着摆）：
-    //   `x/y/w/h` = 逻辑像素的窗口坐标；`panX/panY` = 切片在缩放后图像里的起点（设备像素）。
-    //   ★ 为什么是 12 个标量而不是一个 map：QML 对 `QObject*`（`ui.viewer`）上的
-    //     **对象/容器属性**不登记依赖（实测绑定停在第一次求值），标量属性才跟着 changed 走。
-    //   ★ 为什么不让 QML 自己算：`QImage` 在 JS 里没有 `width`/`height`（不是 QML 值类型）。
-    Q_PROPERTY(qreal tileAX READ tileAX NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileAY READ tileAY NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileAW READ tileAW NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileAH READ tileAH NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileAPanX READ tileAPanX NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileAPanY READ tileAPanY NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileBX READ tileBX NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileBY READ tileBY NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileBW READ tileBW NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileBH READ tileBH NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileBPanX READ tileBPanX NOTIFY tilesChanged)
-    Q_PROPERTY(qreal tileBPanY READ tileBPanY NOTIFY tilesChanged)
     //   循环（到头怎么办）＝ 会话级、不写盘：0 不循环 / 1 全部循环 / 2 文件夹循环
     //   （**值就是界面的菜单下标**，一份表示）
     Q_PROPERTY(int loopMode READ loopMode WRITE setLoopMode NOTIFY loopModeChanged)
@@ -220,7 +202,6 @@ class ViewerModel : public QObject, public app::CanvasSource
     //   条漫**自动滚动速度**（逻辑像素/秒）：与幻灯片间隔是**两个量**（不共用、不换算）
     Q_PROPERTY(int webtoonSpeed READ webtoonSpeed WRITE setWebtoonSpeed
                              NOTIFY webtoonSpeedChanged)
-    Q_PROPERTY(qreal webtoonTotalH READ webtoonTotalH NOTIFY webtoonScrollYChanged)
     Q_PROPERTY(int webtoonIndex READ webtoonIndex NOTIFY webtoonScrollYChanged)
     Q_PROPERTY(QObject *slot0 READ slot0 CONSTANT)
     Q_PROPERTY(QObject *slot1 READ slot1 CONSTANT)
@@ -290,11 +271,12 @@ public:
     void  setWebtoon(bool on);
     qreal webtoonScrollY() const;                      // **派生**：itemY(pos) + 偏移
     void  setWebtoonScrollY(qreal y);
-    qreal webtoonTotalH() const;
     qreal webtoonZoom() const { return m_wtScale; }
     int   webtoonSpeed() const { return m_wtSpeedPx; }
     void  setWebtoonSpeed(int pxPerSec);
     void  setWebtoonZoom(qreal s);
+    //   条漫：倍率乘一个系数（`zoomStep` 用；**不是**给 QML 的入口）
+    void  webtoonZoomBy(qreal factor);
     //   条漫缩放的**唯一范围**：屏宽的 1/4 ～ **1 倍**（用户 2026-12-08 定）。
     //   ★ 上限就是窗口宽：列宽超过窗口就要横向 pan，而"纵向流 + 横向 pan"这套逻辑
     //     会把滚动/位置/切片全搅在一起 —— 索性不允许（要看细节用页模式）。
@@ -335,12 +317,12 @@ public:
     Q_INVOKABLE void webtoonSeek(int item);
     //   条漫：按**屏的比例**滚动（↑↓ = 0.25，PgUp/PgDn = 1）
     Q_INVOKABLE void webtoonScrollStep(qreal screens);
-    //   条漫：倍率乘一个系数（滚轮 / +/-；连续，不是档位表）
-    Q_INVOKABLE void webtoonZoomBy(qreal factor);
     //   条漫存档：当前位置的"条目内**源像素** y" / 按它恢复（视口还没到就先记着）
     qreal webtoonItemOffsetPx() const;
     void  webtoonSeekOffset(int item, qreal srcOffsetPx);
     Q_INVOKABLE void applyFit();
+    //   `dx/dy` = **逻辑像素**（QML 的指针位移就是它）；换算到设备像素只在这里做一次。
+    //   不要改口径：`m_panX/m_panY` 是设备像素，调用方（QML）**不做**任何 dpr 换算。
     Q_INVOKABLE void panBy(qreal dx, qreal dy);
     //   ★ 加密压缩包（设计 22 §5.3）：用户提交了密码 ⇒ 把**所有"等密码"的结论**清掉再重取。
     //     唯一调用点 = "提交密码"，**不做任何自动重试**。
@@ -367,7 +349,6 @@ public:
     //   不能在 C++ 里另写一个数 —— 否则布局和定位框的计算会差一点，用户 2026-11-03 指出）
     Q_INVOKABLE QVariantMap previewStrip(int center, int heightPx, int maxWidthPx, int gapPx);
     //   预览条里"第 index 条"的**显示宽度**（数据来自序列本身，不看预览条里有没有它）
-    Q_INVOKABLE int previewItemWidth(int index, int heightPx) const;
 
     //   ★★ 派活（用户 2026-11-06 定的模型）：只派"此刻还缺的"那几张 ——
     //     已缓存 / 已判失败 / 正在解**都跳过**（幂等：调一次和调十次一样，不会重复解）。
@@ -417,18 +398,6 @@ public:
     bool doublePage() const { return m_layout == app::Layout::Double; }
     int  canvasWidth() const { return canvasSize().width(); }
     int  canvasHeight() const { return canvasSize().height(); }
-    qreal tileAX() const { return m_tile[0].x; }
-    qreal tileAY() const { return m_tile[0].y; }
-    qreal tileAW() const { return m_tile[0].w; }
-    qreal tileAH() const { return m_tile[0].h; }
-    qreal tileAPanX() const { return m_tile[0].panX; }
-    qreal tileAPanY() const { return m_tile[0].panY; }
-    qreal tileBX() const { return m_tile[1].x; }
-    qreal tileBY() const { return m_tile[1].y; }
-    qreal tileBW() const { return m_tile[1].w; }
-    qreal tileBH() const { return m_tile[1].h; }
-    qreal tileBPanX() const { return m_tile[1].panX; }
-    qreal tileBPanY() const { return m_tile[1].panY; }
     void setDoublePage(bool on);                    // 换版面（保留当前位置，屏重算）
     int  loopMode() const { return int(m_loop); }
     void setLoopMode(int mode);                     // 写 = 换循环模式（不写盘；进沉浸视图回默认）
@@ -453,7 +422,6 @@ Q_SIGNALS:
     void doublePageChanged();
     void fitModeChanged();
     void zoomChanged();
-    void tilesChanged();
     void webtoonChanged();
     void webtoonScrollYChanged();
     void webtoonZoomChanged();
@@ -748,18 +716,20 @@ private:
     void onOsdDetail(quint64 epoch, int item, const OsdDetail &d);
 
     //   一个条目的可见切片（逻辑像素 + 设备像素的 pan）
-    struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panX = 0, panY = 0; };
+    //   ★ 口径**一个字段一个名字**：`x/y/w/h` 是逻辑像素（QML 坐标），
+    //     `panDevX/panDevY` 是设备像素（切片在缩放后图像里的起点，与 `m_panX/Y` 同口径）。
+    struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panDevX = 0, panDevY = 0; };
     TileGeom m_tile[2];
-    void recalcTiles();                       // 重算 m_tile[0..1] 并发 tilesChanged
+    void recalcTiles();                       // 重算 m_tile[0..1]（画布从这里取留存清单）
     int    m_fitMode = 1;                     // 0 原始 / 1 适应窗口 / 2 适应宽度 / 3 适应高度
     qreal  m_zoom = 1.0, m_panX = 0.0, m_panY = 0.0;
-    QSize  m_viewport;                        // 设备像素
+    QSize  m_viewportPx;                        // 设备像素
     qreal  m_dpr = 1.0;
     bool   m_freeZoom = false;                // zoom 被用户改过 ⇒ fit 不再接管（pan 不算）
     bool   m_zoomLocked = false;
     //   ── 条漫（Webtoon）模式状态 ──────────────────────────────────────────
-    //     `zoom` 在条漫里是**列宽倍率**（1 = 满宽）；滚动量 = `m_wtScrollY`（**逻辑像素**，
-    //      跟 QML 的 Flickable 同一口径，省一次换算）。
+    //     `zoom` 在条漫里是**列宽倍率**（1 = 满宽）；滚动位置 = (`m_pos`, `m_wtOffsetPx`)，
+    //     两者都是**不依赖设备**的量；到屏幕只在 `webtoonScreenTop()` 里换算一次。
     bool   m_webtoon = false;
     qreal  m_wtScale = 1.0;
     int    m_wtSpeedPx = 120;            // 条漫自动滚动：**逻辑像素/秒**
@@ -779,7 +749,7 @@ private:
     void  webtoonEnsureLayout() const;
     //   可见区间首条目（按屏幕顶边二分）：滚动时不再从头扫全表
     int  webtoonFirstVisible(qreal docScroll) const;
-    //   条漫：**这一帧会落到屏上的条目**（可见 + 屏外半屏余量），按顺序，受槽位上限约束。
+    //   条漫：**这一帧会落到屏上的条目**（可见 + 后面那一条），按顺序，受槽位上限约束。
     //   ★ 它是**派生量**（由 index/offset/缩放 现算），不是留存状态；
     //     同时充当"解码结果不许释放"的判据（用户 2026-12-09）。
     QVector<int> webtoonPlacedItems() const;
@@ -799,7 +769,11 @@ private:
     void ensureSurfaces() const
     {
         if (m_surfValid) return;
-        const_cast<ViewerModel *>(this)->recalcSlots();
+        //   ★ **按模式**选重算函数（2026-12-10 修）：`recalcSlots()` 是条漫专用的，
+        //     页模式走到它会把槽位全 `clear()` ⇒ 画布拿到一份空清单（页模式白屏）。
+        //     以前靠"`m_surfValid` 恰好已经是 true"侥幸躲过，取用顺序一变就现形。
+        if (m_webtoon) const_cast<ViewerModel *>(this)->recalcSlots();
+        else           const_cast<ViewerModel *>(this)->recalcTiles();
         m_surfValid = true;
     }
     bool m_decodeWindowPending = false;
@@ -827,7 +801,7 @@ private:
     QString m_scaleAlgorithm = QStringLiteral("lanczos3");
     QString m_screenName;                     // 当前这一屏的文件名（上屏时按真实条目算）
     QString m_screenPath;                     // 当前这一屏的路径（同上）
-    int m_slotImg = 0, m_slotGeom = 0, m_slotIdx = 0;   // 诊断：槽位信号计数（图 / 切片 / 条目）
+    int   previewItemWidth(int index, int heightPx) const;   // 只给 previewStrip 用
     QVariantList osdColumn(int itemIndex);    // OSD 的一列（按需读；见 osdRows）
     QString      relativePathOf(int itemIndex) const;   // 相对图集根的路径（`A!/B`）
     QTimer  *m_beat = nullptr;                // 单发闹钟（只负责"到点叫醒"，不参与节奏）

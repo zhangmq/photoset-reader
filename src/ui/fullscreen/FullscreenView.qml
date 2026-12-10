@@ -169,7 +169,9 @@ Item {
                 if (root.webtoon)
                     ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - (m.y - lastY)
                 else
-                    ui.viewer.panBy((m.x - lastX) * root.dpr, (m.y - lastY) * root.dpr)
+                    //   ★ `panBy` 收**逻辑像素**、内部按 dpr 换算（唯一换算点）——
+                    //     这里**不许**再乘 dpr（2026-12-10 修：那会让 dpr=2 的屏上拖拽 2 倍快）。
+                    ui.viewer.panBy(m.x - lastX, m.y - lastY)
                 lastX = m.x
                 lastY = m.y
             }

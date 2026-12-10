@@ -561,12 +561,20 @@ int runViewerSelfTest(const QString &realDir)
             check(vm2.canvasWidth() == 1200 && vm2.canvasHeight() == 800,
                   QStringLiteral("⑪ 双幅按高对齐：画布 %1×%2（期望 1200×800）")
                       .arg(vm2.canvasWidth()).arg(vm2.canvasHeight()));
-            check(qAbs(vm2.tileAH() - vm2.tileBH()) < 1.0,
+            //   ★ 几何一律读**留存清单**（`CanvasSource`，设备像素）——模型的唯一事实源；
+            //     逻辑像素那把尺子（tileA*/tileB*）已随 QML 一起删掉（2026-12-10）。
+            auto *cs2 = dynamic_cast<app::CanvasSource *>(&vm2);
+            //   清单是**图到了才填**的（缺图那条计划无效），等它两条都就位
+            waitUntil([&] { return cs2 && !cs2->surfaceDstRect(0).isEmpty()
+                                     && !cs2->surfaceDstRect(1).isEmpty(); }, 10000);
+            const QRect a2 = cs2 ? cs2->surfaceDstRect(0) : QRect();
+            const QRect b2 = cs2 ? cs2->surfaceDstRect(1) : QRect();
+            check(cs2 && qAbs(a2.height() - b2.height()) <= 1,
                   QStringLiteral("⑪ 双幅两页显示同高（%1 / %2）")
-                      .arg(vm2.tileAH()).arg(vm2.tileBH()));
-            check(qAbs(vm2.tileBW() / vm2.tileBH() - 1.0) < 1e-3,
+                      .arg(a2.height()).arg(b2.height()));
+            check(qAbs(double(b2.width()) / qMax(1, b2.height()) - 1.0) < 1e-3,
                   QStringLiteral("⑪ 矮页保持自己的宽高比（%1）")
-                      .arg(vm2.tileBW() / vm2.tileBH()));
+                      .arg(double(b2.width()) / qMax(1, b2.height())));
         }
 
         //   ★ 窗口缩放（viewport 变化）⇒ 留存清单必须**跟着重算**（2026-12-09 用户抓到过：
@@ -617,6 +625,19 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑪ 页模式也进留存清单（%1 条，几何%2 %3）")
                       .arg(withImage).arg(geomOk ? QStringLiteral("对") : QStringLiteral("错"))
                       .arg(detail));
+        }
+
+        //   ★ 拖拽口径（2026-12-10）：`panBy` 收**逻辑像素**，换算成设备像素只在模型里做一次。
+        //     QML 侧不许再乘 dpr —— 那会让 dpr=2 的屏上拖拽 2 倍快（当天修掉的回归）。
+        //     判据：dpr=2、1:1 缩放下拖 10 逻辑像素 ⇒ pan 变化 20 **设备**像素。
+        {
+            vm.setViewport(100, 100, 2.0);       // 逻辑 100×100 ⇒ 设备 200×200
+            vm.zoomToRatio(1.0);                 // 1:1（设备口径）⇒ 画布 400×800，横纵都有余量
+            const qreal before = vm.panX();
+            vm.panBy(-10, 0);                    // 往左拖 10 逻辑像素
+            check(qAbs(vm.panX() - (before + 20)) < 1.0,
+                  QStringLiteral("⑪ panBy 收逻辑像素：dpr=2 拖 10 ⇒ pan +20（%1 → %2）")
+                      .arg(before).arg(vm.panX()));
         }
 
     }
@@ -670,9 +691,13 @@ int runViewerSelfTest(const QString &realDir)
                          && !q->property("image").value<QImage>().isNull();
               }, 30000),
               QStringLiteral("⑫ 槽位 0 拿到图（解码窗口已按条漫派活）"));
-        //   满宽：列宽 200 ⇒ 每条 400×800 → 200×400；三条总高 1200
-        check(qAbs(vm.webtoonTotalH() - 1200.0) < 1.0,
-              QStringLiteral("⑫ 总高 = 3 × 400 = 1200（实际 %1）").arg(vm.webtoonTotalH()));
+        //   满宽：列宽 200 ⇒ 每条 400×800 → 200×400；三条总高 2400（不依赖设备的单位，
+        //   对 QML 是总高 1200 逻辑像素）。上限 = 总高 − 窗高/G = 2400 − 400 = 2000，
+        //   换成逻辑像素 = 2000 × 0.5 / 1 = 1000。
+        vm.setWebtoonScrollY(1e6);           // 推到底 ⇒ 被夹在上限
+        check(qAbs(vm.webtoonScrollY() - 1000.0) < 1.0,
+              QStringLiteral("⑫ 滚到底 = 上限 1000 逻辑像素（实际 %1）")
+                  .arg(vm.webtoonScrollY()));
 
         vm.setWebtoonScrollY(0);
         check(vm.webtoonIndex() == 0, QStringLiteral("⑫ 顶部 ⇒ 第 0 条"));
@@ -849,7 +874,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.setWebtoonZoom(0.05);             // 低于下限 ⇒ 夹到 0.25
         check(qAbs(vm.webtoonZoom() - 0.25) < 1e-6,
               QStringLiteral("⑫ 列宽倍率下限 = 屏宽 1/4（实际 %1）").arg(vm.webtoonZoom()));
-        vm.webtoonZoomBy(1.1);
+        vm.zoomStep(+1);                     // 条漫里 = 列宽倍率 ×1.1
         check(vm.webtoonZoom() > 0.25 && vm.webtoonZoom() < 0.3,
               QStringLiteral("⑫ 倍率按 1.1 连续步进（实际 %1）").arg(vm.webtoonZoom()));
         vm.setWebtoonZoom(1.0);
