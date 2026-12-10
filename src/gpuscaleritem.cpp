@@ -346,6 +346,13 @@ GpuScalerItem::GpuScalerItem(QQuickItem *parent)
     setColorBufferFormat(TextureFormat::RGBA8);         // 与 shader 的最终输出一致
     // mirrorVertically 保持默认 false：我们的颜色缓冲第 0 行就是图像第 0 行
     //   （QRhi 的纹理行序约定；见 `--gpuscale-probe` 的朝向自检）
+    //   ★★ 开混合**必须在构造时**就开（2026-12-10 用户报"空窗口渲染不正常"）：
+    //     画布没画到的地方是**透明**的（`renderCanvas` 把颜色缓冲 clear 成 0,0,0,0），
+    //     混合关着 ⇒ 这张透明的颜色缓冲被当成**不透明黑**合成上去 ⇒ 铺满窗口的画布
+    //     把 `Theme.bgBase` 底和整个窗口盖成纯黑。
+    //     以前只在 `setCanvasSource()` 里开，而它开头有 `if (o == m_sourceObj) return`：
+    //     **没有来源**（空窗口，`canvasSource` 一直是 null）时那一行永远走不到。
+    setAlphaBlending(true);
 }
 
 void GpuScalerItem::setCanvasSource(QObject *o)
@@ -356,7 +363,7 @@ void GpuScalerItem::setCanvasSource(QObject *o)
     if (o) m_sourceConn = connect(o, SIGNAL(surfacesChanged()), this, SLOT(markDirty()),
                                  Qt::UniqueConnection);
     //   画布：没画到的地方要透出底图（颜色缓冲 = 组件尺寸 × dpr，窗口缩放时重算）
-    setAlphaBlending(true);
+    //   ★ 混合在**构造函数**里已经开了 —— 别挪到这里：没有来源时这一行走不到（见那里）
     emit canvasSourceChanged();
     updatePlan();
 }

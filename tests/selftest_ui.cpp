@@ -19,6 +19,7 @@
 //   ⇒ 同一个二进制会把"缩放 1"和"缩放 1.35"两条都跑一遍。
 
 #include "canvassource.h"
+#include "gpuscaleritem.h"
 #include "uimodel.h"
 #include "previewprovider.h"
 
@@ -162,6 +163,18 @@ int main(int argc, char *argv[])
               QStringLiteral("① 加载零 QML 警告（实际 %1 条，见日志）").arg(g_loadWarnings));
         check(qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)) != nullptr,
               QStringLiteral("① 根对象是 QQuickWindow"));
+
+        //   ── ① 画布组件：**没有来源时**也必须开混合 ──────────────────────────
+        //     2026-12-10 用户报"空窗口渲染不正常"：画布没画到的地方是**透明**的
+        //     （`renderCanvas` 把颜色缓冲 clear 成 0,0,0,0）；混合关着时那张透明纹理
+        //     被当成**不透明黑**合成上去 ⇒ 铺满窗口的画布把 `Theme.bgBase` 盖成纯黑。
+        //     以前只在 `setCanvasSource()` 里开，而它开头 `if (o == m_sourceObj) return`
+        //     ⇒ 空窗口（`canvasSource` 一直是 null）永远走不到那一行。这条钉的是默认值。
+        {
+            GpuScalerItem item;
+            check(item.alphaBlending(),
+                  QStringLiteral("① ★ 没有来源的画布也开混合（关着 ⇒ 整窗纯黑，2026-12-10 用户报）"));
+        }
 
         //   ── ② HintBubble：不抢指针（Popup.Item）+ 位置在目标上方 ──────────
         const BubbleProbe b = probeBubble(&engine, 1.0);
