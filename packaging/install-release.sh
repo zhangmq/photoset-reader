@@ -29,6 +29,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
          "$PREFIX/share/applications/$DESKTOP_NAME" \
          "$PREFIX/share/mime/packages/$MIME_NAME"
   rm -rf "$PREFIX/share/doc/photoset-reader"
+  rm -f  "$PREFIX/lib/libunrar.so"      # 随包那份（系统装的不动）
   for d in "$PREFIX"/share/icons/hicolor/*/apps; do rm -f "$d/photoset-reader.png"; done
   rm -f "$PREFIX/share/icons/hicolor/scalable/apps/photoset-reader.svg"
   command -v update-desktop-database >/dev/null && update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
@@ -46,9 +47,9 @@ if command -v ldd >/dev/null; then
     echo >&2
     echo "这是**系统依赖版**：请先用发行版的包管理器装好 Qt 6 与第三方库，例如：" >&2
     case "$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | head -1)" in
-      arch|endeavouros|manjaro) echo "  sudo pacman -S qt6-base qt6-declarative qt6-shadertools libarchive libexif libheif libunrar zlib liblzma" >&2 ;;
-      debian|ubuntu)            echo "  sudo apt install qt6-base-dev qt6-declarative-dev qt6-shadertools-dev libarchive13 libexif12 libheif1 libunrar5 zlib1g liblzma5" >&2 ;;
-      fedora|rhel|centos)       echo "  sudo dnf install qt6-qtbase qt6-qtdeclarative qt6-qtshadertools libarchive libexif libheif unrar-free zlib xz-libs" >&2 ;;
+      arch|endeavouros|manjaro) echo "  sudo pacman -S qt6-base qt6-declarative qt6-shadertools libarchive libexif libheif zlib liblzma" >&2 ;;
+      debian|ubuntu)            echo "  sudo apt install qt6-base-dev qt6-declarative-dev qt6-shadertools-dev libarchive13 libexif12 libheif1 zlib1g liblzma5" >&2 ;;
+      fedora|rhel|centos)       echo "  sudo dnf install qt6-qtbase qt6-qtdeclarative qt6-qtshadertools libarchive libexif libheif zlib xz-libs" >&2 ;;
       *)                        echo "  详见项目 README 的依赖列表" >&2 ;;
     esac
     exit 1
@@ -62,6 +63,13 @@ echo "== 安装到 $PREFIX =="
 mkdir -p "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/mime/packages" \
          "$PREFIX/share/icons/hicolor" "$PREFIX/share/doc/photoset-reader"
 install -m755 "$HERE/bin/photoset-reader" "$PREFIX/bin/photoset-reader"
+#   ★ 唯一随包带的依赖库：**自编 no-SMP 的 libunrar**（理由见 scripts/build-libunrar.sh
+#     顶部；系统包带 RAR_SMP 会让线程数翻十几倍）。装到 $PREFIX/lib，靠二进制里的
+#     RPATH `$ORIGIN/../lib` 解析 —— 优先级高于系统那份。
+if [ -d "$HERE/lib" ]; then
+  mkdir -p "$PREFIX/lib"
+  cp -a "$HERE/lib/." "$PREFIX/lib/"
+fi
 install -m644 "$HERE/share/applications/$DESKTOP_NAME" "$PREFIX/share/applications/$DESKTOP_NAME"
 install -m644 "$HERE/share/mime/packages/$MIME_NAME"  "$PREFIX/share/mime/packages/$MIME_NAME"
 install -m644 "$HERE/share/doc/photoset-reader/"*     "$PREFIX/share/doc/photoset-reader/" 2>/dev/null || true
