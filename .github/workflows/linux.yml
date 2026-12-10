@@ -286,6 +286,14 @@ jobs:
           ./scripts/build-minimal-deps.sh .tmp/deps
           ls .tmp/deps/lib
 
+      - name: Build libunrar (RAR_SMP off)
+        #   ★ 与 tarball 包同一个补丁（见 scripts/build-libunrar.sh 顶部）：系统包带 RAR_SMP
+        #     ⇒ 6 解码线程 103 条进程线程、20 句柄崩过。放进 `.tmp/deps/lib` 之后，
+        #     `package-appimage.sh` 的 ldd 闭包（LD_LIBRARY_PATH=deps/lib）就会带上这一份。
+        env:
+          UNRAR_VERSION: "7.3.2"
+        run: bash scripts/build-libunrar.sh --version "$UNRAR_VERSION" --out .tmp/deps/lib
+
       - name: Configure and build (static)
         env:
           #   让 CMake 优先用最小化的 libarchive（而不是系统那个带 ICU 的）
