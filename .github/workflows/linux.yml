@@ -165,9 +165,13 @@ jobs:
           #     其余依赖仍按"目标机自己装"（qt6 / libarchive / libexif）。
           mkdir -p dist/lib
           cp "build/libunrar/$UNRAR_VERSION/libunrar.so" dist/lib/
-          if ! ldd dist/bin/photoset-reader | grep -q "libunrar.so => .*dist/lib/libunrar.so"; then
+          #   ★ 用 realpath 比：ldd 打出来的是 `dist/bin/../lib/libunrar.so`（带 `..`），
+          #     直接 grep 字面路径会误判（第一次跑就是这么红的）。
+          got=$(ldd dist/bin/photoset-reader | awk '/libunrar\.so/{print $3}')
+          want=$(realpath dist/lib/libunrar.so)
+          if [ "$(realpath "$got" 2>/dev/null)" != "$want" ]; then
             echo "--- ldd ---"; ldd dist/bin/photoset-reader | grep -i unrar || true
-            echo "::error::包内的 libunrar 没被解析到（RPATH 应指向 \$ORIGIN/../lib）"
+            echo "::error::包内的 libunrar 没被解析到（RPATH 应指向 \$ORIGIN/../lib；got=$got）"
             exit 1
           fi
           echo "已随包带自编 libunrar（no-SMP）" 
