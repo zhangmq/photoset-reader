@@ -413,7 +413,8 @@ void ViewerModel::setDownsampleOnLoad(bool on)
 //   ★ 三种"没图"分开处理（2026-11-05）：**等密码 / 缺 / 占位图**（占位图已在工作线程画好，
 //     到这里就是一张普通图）。
 void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int passwordLevel,
-                           bool passwordUsed, qint64 submittedAtMs, qint64 readMs, qint64 decodeMs)
+                           bool passwordUsed, qint64 submittedAtMs, qint64 readMs, qint64 decodeMs,
+                           bool placeholder)
 {
     if (epoch != m_epoch) return;                        // 换来源 / 换代 ⇒ 丢
     //   先确认这条结果（管道据此把"已完成"的记录摘掉，避免重拍时重复建作业）。
@@ -438,15 +439,51 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
                        .arg(readMs).arg(decodeMs);
     }
     //   窗口已经不要了 ⇒ 直接丢（不写表、不上屏；管道下一拍会把这条作业摘掉）。
-    if (!m_window.contains(item)) { reconcile(); return; }
+    if (!m_window.contains(item)) {
+        //   ★ 若是"补原图"的作业（屏幕上那一条已经翻走了）：作废并清掉"已试过"标记，
+        //     下次它回到屏幕上、预取静默时还能再补（否则永远停在降采样图）。
+        auto it = m_entries.find(item);
+        if (it != m_entries.end()) it->upgradeTried = false;
+        reconcile();
+        return;
+    }
 
     const auto old = m_entries.constFind(item);
+    //   ★ 只允许"换成更清楚的"（2026-12-12，补原图）：
+    //     · 升级前排队的旧作业（更粗）回来 ⇒ 丢掉；
+    //     · 已经有真图时来了占位图 ⇒ 丢掉（别把能看的图换成占位）。
+    if (old != m_entries.cend() && old->state == Entry::State::Ready && !old->image.isNull()
+        && !old->placeholder && !image.isNull()) {
+        const QSize src = itemSourceSize(item);
+        if (placeholder) {
+            scheduleDecodeWindow();                      // 让后面该补的继续补
+            return;
+        }
+        if (!src.isEmpty()) {
+            const qreal oldScale = qMax(qreal(old->image.width()) / qreal(src.width()),
+                                        qreal(old->image.height()) / qreal(src.height()));
+            const qreal newScale = qMax(qreal(image.width()) / qreal(src.width()),
+                                        qreal(image.height()) / qreal(src.height()));
+            if (oldScale >= newScale - 1e-6) {
+                scheduleDecodeWindow();
+                return;
+            }
+        }
+    }
     const int  tries = (old != m_entries.cend()) ? old->tries : 0;
+    const bool triedUpgrade = (old != m_entries.cend()) && old->upgradeTried;
     m_entries.remove(item);                              // 结果覆盖：先清掉可能存在的 Retry 记录
     if (!image.isNull()) {
         Entry e;
         e.state = Entry::State::Ready;
         e.image = image;
+        e.placeholder = placeholder;
+        //   ★ 这次结果仍比源图小（补原图没拿到原尺寸）⇒ 记下"已经试过"，不再重派
+        //     （否则预取静默时每拍都会再派一次同一个整解）。
+        const QSize src = itemSourceSize(item);
+        const bool stillCoarse = !placeholder && !src.isEmpty()
+                                 && (image.width() < src.width() || image.height() < src.height());
+        e.upgradeTried = triedUpgrade && stillCoarse;
         m_entries.insert(item, e);
         ++m_statReady;                                   // 每秒体检：这一秒多解出一张
     } else if (passwordLevel >= 0) {
@@ -521,6 +558,8 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_osdFast = false;
     //   新来源 ⇒ 画面上还没有任何一屏：上屏数归零、回执不成立（屏由下面的 evaluateScreen 重新上）
     m_keyCount   = 0;
+    m_shownItemA = -1;
+    m_shownItemB = -1;
     m_shownFrame = m_frameNo;
     m_shownAtMs  = nowMs();
     //   ★ 初始位置由上层在**装序列之前**给（`setStartPosition`）：恢复进度/从第 N 条开始
@@ -1083,15 +1122,20 @@ void ViewerModel::recalcTiles()
     const qreal offY = qMax<qreal>(0, (winH - ch) / 2);
     //   每页在画布里的 x：A 在左，B 接在 A 的实际显示宽度后面；
     //   空位（两页之一没图）仍然**占一半**，另一页不失位（用户 2026-12-08）。
-    const qreal wA = (!m_imageA.isNull() && kBase > 0)
-                         ? m_imageA.width() * kBase * pageHeightAlign(0) : 0.0;
+    //   ★ 宽度按**源尺寸**（降采样图只是纹理小，几何不变）。
+    const QSize srcA = itemSourceSize(m_shownItemA);
+    const qreal wA = (!m_imageA.isNull() && kBase > 0 && !srcA.isEmpty())
+                         ? srcA.width() * kBase * pageHeightAlign(0) : 0.0;
 
     for (int i = 0; i < 2; ++i) {
         m_tile[i] = TileGeom{};
         const QImage img = (i == 0) ? m_imageA : m_imageB;
         if (img.isNull() || m_viewportPx.isEmpty() || !(kBase > 0)) continue;
+        //   ★ 几何用**源尺寸**；源尺寸未知才退回纹理尺寸（只为健壮性）。
+        const QSize srcSize = (i == 0) ? srcA : itemSourceSize(m_shownItemB);
+        const QSize geom = srcSize.isEmpty() ? img.size() : srcSize;
         const qreal k = kBase * pageHeightAlign(i);          // 源像素 → 逻辑像素（本页）
-        const qreal w = img.width() * k, h = img.height() * k;
+        const qreal w = geom.width() * k, h = geom.height() * k;
         const qreal cx = (i == 0) ? 0.0
                        : (twoUp ? ((m_imageA.isNull() || m_imageB.isNull()) ? cw / 2 : wA)
                                 : 0.0);
@@ -1119,21 +1163,25 @@ void ViewerModel::recalcTiles()
             if (img.isNull() || m_tile[i].w <= 0.5 || m_tile[i].h <= 0.5) continue;
             //   每页**自己的**缩放（双幅按高对齐；单幅/等高时 = m_zoom）
             const qreal sc = ((m_zoom > 0) ? m_zoom : 1.0) * pageHeightAlign(i);
+            const QSize srcSize = (i == 0) ? itemSourceSize(m_shownItemA)
+                                           : itemSourceSize(m_shownItemB);
+            const QSize geom = srcSize.isEmpty() ? img.size() : srcSize;
             QRect dst(qRound(m_tile[i].x * dpr), qRound(m_tile[i].y * dpr),
                       qRound(m_tile[i].w * dpr), qRound(m_tile[i].h * dpr));
             if (dst.width() < 1) dst.setWidth(1);
             if (dst.height() < 1) dst.setHeight(1);
-            //   切片在源图里的起点 = 切片的 pan（设备像素）/ scale
+            //   切片在源图里的起点 = 切片的 pan（设备像素）/ scale —— **源坐标**
             QRect src(qRound(m_tile[i].panDevX / sc), qRound(m_tile[i].panDevY / sc),
                       qRound(dst.width() / sc), qRound(dst.height() / sc));
-            src = src.intersected(QRect(0, 0, img.width(), img.height()));
+            src = src.intersected(QRect(0, 0, geom.width(), geom.height()));
             if (src.isEmpty()) continue;
             //   精确源起点（带小数）：渲染侧据此算采样原点，不再从取整后的 src 反推
             //   ★ 整幅 = 这一页按 sc 缩放后的框；off = 整幅(0,0) 在画布里的位置（= pan − 切片左上）
-            const QSize full(qMax(1, int(std::ceil(img.width() * sc))),
-                             qMax(1, int(std::ceil(img.height() * sc))));
+            const QSize full(qMax(1, int(std::ceil(geom.width() * sc))),
+                             qMax(1, int(std::ceil(geom.height() * sc))));
             const QPoint off(qRound(m_tile[i].panDevX) - dst.x(), qRound(m_tile[i].panDevY) - dst.y());
-            m_slots[slot]->setTile(i, img, img.size(), src, dst, sc, full, off);
+            //   ★ 传**源尺寸**：纹理可能是降采样图，渲染侧按 纹理/源 换算（2026-12-12）。
+            m_slots[slot]->setTile(i, img, geom, src, dst, sc, full, off);
             ++slot;
         }
         for (; slot < m_slots.size(); ++slot) m_slots[slot]->clear();
@@ -1148,36 +1196,55 @@ void ViewerModel::recalcTiles()
 //       否则有图那页会突然占满整幅（设计：坏的那一格留空，另一页不失位）。
 //   ★ 用户 2026-12-08：双幅必须当成**一个画布**一起缩放/拖拽 —— 以前按"半宽的盒子"
 //     分别算，两页各自夹在自己的半幅里，永远拼不到一起（看着就是"两张分开的"）。
-QSize ViewerModel::canvasSize() const
+//   某一条的**源尺寸**（几何口径）。条目未知 / 尺寸未知 ⇒ 空。
+//   ★ 降采样只改纹理分辨率，不改这一页有多大 ⇒ 几何必须用它（2026-12-12）。
+QSize ViewerModel::itemSourceSize(int item) const
 {
-    const QSize a = m_imageA.size();
-    const QSize b = m_imageB.size();
+    if (!m_seq || item < 0 || item >= m_seq->count()) return {};
+    const QSize sz = m_seq->at(item).size;
+    return (sz.isValid() && !sz.isEmpty()) ? sz : QSize();
+}
+
+//   一屏（1~2 条）的**源画布**：与下面 canvasSize() 同一组式子，但输入是源尺寸。
+//   ★ 双幅**按高度对齐**（用户 2026-12-09）：两页显示**同高**，各自按自己的宽高比缩放，
+//     合并成一张画布后再交给 fit 模式算整体 zoom。
+//     ⇒ 画布高 H = max(hA, hB)；页 i 的宽贡献 = w_i × H/h_i。
+QSize ViewerModel::screenSourceCanvas(const QVector<int> &items) const
+{
+    const QSize a = itemSourceSize(items.value(0, -1));
+    const QSize b = itemSourceSize(items.value(1, -1));
     if (a.isEmpty() && b.isEmpty()) return QSize();
-    const bool twoUp = (m_layout == app::Layout::Double) && m_keyCount > 1;
+    const bool twoUp = (m_layout == app::Layout::Double) && items.size() > 1;
     if (a.isEmpty() || b.isEmpty()) {
+        //   两页之一没有源尺寸（缺图 / 还没扫到）：空位仍占一半（用户 2026-12-08）。
         const QSize one = a.isEmpty() ? b : a;
         return twoUp ? QSize(one.width() * 2, one.height()) : one;
     }
-    //   ★ 双幅**按高度对齐**（用户 2026-12-09）：两页显示**同高**，各自按自己的宽高比缩放，
-    //     合并成一张画布后再交给 fit 模式算整体 zoom。
-    //     ⇒ 画布高 H = max(hA, hB)；页 i 的宽贡献 = w_i × H/h_i。
-    //     （以前是"两张图用同一个缩放"⇒ 高矮不同的两页对不齐，高的那页把画布撑高。）
-    if (!twoUp)
-        return a;                       // 单幅：就是那一条
+    if (!twoUp) return a;
     const qreal H = qMax(a.height(), b.height());
     const qreal wa = a.width() * H / qreal(a.height());
     const qreal wb = b.width() * H / qreal(b.height());
     return QSize(int(std::ceil(wa + wb)), int(std::ceil(H)));
 }
 
+QSize ViewerModel::canvasSize() const
+{
+    //   ★ 只认**屏幕上那几条**的源尺寸；解码图可能只是降采样纹理。
+    QVector<int> shown;
+    if (m_shownItemA >= 0) shown << m_shownItemA;
+    if (m_keyCount > 1 && m_shownItemB >= 0) shown << m_shownItemB;
+    return screenSourceCanvas(shown);
+}
+
 //   双幅里第 i 页的**画布对齐系数**（相对"同一缩放"要多缩多少）：H/h_i。
 //   两页等高时是 1（老行为）；不等高时矮的那页放大到同高（用户 2026-12-09）。
 qreal ViewerModel::pageHeightAlign(int i) const
 {
-    const QSize sz = (i == 0) ? m_imageA.size() : m_imageB.size();
-    if (!sz.isValid() || sz.height() <= 0) return 1.0;
-    const QSize a = m_imageA.size();
-    const QSize b = m_imageB.size();
+    //   ★ 对齐系数按**源尺寸**算（两页的源高比），与纹理是否降采样无关。
+    const QSize sz = itemSourceSize((i == 0) ? m_shownItemA : m_shownItemB);
+    if (sz.isEmpty() || sz.height() <= 0) return 1.0;
+    const QSize a = itemSourceSize(m_shownItemA);
+    const QSize b = itemSourceSize(m_shownItemB);
     if (a.isEmpty() || b.isEmpty()) return 1.0;
     const qreal H = qMax(a.height(), b.height());
     return H / qreal(sz.height());
@@ -2294,6 +2361,8 @@ void ViewerModel::setDoublePage(bool on)
     //     上屏那一刻按新屏重挂闹钟。
     if (m_playing) cancelBeat();
     m_keyCount   = 0;
+    m_shownItemA = -1;
+    m_shownItemB = -1;
     m_shownFrame = m_frameNo;
     evaluateScreen();
     reconcile();
@@ -2391,7 +2460,29 @@ qreal ViewerModel::decodeDisplayScale(int item) const
         return qreal(webtoonColWPx()) / qreal(src.width());
     }
     if (m_viewportPx.isEmpty()) return 0.0;
-    if (m_zoomLocked && m_zoom > 0) return m_zoom;
+    if (m_zoomLocked && m_zoom > 0) return m_zoom;              // 锁定：换页沿用
+    //   ★ 已经在屏幕上：用**实际**显示倍率（源像素/设备像素；双幅含对高）。
+    if (item == m_shownItemA && !m_imageA.isNull())
+        return m_zoom * pageHeightAlign(0);
+    if (item == m_shownItemB && !m_imageB.isNull())
+        return m_zoom * pageHeightAlign(1);
+    //   还没上屏：预测"这一屏按 fit 会显示多大"（双幅的高度对齐也算进去）。
+    const QVector<int> screen = screenItems(screenStart(m_pos));
+    if (screen.contains(item)) {
+        const QSize canvas = screenSourceCanvas(screen);
+        if (!canvas.isEmpty()) {
+            const qreal fit = gpuscale::zoomForFit(canvas, m_viewportPx,
+                                                   gpuscale::Fit(m_fitMode));
+            qreal align = 1.0;
+            const QSize a = itemSourceSize(screen.value(0, -1));
+            const QSize b = itemSourceSize(screen.value(1, -1));
+            if (screen.size() > 1 && !a.isEmpty() && !b.isEmpty() && src.height() > 0) {
+                const qreal H = qMax(a.height(), b.height());
+                align = H / qreal(src.height());
+            }
+            return fit * align;
+        }
+    }
     return gpuscale::zoomForFit(src, m_viewportPx, gpuscale::Fit(m_fitMode));
 }
 
@@ -2614,7 +2705,7 @@ void ViewerModel::reconcile()
     //      · 已有结果、已知缺、等密码、退避未到的都不进清单；`Retry` 到点后自然重新进；
     //      · 在途的作业本来就在管道里，重复交进来只会更新它的优先级。
     //   造一条页模式作业（**只构造**：位置 + 结果回调；要不要入队由管道按窗口决定）。
-    const auto makePageJob = [this](int item, int priority) {
+    const auto makePageJob = [this](int item, int priority, bool fullRes) {
         DecodeRequest job;
         if (!m_seq || item < 0 || item >= m_seq->count()) return job;
         const Sequence::Item meta = m_seq->at(item);
@@ -2627,21 +2718,25 @@ void ViewerModel::reconcile()
         job.key           = quint64(item);
         job.priority      = priority;
         job.loc           = meta.loc;
-        job.target        = decodeTargetForItem(item);
+        //   `fullRes` = 预取静默后补原图（用户 2026-12-12）：target 为空 = 整解。
+        job.target        = fullRes ? QSize() : decodeTargetForItem(item);
         job.submittedAtMs = nowMs();
         //   解码线程只做"解 + 投递"：占位图（有字节但解不出）在这里画好；不碰 `ViewerModel`。
         job.done = [poster, epoch, item, meta, passwordUsed](const imageread::Loaded &r,
                                                              qint64 submittedAtMs) {
             QImage image = r.image;
             const int passwordLevel = r.passwordLevel;
-            if (image.isNull() && passwordLevel < 0 && r.hasBytes)
+            bool placeholder = false;
+            if (image.isNull() && passwordLevel < 0 && r.hasBytes) {
                 image = placeholder::forScreen(meta.size);
+                placeholder = true;
+            }
             QMetaObject::invokeMethod(postSink(), [poster, epoch, item, image, passwordLevel,
-                                                   passwordUsed, submittedAtMs,
+                                                   passwordUsed, submittedAtMs, placeholder,
                                                    readMs = r.readMs, decodeMs = r.decodeMs] {
                 if (!poster->valid || !poster->target) return;
                 poster->target->onLoaded(epoch, item, image, passwordLevel, passwordUsed,
-                                         submittedAtMs, readMs, decodeMs);
+                                         submittedAtMs, readMs, decodeMs, placeholder);
             }, Qt::QueuedConnection);
         };
         return job;
@@ -2659,7 +2754,36 @@ void ViewerModel::reconcile()
             if (nowMs() < we->retryAtMs) continue;       // 退避还没到点
             m_entries.erase(we);                         // 到点：重新派
         }
-        jobs << makePageJob(item, members.contains(item) ? 0 : 10 + idx);
+        jobs << makePageJob(item, members.contains(item) ? 0 : 10 + idx, /*fullRes=*/false);
+    }
+
+    //   ★★ 预取静默 ⇒ 给**当前屏**补原图（用户 2026-12-12：
+    //     "只要预取静默就可以开始解原图，不用等缩放"；"仅针对当前屏幕上的图"）。
+    //     条件：窗口里没有要派的活 + 管道没有未完成的作业 + 屏幕上那 1~2 条已经就绪
+    //     但纹理还是降采样图。只补当前屏（预取/反方向的图不动），超大图不整解（P2 的 tiles）。
+    if (jobs.isEmpty() && DecodePipe::created()
+        && DecodePipe::instance().unfinishedJobCount() == 0) {
+        for (int i = 0; i < 2; ++i) {
+            if (i == 1 && m_keyCount <= 1) break;
+            const int item = (i == 0) ? m_shownItemA : m_shownItemB;
+            if (item < 0) continue;
+            auto it = m_entries.find(item);
+            if (it == m_entries.end() || it->state != Entry::State::Ready) continue;
+            if (it->image.isNull() || it->placeholder || it->upgradeTried) continue;
+            const QSize src = itemSourceSize(item);
+            if (src.isEmpty()) continue;
+            const QSize tex = it->image.size();
+            if (tex.width() >= src.width() && tex.height() >= src.height())
+                continue;                                  // 已经是原图
+            if (hugeimage::needsDownscale(src, prefetch::budgetBytes()))
+                continue;                                  // 超大图：不整解
+            it->upgradeTried = true;
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] upgrade current item=%1 %2x%3 -> %4x%5 (prefetch idle)")
+                       .arg(item).arg(tex.width()).arg(tex.height())
+                       .arg(src.width()).arg(src.height());
+            jobs << makePageJob(item, 1000 + i, /*fullRes=*/true);
+        }
     }
     m_statStarted += DecodePipe::instance().setWantedJobs(jobs);
 
@@ -3123,6 +3247,10 @@ bool ViewerModel::updateDisplay(int start, const QVector<int> &items)
 {
     const QImage a = imageOf(items.value(0, -1));
     const QImage b = imageOf(items.value(1, -1));
+    //   ★ 源坐标几何的锚点：几何只认这两条的 `Sequence::Item::size`，不认解码图尺寸
+    //     （降采样换纹理不改"这一页多大"；2026-12-12）。
+    m_shownItemA = items.value(0, -1);
+    m_shownItemB = items.value(1, -1);
     //   ★ **按幅判变化、按幅 emit**（2026-11-05 用户报"双幅时第一幅比第二幅刷得勤"）：
     //     以前只要任一格变了就两个信号都发 ⇒ 双幅里第二页晚到时，第一页（没变）也被重新
     //     赋值一次（QML 那边等于重传纹理 / 重画），看起来就是"第一幅一直在刷"。
@@ -3167,6 +3295,11 @@ bool ViewerModel::updateDisplay(int start, const QVector<int> &items)
         m_shownFrame = m_frameNo;
         if (!m_zoomLocked) applyFit();
         placePanForNewScreen();
+        recalcTiles();
+    } else if (imageChanged) {
+        //   ★ 同一屏里**换了纹理**（补原图 / 密码重试后晚到的图）也要重填槽位：
+        //     槽位里的 `image` 是留存状态，不刷新的话渲染侧还拿着旧纹理
+        //     （2026-12-12 补原图实测：模型是原图、GPU srcpool 还停在降采样图）。
         recalcTiles();
     }
     return screenChanged;

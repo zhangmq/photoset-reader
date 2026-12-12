@@ -486,6 +486,11 @@ private:
         QImage image;                       // 只有 Ready 才有
         int    tries = 0;                   // 已重试次数
         qint64 retryAtMs = 0;               // Retry：到这个时刻再派一次
+        //   ★ 图是**占位图**（有字节但解不出）⇒ 不参与"补原图"（再解也是占位，别死循环）。
+        bool   placeholder = false;
+        //   ★ 已经为它派过"补原图"（预取静默时的整解）⇒ 不再重复派
+        //     （解码器仍给回小图/占位时防止无限重派）。
+        bool   upgradeTried = false;
     };
 
     //   ★ **post 交接点没有锁**：工作线程**完全不碰 `ViewerModel`**，也**不读**下面两个字段
@@ -510,7 +515,8 @@ private:
     //   ★ 用**条目下标**交接（不是槽位号）：条目表是 `item → Entry`，中间没有可复用的槽。
     //   `readMs` / `decodeMs` = 工作线程量的两段耗时（预取自适应的输入，§15）
     void onLoaded(quint64 epoch, int item, const QImage &image, int passwordLevel,
-                  bool passwordUsed, qint64 submittedAtMs, qint64 readMs, qint64 decodeMs);
+                  bool passwordUsed, qint64 submittedAtMs, qint64 readMs, qint64 decodeMs,
+                  bool placeholder);
 
     // ══ 后台线：预取（**只**生产"某条目有结论"这一事实）══════════════════════
     //   每拍重算 desired（本屏 pinned → 行进方向 ahead = L 张 → 反方向**只保留** ≤2 张）：
@@ -602,6 +608,9 @@ private:
     //     判据与档位全在 `hugeimage.h`（单一事实源）；这里只负责把"它现在会显示多大"
     //     量出来：页模式 = 按当前 fit 预测的缩放（锁定缩放时用锁定的值），条漫 = 列宽/源宽。
     QSize  decodeTargetForItem(int item) const;
+    //   ★ 源坐标几何（2026-12-12）：解码图可能比源图小（降采样），几何只认源尺寸。
+    QSize  itemSourceSize(int item) const;
+    QSize  screenSourceCanvas(const QVector<int> &items) const;
     //   ↑ 的数值基础：这一条现在会显示多大（设备像素/源像素）；0 = 视口未知。
     qreal  decodeDisplayScale(int item) const;
     //   ↑ 的策略：设置关且不是超大图 ⇒ 空（整解）；否则交给 `hugeimage::targetFor`。
@@ -677,6 +686,11 @@ private:
     int    m_startIndex = 0;                 // `setSequence` 之后要落在哪一条（一次性）
     QImage m_imageA, m_imageB;               // 上屏内容（没结论 / 没有第二个位置 = 空图）
     int    m_keyCount = 0;                   // 本屏位置数（1 或 2），无屏 = 0
+    //   ★ 屏幕上**正在显示**的条目下标（updateDisplay 写；-1 = 没有）。
+    //     几何/缩放一律按它的 `Sequence::Item::size`（源坐标）算，**不按解码图尺寸** ——
+    //     降采样只改变纹理分辨率，不改变"这一页有多大"（2026-12-12 补）。
+    int    m_shownItemA = -1;
+    int    m_shownItemB = -1;
     app::Layout m_layout = app::Layout::Single;   // ★ 版面 = 一份枚举（默认单幅）
     Loop   m_loop = Loop::None;                   // ★ 循环模式（会话级；进沉浸视图回默认）
     bool   m_loading  = true;                // 界面浮层（只有 `updateLoading()` 会写）

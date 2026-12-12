@@ -229,7 +229,7 @@ public:
         for (int i : m_wantIdx) {
             const auto &s = surf[i];
             bool created = false;
-            SrcEntry *e = ensureSrc(s.image.cacheKey(), s.srcSize, s.image, &created);
+            SrcEntry *e = ensureSrc(s.image.cacheKey(), s.image.size(), s.image, &created);
             if (!e) continue;
             const bool onScreen = plans[i].valid();
             const bool due = !e->uploaded && (onScreen || e->createdFrame < m_frame);
@@ -277,7 +277,7 @@ public:
             const auto &s = surf[m_draw[n]];
             //   ★ 源纹理的**内容键**（cacheKey）一起传：行带缓存靠它判断"还是不是同一张图"
             //     （指针会在释放后被重用，只比指针会把新图当成旧图）。
-            m_pipes[n]->setSourceTexture(findSrc(s.image.cacheKey())->tex, s.srcSize,
+            m_pipes[n]->setSourceTexture(findSrc(s.image.cacheKey())->tex, s.image.size(),
                                          s.image.cacheKey());
             if (m_pipes[n]->prepare(cb, n == 0 ? rub : nullptr, plans[m_draw[n]],
                                     const_cast<QRhiRenderPassDescriptor *>(rp))) {
@@ -841,15 +841,18 @@ public:
                         continue;
                     }
                     bool created = false;
-                    WtTex *t = ensureWtTex(item.contentId, px->image, item.srcSize, &created);
+                    //   ★ 纹理按**解码图尺寸**分配/上传；几何（full/colX）仍是源坐标。
+                    WtTex *t = ensureWtTex(item.contentId, px->image, px->image.size(), &created);
                     if (!t) {
                         if (diag) dNoTex += b - a;
                         continue;
                     }
                     const QSize full(colW, qMax(1, int(std::ceil(double(item.itemHeight) * G))));
-                    const float srcPerDst = float(item.srcSize.width()) / float(colW);
+                    //   ★ 采样/条带按**纹理**像素：降采样图只是纹理小，条目几何不变。
+                    const QSize tex = px->image.size();
+                    const float srcPerDst = float(tex.width()) / float(colW);
                     const gpuscale::Plan base = gpuscale::makeItemPlan(
-                        item.srcSize, full, colX, srcPerDst, winH, m_params);
+                        tex, full, colX, srcPerDst, winH, m_params);
                     while (a < b) {
                         const int slotA = int(a % rows);
                         const int len = int(qMin<qint64>(b - a, rows - slotA));
@@ -1332,14 +1335,26 @@ void GpuScalerItem::updatePlan()
         gpuscale::Plan pl;
         if (!s.image.isNull() && !s.srcRect.isEmpty() && !s.dstRect.isEmpty() && s.scale > 0) {
             gpuscale::ImagePlacement im;
-            im.srcRect = s.srcRect;
             im.dstRect = s.dstRect;
-            im.scale = s.scale;
             im.full  = s.full;
             im.off   = s.off;
-            //   几何按**源尺寸**算（图可能是一张小占位，尺寸不同不影响几何）
+            //   ★ 几何按**源尺寸**给（模型已经算好），但采样/纹理/核宽按**纹理尺寸**算：
+            //     降采样图（纹理 < 源）不能按源尺寸分配纹理（ensureSrc），也不能按源尺寸
+            //     算抽头（会把核拉宽）。这里把源坐标的 srcRect / scale 换算到纹理坐标。
             const QSize geom = s.srcSize.isValid() ? s.srcSize : s.image.size();
-            pl = gpuscale::makePlacementPlan(geom, vpPx, im, m_params);
+            const QSize tex  = s.image.size();
+            im.srcRect = s.srcRect;
+            im.scale = s.scale;
+            if (!geom.isEmpty() && tex != geom) {
+                const qreal rx = qreal(tex.width()) / qreal(geom.width());
+                const qreal ry = qreal(tex.height()) / qreal(geom.height());
+                im.srcRect = QRect(qRound(s.srcRect.x() * rx), qRound(s.srcRect.y() * ry),
+                                   qMax(1, qRound(s.srcRect.width() * rx)),
+                                   qMax(1, qRound(s.srcRect.height() * ry)))
+                                 .intersected(QRect(QPoint(0, 0), tex));
+                im.scale = s.scale * rx;
+            }
+            pl = gpuscale::makePlacementPlan(tex, vpPx, im, m_params);
         }
         m_surf << s;
         m_plans << pl;

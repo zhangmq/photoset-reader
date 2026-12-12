@@ -43,10 +43,21 @@ void CpuScalerItem::paint(QPainter *painter)
     const int n = src->surfaceCount();
     for (int i = 0; i < n; ++i) {
         const QImage img = src->surfaceImage(i);
-        const QRect s = src->surfaceSrcRect(i);
-        const QRect d = src->surfaceDstRect(i);
+        const QRect s = src->surfaceSrcRect(i);          // **源坐标**
+        const QRect d = src->surfaceDstRect(i);          // 窗口物理像素
         if (img.isNull() || s.isEmpty() || d.isEmpty()) continue;    // 缺图：跳过
+        //   ★ 纹理可能是降采样图：把源矩形换算到纹理像素（2026-12-12）。
+        QRect si = s;
+        const QSize geom = src->surfaceSrcSize(i);
+        if (!geom.isEmpty() && img.size() != geom) {
+            const qreal rx = qreal(img.width()) / qreal(geom.width());
+            const qreal ry = qreal(img.height()) / qreal(geom.height());
+            si = QRect(qRound(s.x() * rx), qRound(s.y() * ry),
+                       qMax(1, qRound(s.width() * rx)), qMax(1, qRound(s.height() * ry)))
+                     .intersected(img.rect());
+        }
+        if (si.isEmpty()) continue;
         painter->drawImage(QRectF(d.x() / dpr, d.y() / dpr, d.width() / dpr, d.height() / dpr),
-                           img, s);
+                           img, si);
     }
 }

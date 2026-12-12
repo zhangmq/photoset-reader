@@ -1044,6 +1044,49 @@ int runViewerSelfTest(const QString &realDir)
         vm.setWebtoon(false);
     }
 
+    // ══ ⑮ 载入降采样：几何按**源尺寸**；预取静默后补当前屏原图 ══════════════
+    //   ★ 2026-12-12 用户：降采样只改纹理分辨率；缩放/百分比/画布必须仍按源图；
+    //     预取静默（窗口里没有要派的活）就开始补当前屏原图，不等缩放。
+    {
+        const QString root = tmp.filePath(QStringLiteral("downsample"));
+        QDir().mkpath(root);
+        QImage img(QSize(2000, 1500), QImage::Format_RGB32);
+        img.fill(QColor(30, 120, 60));
+        check(img.save(root + QStringLiteral("/d0.jpg"), "JPEG"),
+              QStringLiteral("⑮ 夹具：2000x1500 JPEG"));
+        Sequence sq;
+        const bool scanned = scanAll(sq, root);
+        check(scanned && sq.count() == 1,
+              QStringLiteral("⑮ 夹具：1 条（实际 %1）").arg(sq.count()));
+
+        fetch::ViewerModel vm(true, /*downsampleOnLoad=*/true, nullptr);
+        //   ★ 先给视口再装序列：同步扫描完时 setSequence 会立刻 reconcile；
+        //     视口为空会让"普通图视口未知 ⇒ 整解"生效，就测不到降采样了。
+        vm.setViewport(400, 300, 1.0);
+        QSize firstSeen;
+        QObject::connect(&vm, &fetch::ViewerModel::imageAChanged, &vm, [&] {
+            if (firstSeen.isEmpty() && !vm.imageA().isNull()) firstSeen = vm.imageA().size();
+        });
+        vm.setSequence(&sq);
+        check(waitUntil([&] { return !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑮ 第一屏上屏"));
+        check(firstSeen == QSize(500, 375),
+              QStringLiteral("⑮ 首屏是 1/4 降采样图（实际 %1x%2）")
+                  .arg(firstSeen.width()).arg(firstSeen.height()));
+        //   几何：fit 按**源** 2000x1500 = 0.2（若按 500x375 的纹理算会是 0.8）
+        check(qAbs(vm.zoom() - 0.2) < 0.01,
+              QStringLiteral("⑮ fit 倍率按源尺寸 = 0.2（实际 %1）").arg(vm.zoom()));
+        //   预取静默 ⇒ 补当前屏原图（2000x1500）；几何/倍率不动
+        const bool upgraded = waitUntil([&] { return vm.imageA().size() == QSize(2000, 1500); },
+                                        10000);
+        const QSize afterUpgrade = vm.imageA().size();
+        check(upgraded && afterUpgrade == QSize(2000, 1500),
+              QStringLiteral("⑮ 预取静默后补成原图（实际 %1x%2）")
+                  .arg(afterUpgrade.width()).arg(afterUpgrade.height()));
+        check(qAbs(vm.zoom() - 0.2) < 0.01,
+              QStringLiteral("⑮ 补原图不改变倍率/几何（实际 %1）").arg(vm.zoom()));
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
