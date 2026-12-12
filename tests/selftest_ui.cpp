@@ -18,10 +18,13 @@
 //   `QT_SCALE_FACTOR` 由 ctest 的 ENVIRONMENT 轮流注入（1.0 / 1.35），
 //   ⇒ 同一个二进制会把"缩放 1"和"缩放 1.35"两条都跑一遍。
 
+#include "canvassource.h"
+#include "gpuscaleritem.h"
 #include "uimodel.h"
 #include "previewprovider.h"
 
 #include <QEventLoop>
+#include <QKeySequence>
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -161,6 +164,18 @@ int main(int argc, char *argv[])
         check(qobject_cast<QQuickWindow *>(engine.rootObjects().value(0)) != nullptr,
               QStringLiteral("① 根对象是 QQuickWindow"));
 
+        //   ── ① 画布组件：**没有来源时**也必须开混合 ──────────────────────────
+        //     2026-12-10 用户报"空窗口渲染不正常"：画布没画到的地方是**透明**的
+        //     （`renderCanvas` 把颜色缓冲 clear 成 0,0,0,0）；混合关着时那张透明纹理
+        //     被当成**不透明黑**合成上去 ⇒ 铺满窗口的画布把 `Theme.bgBase` 盖成纯黑。
+        //     以前只在 `setCanvasSource()` 里开，而它开头 `if (o == m_sourceObj) return`
+        //     ⇒ 空窗口（`canvasSource` 一直是 null）永远走不到那一行。这条钉的是默认值。
+        {
+            GpuScalerItem item;
+            check(item.alphaBlending(),
+                  QStringLiteral("① ★ 没有来源的画布也开混合（关着 ⇒ 整窗纯黑，2026-12-10 用户报）"));
+        }
+
         //   ── ② HintBubble：不抢指针（Popup.Item）+ 位置在目标上方 ──────────
         const BubbleProbe b = probeBubble(&engine, 1.0);
         //   ★ 前提检查（避免"高 DPI 其实没被测到"的假绿）：环境给了 `QT_SCALE_FACTOR`
@@ -251,6 +266,34 @@ int main(int argc, char *argv[])
                               QStringLiteral("③ ★ 面板关闭 ⇒ A 恢复"));
                     }
                 }
+            }
+        }
+
+        //   ── ⑬ 播放中「鼠标静止 ⇒ 隐藏指针」：**应用层**必须真的接上 ────────────
+        //   2026-12-12 用户报"播放时指针从不隐藏、浮层倒是收起了"。
+        //   状态层（`cursorHidden` / 2.5 s 空闲计时）一直是对的，坏的是应用层：
+        //   让指针消失 = 某个 `MouseArea` 的 `cursorShape` 绑到 `Qt.BlankCursor`。
+        //   统一画布重构（两块画布并成一块）时，那条绑定跟着旧覆盖层一起被删了。
+        //   这条直接读交互层的属性，不需要真指针、不截图：
+        //     · `hoverEnabled` —— 不按键的移动也要送到 `onPositionChanged`，
+        //       否则指针藏起来后摇鼠标唤不回来（同一个重构里一起丢的）；
+        //     · `cursorShape`  —— `cursorHidden` 为真 ⇒ BlankCursor，为假 ⇒ 开手（可拖）。
+        {
+            QQuickWindow *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            QQuickItem *input = win ? win->findChild<QQuickItem *>(QStringLiteral("canvasInput")) : nullptr;
+            QQuickItem *fullscreen = win ? win->findChild<QQuickItem *>(QStringLiteral("fullscreenView")) : nullptr;
+            check(input && fullscreen, QStringLiteral("⑬ 找到画布交互层与全屏根项"));
+            if (input && fullscreen) {
+                check(input->property("hoverEnabled").toBool(),
+                      QStringLiteral("⑬ ★ 交互层 hoverEnabled（否则不按键的移动唤不醒指针）"));
+                fullscreen->setProperty("cursorHidden", true);
+                check(input->property("cursorShape").toInt() == int(Qt::BlankCursor),
+                      QStringLiteral("⑬ ★ cursorHidden ⇒ 指针 BlankCursor（实际 %1；Qt::BlankCursor=10）")
+                          .arg(input->property("cursorShape").toInt()));
+                fullscreen->setProperty("cursorHidden", false);
+                check(input->property("cursorShape").toInt() == int(Qt::OpenHandCursor),
+                      QStringLiteral("⑬ ★ 唤醒 ⇒ 指针立刻恢复（实际 %1）")
+                          .arg(input->property("cursorShape").toInt()));
             }
         }
 
@@ -600,10 +643,55 @@ int main(int argc, char *argv[])
                             .contains(QStringLiteral("Shortcut")))
                         ++created;
                 }
-                const int expected = sc->property("catalogSize").toInt();
-                check(expected > 0 && created == expected,
-                      QStringLiteral("⑤ ★ 清单 %1 条 == 实际创建 %2 个 Shortcut")
-                          .arg(expected).arg(created));
+                //   ★ 期望值 = `bindings` 的长度（条漫变体各多一条），不是清单条目数；
+                //     同时钉住"清单非空"，避免两边都是 0 的假绿。
+                const int expected = sc->property("bindingCount").toInt();
+                const int catalog  = sc->property("catalogSize").toInt();
+                check(catalog > 0 && expected >= catalog && created == expected,
+                      QStringLiteral("⑤ ★ 清单 %1 条 / 绑定 %2 条 == 实际创建 %3 个 Shortcut")
+                          .arg(catalog).arg(expected).arg(created));
+
+                //   ★★ 2026-12-09 用户报"条漫里 OSD 快捷键无效"：清单没给 `I` 写 `wtSeq`，
+                //     绑定被写成"只在页模式生效" ⇒ 条漫下没有任何 enabled 的 Shortcut 能触发它
+                //     （`run()` 的条漫分支里明明有 `I`）。现在"没写 wtSeq" = **两种模式共用**，
+                //     这里钉住"两种模式下都恰好有 1 条可用"。
+                const auto enabledFor = [sc](const QString &seq) {
+                    int n = 0;
+                    for (QObject *o : sc->findChildren<QObject *>()) {
+                        if (!QString::fromLatin1(o->metaObject()->className())
+                                 .contains(QStringLiteral("Shortcut")))
+                            continue;
+                        const auto ks = o->property("sequence").value<QKeySequence>();
+                        if (ks.toString(QKeySequence::PortableText) != seq) continue;
+                        if (o->property("enabled").toBool()) ++n;
+                    }
+                    return n;
+                };
+                auto *vm = qobject_cast<fetch::ViewerModel *>(ui.viewer());
+                check(vm != nullptr && enabledFor(QStringLiteral("I")) == 1,
+                      QStringLiteral("⑤ OSD 键（I）在页模式可用"));
+                if (vm) {
+                    vm->setWebtoon(true);
+                    QCoreApplication::processEvents();
+                    check(enabledFor(QStringLiteral("I")) == 1,
+                          QStringLiteral("⑤ ★ OSD 键（I）在**条漫**里同样可用（2026-12-09 修）"));
+                    check(enabledFor(QStringLiteral("[")) == 1,
+                          QStringLiteral("⑤ 条漫里 `[` 可用（自动滚动加速）"));
+                    check(enabledFor(QStringLiteral("Left")) == 1,
+                          QStringLiteral("⑤ 条漫里 ← 可用（上一条）"));
+                    //   端到端：真的按一次 `I` ⇒ OSD 必须翻转（不只是"绑定 enabled"）
+                    const bool osdBefore = vm->osdVisible();
+                    QVariant ret;
+                    const bool invoked = QMetaObject::invokeMethod(
+                        sc, "run", Q_RETURN_ARG(QVariant, ret),
+                        Q_ARG(QVariant, QVariant(int(Qt::Key_I))));
+                    check(invoked && ret.toBool() && vm->osdVisible() != osdBefore,
+                          QStringLiteral("⑤ ★ 条漫里按 I ⇒ OSD 真的翻转"));
+                    vm->setWebtoon(false);
+                    QCoreApplication::processEvents();
+                    check(enabledFor(QStringLiteral("I")) == 1,
+                          QStringLiteral("⑤ 退回页模式后 OSD 键仍可用"));
+                }
             }
         }
 
@@ -696,28 +784,54 @@ int main(int argc, char *argv[])
             auto vm = [&]() { return qobject_cast<fetch::ViewerModel *>(ui.viewer()); };
             //   ★ 判据用**夹具特征**（画布 1000 = 400+600）而不是"换了对象"：
             //     openPath 是异步的，旧来源可能也 ≥2 条。
+            //   几何一律读**留存清单**（设备像素）—— 产品与用例同一个事实源；
+            //   需要和窗口坐标比较时按 dpr 换回逻辑像素（与 QML 的坐标同一口径）。
+            const qreal tdpr = (win && win->devicePixelRatio() > 0) ? win->devicePixelRatio() : 1.0;
+            auto surfaceAt = [&](int i) {
+                auto *src = dynamic_cast<app::CanvasSource *>(vm());
+                return src ? src->surfaceDstRect(i) : QRect();
+            };
+            auto surfaceW = [&](int i) { return surfaceAt(i).width(); };
+            auto tile = [&](int i) {                     // 逻辑像素的切片矩形
+                const QRect r = surfaceAt(i);
+                return QRectF(r.x() / tdpr, r.y() / tdpr, r.width() / tdpr, r.height() / tdpr);
+            };
+
             bool ok = testsupport::waitFor([&] {
                 return vm() && vm()->totalPages() == 2 && vm()->canvasWidth() == 1000;
             }, 3000);
             if (vm()) vm()->setDoublePage(true);
             ok = ok && testsupport::waitFor([&] {
                 return vm() && vm()->keyCount() == 2 && vm()->canvasWidth() == 1000
-                       && vm()->tileAW() > 0 && vm()->tileBW() > 0;
+                       && surfaceW(0) > 0 && surfaceW(1) > 0;
             }, 10000);
             testsupport::waitFor([] { return false; }, 400);
 
-            QObject *ta = win ? win->findChild<QObject *>(QStringLiteral("tileA")) : nullptr;
-            QObject *tb = win ? win->findChild<QObject *>(QStringLiteral("tileB")) : nullptr;
+            //   ★ 几何一律读**留存清单**（`app::CanvasSource`，设备像素）——
+            //     QML 里早就没有 tileA/tileB 容器，模型上那把"逻辑像素"的尺子也已删掉
+            //     （2026-12-10）。下面的断言按 dpr 换回逻辑像素，与窗口坐标可比。
             if (vm()) vm()->setDoublePage(true);
             testsupport::waitFor([&] { return vm() && vm()->keyCount() == 2
-                                              && vm()->tileAW() > 0 && vm()->tileBW() > 0; }, 10000);
+                                              && surfaceW(0) > 0 && surfaceW(1) > 0; }, 10000);
 
-            check(ta && tb, QStringLiteral("⑨ 双幅：两个切片都在"));
-            if (ta && tb) {
-                auto num = [](QObject *o, const char *n) { return o->property(n).toDouble(); };
-                const qreal ax = num(ta, "x"), aw = num(ta, "width");
-                const qreal bx = num(tb, "x"), bw = num(tb, "width");
-                const qreal ah = num(ta, "height"), bh = num(tb, "height");
+            auto *cs = dynamic_cast<app::CanvasSource *>(vm());
+            check(cs != nullptr && cs->surfaceCount() >= 2,
+                  QStringLiteral("⑨ 画布拿到了留存清单（%1 条）")
+                      .arg(cs ? cs->surfaceCount() : -1));
+            if (cs) {
+                //   清单里的目标矩形必须是**物理像素**（模型给了逻辑 px 的 tile ⇒ ×dpr）
+                const qreal dpr = win ? win->devicePixelRatio() : 1.0;
+                int withDst = 0;
+                for (int i = 0; i < cs->surfaceCount(); ++i)
+                    if (!cs->surfaceDstRect(i).isEmpty()) ++withDst;
+                check(withDst >= 2, QStringLiteral("⑨ 清单里有 %1 条带目标矩形").arg(withDst));
+                Q_UNUSED(dpr);
+            }
+
+            {
+                const QRectF A = tile(0), B = tile(1);
+                const qreal ax = A.x(), aw = A.width(), ah = A.height();
+                const qreal bx = B.x(), bw = B.width(), bh = B.height();
                 //   ① 并排**无缝**：A 的右沿 == B 的左沿
                 check(qAbs(ax + aw - bx) < 0.6,
                       QStringLiteral("⑨ 两页无缝并排（A 右沿 %1，B 左沿 %2）")
@@ -727,11 +841,11 @@ int main(int argc, char *argv[])
                       QStringLiteral("⑨ 两页各自保持宽高比（A %1，B %2）").arg(aw / ah).arg(bw / bh));
                 //   ③ 放大到 3 倍：A 铺满左段，B 接在 A 右边、被窗口裁到剩余宽度
                 //   ★ 期望值要除 dpr：`zoom` 是"设备像素/源像素"，切片是**逻辑像素**（HiDPI 用例）。
-                const qreal dpr = win->devicePixelRatio();
+                const qreal dpr = tdpr;
                 vm()->setZoom(3.0);
                 testsupport::waitFor([] { return false; }, 400);
-                const qreal aw3 = num(ta, "width"), bx3 = num(tb, "x");
-                const qreal bw3 = num(tb, "width");
+                const qreal aw3 = tile(0).width(), bx3 = tile(1).x();
+                const qreal bw3 = tile(1).width();
                 const qreal want3 = 1200.0 / dpr;
                 check(qAbs(aw3 - want3) < 1.0 && qAbs(bx3 - want3) < 1.0,
                       QStringLiteral("⑨ 3 倍：A 宽 %1、B 左沿 %2（期望 %3 / %3，dpr %4）")
@@ -743,11 +857,11 @@ int main(int argc, char *argv[])
                 vm()->panBy(-100, 0);          // 逻辑像素位移 ⇒ 设备像素 = 100*dpr
                 testsupport::waitFor([] { return false; }, 400);
                 const qreal wantPan = 100.0 * dpr;
-                check(qAbs(num(ta, "width") - (want3 - 100.0)) < 1.0
-                          && qAbs(num(tb, "x") - (want3 - 100.0)) < 1.0
+                check(qAbs(tile(0).width() - (want3 - 100.0)) < 1.0
+                          && qAbs(tile(1).x() - (want3 - 100.0)) < 1.0
                           && qAbs(vm()->panX() - wantPan) < 1.0,
                       QStringLiteral("⑨ 拖 100：A 宽 %1、B 左沿 %2、panX %3（期望 %4 / %4 / %5）")
-                          .arg(num(ta, "width")).arg(num(tb, "x")).arg(vm()->panX())
+                          .arg(tile(0).width()).arg(tile(1).x()).arg(vm()->panX())
                           .arg(want3 - 100.0).arg(wantPan));
             }
         }

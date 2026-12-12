@@ -55,4 +55,12 @@ bool firstTime(const QString &key);
 //     多线程并发时行与行之间可能乱序，但单行不会被写坏。
 bool setLogFile(const QString &path, QString *error = nullptr);
 
+// ── 诊断（用户 2026-12-09）：保留日志文件与崩溃文件，默认关（设置里开）──
+//   目录 = <AppLocalData>/logs（XDG_DATA_HOME 下，测试用 XDG_* 隔离）
+QString diagnosticsDir();
+//   开一个保留日志（同名族只留最近 5 个）；成功返回路径，失败返回空并给 error
+QString startRetainedLog(QString *error = nullptr);
+//   崩溃信号（SEGV/ABRT/BUS/FPE/ILL）⇒ 在 diagnosticsDir() 写 crash-*.log（含 backtrace）后退出
+void installCrashHandler();
+
 } // namespace iblog

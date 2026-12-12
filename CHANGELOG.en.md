@@ -12,8 +12,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+### Added
+
+- **Webtoon mode**: an independent reading interaction (bottom-bar toggle) that switches the whole
+  view to **continuous vertical scrolling** — every item is scaled to the column width (1× = full
+  width, can zoom out) and stacked with **no gaps**. Wheel / drag / page keys all scroll, `PgUp/PgDn`
+  scroll one screen, and the timeline jumps by item. This mode has no layout / zoom-lock / loop /
+  speed / slideshow / OSD controls.
+- **The screen stays awake while playing**: slideshow and webtoon auto-scroll both count as playing;
+  while playing the app blocks dimming / blanking / the screensaver / locking and releases it as soon
+  as playback stops. Native per platform: Wayland `zwp_idle_inhibit_manager_v1` (the compositor
+  suppresses idle directly), X11 D-Bus ScreenSaver (falling back to XScreenSaver), Windows
+  `SetThreadExecutionState`.
+
 ### Fixed
 
+- **Playback started from the favorites did not inhibit idle**: the inhibition hung off a
+  `playingChanged` connection that only existed on the command-line open path, so opening a `.prsave`
+  (the favourites workflow) never applied it. Inhibition is now driven by the playback state outlet
+  (`setPlaying` / `stopPlaying`) through an interface injected at construction — a new open path that
+  forgets it no longer compiles.
+- **A still mouse while playing did not hide the cursor**: the unified-canvas refactor dropped the
+  `Qt.BlankCursor` branch of the interaction layer's `cursorShape` (overlays hid, the pointer stayed)
+  and `hoverEnabled` with it (after hiding, moving the mouse could not wake it back). Restored, with a
+  regression assertion in `ib-test-ui`.
+- **The prefetch byte budget was pinned at its 128 MiB floor on Windows**:
+  `cputopology::totalRamBytes()` only had a Linux implementation, so it returned 0 and the
+  RAM-scaled budget (`ram/8`, clamped to [128 MiB, 1 GiB]) fell to the minimum, shrinking the
+  prefetch window for large images. Added the Windows `GlobalMemoryStatusEx` path.
+- **The `[ui] mem` diagnostic kept printing every second after playback stopped**: it now only logs
+  when the numbers change (RSS ≥8 MB, system available ≥256 MB, or decode-image memory changed).
 - **Double-page mode did not treat the pair as one canvas**: each page sat in its own half-width box,
   so zooming and panning kept each page clamped inside its own half and the two never slid together.
   They are now **stitched into a single canvas** (widths summed, height = max), and fit / zoom / pan all

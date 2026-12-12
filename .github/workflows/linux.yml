@@ -5,8 +5,12 @@ name: linux
 #     项目要求 **Qt ≥ 6.9**（`RectangularShadow` 是 6.9 才有的，见 CMakeLists 的
 #     `find_package(Qt6 6.9 ...)`），而 **Ubuntu 24.04 只提供 Qt 6.4** ⇒ 在
 #     ubuntu-latest 上 configure 第一步就失败，跑多少次都一样。
-#     Arch 官方源里的 Qt 与主平台构建环境同源（2026-11-06 实测 6.12.0；静态包 6.12.1），
-#     且 **libunrar 是官方包**（Windows 那边没有 port，才必须自编）。
+#     Arch 官方源里的 Qt 与主平台构建环境同源（2026-11-06 实测 6.12.0；静态包 6.12.1）。
+#   ★★ **libunrar 两个平台都必须自编**（2026-12-10 用户："pin 最新版本，但按我们的修改构建"）：
+#     发行版那个带 `RAR_SMP` ⇒ 每个打开着的包句柄一份线程池（6 解码线程 = 103 条进程线程，
+#     20 句柄时崩过），自编 no-SMP = 7 条；Windows 侧同一补丁是 `RARCloseArchive` 死锁。
+#     CI 里只拿 pacman 的 libunrar 当**构建期**的 -lunrar；**随包带的是自编那份**（见 Package 步）。
+#     ★ 自编走上游的 `makefile`（`make lib`）⇒ 依赖列表里必须有 **make**。
 #   ★ 发行版覆盖说明（给用户，不是给 CI）：`scripts/install-deps.sh` 覆盖
 #     Arch / Debian·Ubuntu / Fedora / openSUSE，含 libunrar 在各家的出处。
 #     本工作流只负责"这棵树能编、能过测试、能力探测正常"，**不是发布渠道**。
@@ -35,6 +39,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: archlinux:latest
+    #   ★ libunrar 的版本**只在这里写一次**（两个 package 步骤都读它；Windows 在 windows.yml
+    #     顶部同样一个 `UNRAR_VERSION`）。构建时从 rarlab 下载，按我们的补丁关 RAR_SMP。
+    env:
+      UNRAR_VERSION: "7.3.2"
     steps:
       #   ★ 缓存 pacman 的包目录（2026-11-28）：容器每次都是全新的，`pacman -Syu` + 装
       #     ~40 个包要重下一遍。Arch 是滚动源，key 会随 workflow 变化而失效（失效就重下，
@@ -51,7 +59,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm
           pacman -S --noconfirm --needed \
-            git cmake ninja gcc pkgconf \
+            git cmake ninja make gcc pkgconf \
             qt6-base qt6-declarative qt6-shadertools qt6-tools qt6-svg qt6-imageformats \
             libarchive libexif xz zlib libunrar \
             gdk-pixbuf2 \
@@ -140,6 +148,12 @@ jobs:
       #   ★ 不带依赖库：动态链接，目标机需要自己装 qt6 / libarchive / libexif / libunrar
       #     （`scripts/install-deps.sh` 覆盖 Arch / Debian / Fedora / openSUSE）。
       #     容器是 Arch，glibc 版本比 Debian 系新 —— 这份包按"Arch 系"用。
+      - name: Build libunrar (RAR_SMP off)
+        #   ★ 与 Windows 同一个补丁（那边屏蔽 os.hpp 的 `#define RAR_SMP`；这里改 makefile
+        #     的 DEFINES，等价且不碰源码）。版本**钉在**脚本/环境变量里，构建时联网下载。
+        #     理由与实测数字见 `scripts/build-libunrar.sh` 顶部。
+        run: bash scripts/build-libunrar.sh --version "$UNRAR_VERSION" --out "build/libunrar/$UNRAR_VERSION"
+
       - name: Package
         #   ⚠️ `--version` 也要 `QT_QPA_PLATFORM=offscreen`：GUI 程序在没有 display 的
         #      容器里启动 QGuiApplication 会直接 abort（exit 134，实测踩到）。
@@ -147,6 +161,20 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           cmake --install build --prefix dist
+          #   ★ **唯一随包带的依赖库**：自编 no-SMP libunrar（理由见 build-libunrar.sh 顶部）。
+          #     其余依赖仍按"目标机自己装"（qt6 / libarchive / libexif）。
+          mkdir -p dist/lib
+          cp "build/libunrar/$UNRAR_VERSION/libunrar.so" dist/lib/
+          #   ★ 用 realpath 比：ldd 打出来的是 `dist/bin/../lib/libunrar.so`（带 `..`），
+          #     直接 grep 字面路径会误判（第一次跑就是这么红的）。
+          got=$(ldd dist/bin/photoset-reader | awk '/libunrar\.so/{print $3}')
+          want=$(realpath dist/lib/libunrar.so)
+          if [ "$(realpath "$got" 2>/dev/null)" != "$want" ]; then
+            echo "--- ldd ---"; ldd dist/bin/photoset-reader | grep -i unrar || true
+            echo "::error::包内的 libunrar 没被解析到（RPATH 应指向 \$ORIGIN/../lib；got=$got）"
+            exit 1
+          fi
+          echo "已随包带自编 libunrar（no-SMP）" 
           #   ★★ 发布树是**可重定位**的：`.desktop` 的 `Exec=` 绝不能带打包时的暂存前缀。
           #     `--prefix dist`（相对）⇒ install(CODE) 写成 `dist/bin/…`；`--prefix /abs/…`
           #     ⇒ 写成构建机上的绝对路径。**两者解到用户机器上都是从菜单启动必失败**
@@ -197,7 +225,7 @@ jobs:
           #   !! 注释不能夹在 `\` 续行中间 —— shell 会把续行末尾的注释当成行尾，
           #      后面的参数就变成"命令找不到"（qt6-tools: command not found）。
           pacman -S --noconfirm --needed \
-            git cmake ninja gcc pkgconf \
+            git cmake ninja make gcc pkgconf \
             python \
             qt6-tools \
             zlib xz libarchive libexif libunrar \
@@ -263,6 +291,14 @@ jobs:
           chmod +x scripts/build-minimal-deps.sh
           ./scripts/build-minimal-deps.sh .tmp/deps
           ls .tmp/deps/lib
+
+      - name: Build libunrar (RAR_SMP off)
+        #   ★ 与 tarball 包同一个补丁（见 scripts/build-libunrar.sh 顶部）：系统包带 RAR_SMP
+        #     ⇒ 6 解码线程 103 条进程线程、20 句柄崩过。放进 `.tmp/deps/lib` 之后，
+        #     `package-appimage.sh` 的 ldd 闭包（LD_LIBRARY_PATH=deps/lib）就会带上这一份。
+        env:
+          UNRAR_VERSION: "7.3.2"
+        run: bash scripts/build-libunrar.sh --version "$UNRAR_VERSION" --out .tmp/deps/lib
 
       - name: Configure and build (static)
         env:

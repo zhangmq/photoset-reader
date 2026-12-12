@@ -33,6 +33,9 @@
 
 #include <QImage>
 #include <QObject>
+#include <QElapsedTimer>
+#include <QFutureWatcher>
+#include <QThreadPool>
 #include <QHash>
 #include <memory>
 
@@ -46,6 +49,7 @@
 
 namespace fetch { class ViewerModel; }
 class ProgressListModel;
+class IdleInhibitor;
 class Sequence;
 class QTimer;
 class QTranslator;
@@ -102,6 +106,9 @@ public:
 
     // ── 全局默认（设置页写盘；不是当前阅读态）──
     Q_PROPERTY(int   fitMode       READ fitMode       WRITE setFitMode       NOTIFY fitModeChanged)
+    //   条漫自动滚动速度的**全局默认**（逻辑像素/秒）；当前值在 `ui.viewer.webtoonSpeed`
+    Q_PROPERTY(int   webtoonSpeedPx READ webtoonSpeedPx WRITE setWebtoonSpeedPx
+                                    NOTIFY webtoonSpeedPxChanged)
     Q_PROPERTY(int   defaultLayout READ defaultLayout WRITE setDefaultLayout NOTIFY defaultLayoutChanged)
     Q_PROPERTY(int   defaultLoop   READ defaultLoop   WRITE setDefaultLoop   NOTIFY defaultLoopChanged)
 
@@ -120,12 +127,13 @@ public:
     //   日志级别（设置 → 系统）：debug / info / warning / error / off；改动立即生效并写盘
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY logLevelChanged)
     Q_PROPERTY(int  recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY recurseDepthChanged)
-    Q_PROPERTY(int  prefetchWindow READ prefetchWindow WRITE setPrefetchWindow
-                                    NOTIFY prefetchWindowChanged)
+    Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY prefetchChanged)
+    //   诊断（2026-12-09）：保留日志文件 + 崩溃文件；**下次启动**才开日志（启动早期就要决定）
+    Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY diagnosticsChanged)
     //   内层压缩包上限（MB）：超过上限的内层压缩包不展开（判定在解压前）
     Q_PROPERTY(int  innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb
                                        NOTIFY innerArchiveMaxMbChanged)
-    //   图像（缩放）——唯一选项 = 算法（nearest | smooth | bicubic | lanczos2 | lanczos3）
+    //   图像（缩放）——唯一选项 = 算法（nearest | smooth | bilinear | bicubic | lanczos2 | lanczos3）
     Q_PROPERTY(QString scaleAlgorithm READ scaleAlgorithm WRITE setScaleAlgorithm
                                        NOTIFY scaleAlgorithmChanged)
     //   界面语言：**空串 = 跟随系统**；否则语言代码（`zh_CN` / `en` …）。
@@ -259,6 +267,10 @@ public:
 
     // ── 全局默认 ──
     int   fitMode() const;
+    int   webtoonSpeedPx() const;
+    void  setWebtoonSpeedPx(int v);
+    //   加速 / 减速：走**档位网格**（与 `stepSlideshowInterval` 同一套：加减速严格互逆）
+    Q_INVOKABLE void stepWebtoonSpeed(int dir);
     void  setFitMode(int m);
     int   defaultLayout() const;
     void  setDefaultLayout(int v);
@@ -268,6 +280,12 @@ public:
     // ── UI 形态 ──
     bool windowFullscreen() const { return m_windowFullscreen; }
     void setWindowFullscreen(bool on);
+    //   窗口**不可见**（最小化 / 隐藏）⇒ 停止放映，**不自动恢复**（用户 2026-12-12 定）。
+    //   ★ 只认"看不见"：失焦但仍可见（旁边 / 另一台显示器）继续播，那是正常用法。
+    void setWindowHidden(bool hidden);
+    //   ★ 只给"播放中别让屏幕睡"用：Wayland 的 idle-inhibit 要窗口的 wl_surface
+    //     （其余平台的抑制不需要窗口）。所有权仍归调用方。
+    void setWindow(class QWindow *window);
 
     // ── 设置（读写；值都在本类持有的 `m_settings` 里）──
     int  themeMode() const;
@@ -284,8 +302,12 @@ public:
     void setScanHidden(bool on);
     int  recurseDepth() const;
     void setRecurseDepth(int v);
-    int  prefetchWindow() const;
-    void setPrefetchWindow(int v);
+    bool diagnostics() const;
+    bool prefetch() const;
+    void setPrefetch(bool on);
+    void setDiagnostics(bool on);
+    //   设置页那个「打开」按钮：在文件管理器里打开诊断目录（本地动作，失败只提示）
+    Q_INVOKABLE void openDiagnosticsFolder();
     int  innerArchiveMaxMb() const;
     void setInnerArchiveMaxMb(int v);
     QString scaleAlgorithm() const;
@@ -306,6 +328,7 @@ Q_SIGNALS:
     void progressReadOnlyChanged();
     void notificationChanged();        // ★ 瞬时提示（浮层）
     void fitModeChanged();
+    void webtoonSpeedPxChanged();
     void defaultLayoutChanged();
     void defaultLoopChanged();
     void windowFullscreenChanged();
@@ -316,7 +339,8 @@ Q_SIGNALS:
     void previewStripChanged();
     void logLevelChanged();
     void recurseDepthChanged();
-    void prefetchWindowChanged();
+    void prefetchChanged();
+    void diagnosticsChanged();
     void innerArchiveMaxMbChanged();
     void scaleAlgorithmChanged();
     void softwareBackendChanged();
@@ -341,9 +365,16 @@ private:
     void pumpSession();
     void onSequenceChanged();           // 序列长了 / 收尾了 ⇒ 通知 viewer
     void applyViewerDefaults(int layout = -1);         // 新建 viewer ⇒ 把全局默认下发一次
-    //   进度文件：把当前来源写成 `filePath`（保存的两条路 + 自动保存共用这一份实现）
+    //   进度文件：把当前来源写成 `filePath`（保存的两条路 + 自动保存共用这一份实现）。
+    //   ★ 默认**同步**（用户在等结果：收藏 / 另存 / 提交密码 / 退出），
+    //     `async=true` 只给自动保存用 —— 写盘挪到一条单独的线程，GUI 线程不再被
+    //     30 秒一次的 28–132 ms 挡住（2026-12-10 实测）。
     bool writeProgress(const QString &filePath, bool quiet = false,
-                       bool savePasswords = false);
+                       bool savePasswords = false, bool async = false);
+    //   把还在飞的异步写等完（切来源 / 关文件 / 写同一路径前必须先调）
+    void flushProgressWrites();
+    //   异步写完成（GUI 线程）：记"已保存状态" + 处理排队的那一次
+    void finishProgressWrite();
     // 加密压缩包：检查"这次扫描是不是卡在密码上"
     void checkPasswordNeeded();
     void restartScan();                 // 同一个序列再扫（提交密码后）
@@ -384,8 +415,6 @@ private:
     void refreshFavorited();                // 值真变才 emit
     void setOpenedFromProgress(bool on);    // 禁用标志 + 星标状态一起改（唯一改动点）
     void refreshScanning();
-    //   幻灯片播放时抑制屏幕休眠（org.freedesktop.ScreenSaver），停下就解除。
-    void updateScreenSaverInhibit();                 // 扫描中 / 已发现数（值真变才 emit）
     void dropSource();                  // 释放当前来源（先停播，再拆组）
 
     // ★★ 运行期设置的**唯一实例**（没有单例、没有第二个副本）
@@ -431,7 +460,6 @@ private:
     bool m_scanning = false;
     //   扫描开始时刻（毫秒）——只用来判断"这次扫描够不够久，值得弹一条完成提示"
     qint64 m_scanStartedMs = 0;
-    uint   m_inhibitCookie = 0;        // ScreenSaver Inhibit 的 cookie（0 = 没抑制）
     bool m_scanIncomplete = false;
     bool m_canRescan = false;
     //   后台重扫（与当前序列并行；完成后替换）
@@ -447,7 +475,30 @@ private:
     QString m_progressFile;             // 当前来源关联的进度文件（空 = 不自动保存）
     std::shared_ptr<PreviewStore> m_previewStore = std::make_shared<PreviewStore>();
     QTimer *m_autosave = nullptr;       // 固定间隔的自动保存
+    //   播放期间"别让屏幕睡"：平台通路全在 `IdleInhibitor` 里（Wayland 协议 / D-Bus /
+    //   XScreenSaver / Win32），本类只决定**什么时候**申请与归还。
+    IdleInhibitor *m_idle = nullptr;
     bool    m_progressDirty = false;    // 位置 / 版面 / 行变过（没变就不重写）
+    //   ── 异步写盘（只有自动保存走）─────────────────────────────────────────
+    //    一条独立线程（QThreadPool 上限 1）⇒ 写盘串行、不跟解码抢线程池；
+    //    排队策略 = "写完再拍一次最新的"（最后写的赢，和设置文件同一口径）。
+    QThreadPool *m_writePool = nullptr;
+    QFutureWatcher<QPair<bool, QString>> *m_writeWatch = nullptr;   // ok / 错误串
+    bool    m_writeBusy = false;
+    bool    m_writePending = false;     // 在飞期间又来了一次请求（写完再写一次最新的）
+    QString m_pendingPath;
+    bool    m_pendingQuiet = true;
+    bool    m_pendingSavePasswords = false;
+    //   这次异步写要写进去的内容摘要（完成后据此记录"已保存状态"）
+    progressfile::Meta m_writingMeta;
+    int     m_writingRows = 0;
+    QString m_writingPath;
+    bool    m_writingSavePasswords = false;
+    QElapsedTimer m_writeClock;
+    //   代号：`flushProgressWrites()` 之后旧 future 的 finished 会被丢弃
+    //   （否则它会把"已经过时的快照"再记一遍，或者覆盖同步写的结果）
+    quint64 m_writeEpoch = 0;
+    quint64 m_writingEpoch = 0;
     //   * 独占锁（sidecar）：只在"当前关联了某份 .prsave"期间持有；切来源 / 另存时换锁。
     app::SettingsDraft *m_draft = nullptr;      // 设置对话框的草稿（构造时 new，父对象=this）
     progresslock::Guard m_progressLock;
@@ -457,6 +508,8 @@ private:
     QStringList m_savedChain;
     int     m_savedPage = -1;
     int     m_savedLayout = -1;
+    int     m_savedMode = -1;           // 档里记着的条漫模式（0/1）
+    qint64  m_savedOffset = 0;         // 档里记着的条目内源像素偏移
     int     m_savedRows = 0;
     ProgressListModel *m_favorites = nullptr;   // 收藏夹列表（QML 的 `ui.favorites`）
 

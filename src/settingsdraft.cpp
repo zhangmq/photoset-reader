@@ -1,5 +1,7 @@
 #include "settingsdraft.h"
 
+#include "logging.h"
+
 namespace app {
 
 SettingsDraft::SettingsDraft(QObject *parent)
@@ -21,3 +23,8 @@ void SettingsDraft::resetToDefaults()
 }
 
 }   // namespace app
+
+QString app::SettingsDraft::diagnosticsDir() const
+{
+    return iblog::diagnosticsDir();
+}

@@ -15,7 +15,18 @@
 #  include <io.h>
 #else
 #  include <unistd.h>
+#  include <fcntl.h>
+#  include <csignal>
+#  include <ctime>
+#  include <cstring>
+#  include <cstdio>
+#  if defined(__GLIBC__)
+#    include <execinfo.h>
+#  endif
 #endif
+
+#include <QDir>
+#include <QStandardPaths>
 
 // ══ 分类的定义（名字见 logging.h 的声明）═════════════════════════════════════
 //   ★ 第三个参数 = **该分类的默认最低级别**：即使没有人调过 `iblog::init()`
@@ -200,3 +211,93 @@ bool setLogFile(const QString &path, QString *error)
 }
 
 } // namespace iblog
+
+
+namespace iblog {
+
+// ══ 诊断：保留日志 + 崩溃文件（用户 2026-12-09）══════════════════════════════
+//   ★ 只在设置里开了才用；默认关，正常启动一个文件都不碰。
+QString diagnosticsDir()
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (base.isEmpty())
+        return QString();
+    const QString dir = base + QStringLiteral("/logs");
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QString startRetainedLog(QString *error)
+{
+    const QString dir = diagnosticsDir();
+    if (dir.isEmpty()) {
+        if (error) *error = QStringLiteral("no writable app data directory");
+        return QString();
+    }
+    //   只留最近 5 个（按时间倒序，多出来的删掉）—— 崩溃现场不会被下一次启动冲掉
+    const QFileInfoList old = QDir(dir).entryInfoList({QStringLiteral("photoset-reader-*.log")},
+                                                      QDir::Files, QDir::Time);
+    for (int i = 4; i < old.size(); ++i)
+        QFile::remove(old.at(i).absoluteFilePath());
+
+    const QString path = dir + QStringLiteral("/photoset-reader-%1.log")
+                                    .arg(QDateTime::currentDateTime()
+                                             .toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    if (!setLogFile(path, error))
+        return QString();
+    return path;
+}
+
+#if !defined(Q_OS_WIN) && defined(__GLIBC__)
+namespace {
+char g_crashDir[1024];
+char g_crashBin[1024];
+
+//   信号处理器里只能调 async-signal-safe 的东西：open/write/backtrace_symbols_fd/_exit。
+void onCrashSignal(int sig)
+{
+    char name[1200];
+    const int n = std::snprintf(name, sizeof name, "%s/crash-%ld-%d.log",
+                                g_crashDir, long(std::time(nullptr)), int(::getpid()));
+    const int fd = (n > 0) ? ::open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+    if (fd >= 0) {
+        char head[1400];
+        const int h = std::snprintf(head, sizeof head,
+                                    "photoset-reader crash\n"
+                                    "time: %ld  signal: %d  pid: %d\n"
+                                    "binary: %s\n\n",
+                                    long(std::time(nullptr)), sig, int(::getpid()), g_crashBin);
+        if (h > 0) { const ssize_t w = ::write(fd, head, size_t(h)); (void)w; }
+        void *bt[64];
+        const int frames = ::backtrace(bt, 64);
+        if (frames > 0) ::backtrace_symbols_fd(bt, frames, fd);
+        ::close(fd);
+    }
+    ::signal(sig, SIG_DFL);      // 二次崩溃按默认来
+    ::raise(sig);
+    ::_exit(128 + sig);
+}
+}   // namespace
+#endif
+
+void installCrashHandler()
+{
+#if !defined(Q_OS_WIN) && defined(__GLIBC__)
+    const QByteArray dir = diagnosticsDir().toLocal8Bit();
+    if (dir.isEmpty() || size_t(dir.size()) + 1 >= sizeof g_crashDir)
+        return;
+    std::strncpy(g_crashDir, dir.constData(), sizeof g_crashDir - 1);
+    const QByteArray bin = QCoreApplication::applicationFilePath().toLocal8Bit();
+    if (size_t(bin.size()) < sizeof g_crashBin)
+        std::strncpy(g_crashBin, bin.constData(), sizeof g_crashBin - 1);
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof sa);
+    sa.sa_handler = onCrashSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESETHAND;
+    for (int s : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL})
+        ::sigaction(s, &sa, nullptr);
+#endif
+}
+
+}   // namespace iblog

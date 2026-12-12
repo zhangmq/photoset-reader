@@ -7,6 +7,9 @@
 #
 # 支持的发行版：Arch / Debian·Ubuntu / Fedora / openSUSE。
 #   · 包名以各发行版**当前稳定版**为准；`--check` 会逐个确认，缺什么一目了然。
+#   ★ libunrar 只用于**构建期**（-lunrar 找符号）；**发布包带的是自编 no-SMP 那份**
+#     （scripts/build-libunrar.sh，见 docs/rules/05 与 pitfalls 坑-15）。用系统包跑产品会
+#     因为 RAR_SMP 冒出十几倍的线程（6 解码线程 = 103 条）。
 #   · libunrar 是唯一不能保证的：Debian 在 non-free、Fedora 在 RPM Fusion、
 #     openSUSE 在 Packman；源里没有时会提示「自行编译 libunrar」（见脚本末尾）。
 set -euo pipefail

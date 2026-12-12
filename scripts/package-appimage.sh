@@ -91,6 +91,12 @@ while todo:
         seen[name] = path
         todo.append(path)
 
+#   ★ **必须**带上自编 no-SMP 的 libunrar（2026-12-10）：系统包带 RAR_SMP
+#     ⇒ 每句柄一份线程池（6 解码线程 = 103 条线程），20 句柄崩过。
+#     编法见 scripts/build-libunrar.sh；CI 会把它放进 deps/lib，ldd 闭包自然带上。
+if 'libunrar.so' not in seen:
+    sys.exit('缺少 libunrar：先把自编那份放进 deps/lib（scripts/build-libunrar.sh）')
+
 n = 0
 for name, path in seen.items():
     if SYS.match(name) or GRAPHICS.match(name):

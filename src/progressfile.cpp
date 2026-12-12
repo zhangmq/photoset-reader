@@ -176,6 +176,10 @@ bool parseHead(const QByteArray &bytes, Meta *m, int *rowsOffset, QString *err)
             }
         } else if (key == "layout") {
             m->layout = value.toInt();
+        } else if (key == "mode") {
+            m->mode = value.toInt();
+        } else if (key == "offset") {
+            m->offset = value.toLongLong();
         } else if (key == "chain") {
             const QJsonDocument d = QJsonDocument::fromJson(value.toUtf8());
             if (d.isArray()) {
@@ -310,6 +314,9 @@ bool write(const QString &filePath, const Data &d, QString *err)
             + QByteArray::number(d.meta.depth) + ' '
             + QByteArray::number(double(d.meta.innerArchiveMaxMb)) + '\n';
     head += "layout " + QByteArray::number(d.meta.layout) + '\n';
+    //   条漫（2026-12-08）：模式 + **条目内源像素偏移**（不记块号：切片策略变了也不影响恢复）
+    head += "mode " + QByteArray::number(d.meta.mode) + '\n';
+    head += "offset " + QByteArray::number(d.meta.offset) + '\n';
     head += "chain " + QJsonDocument(QJsonArray::fromStringList(d.meta.chain)).toJson(QJsonDocument::Compact) + '\n';
     head += "page " + QByteArray::number(d.meta.page) + '\n';
     head += "progress " + QByteArray::number(d.meta.done) + ' '

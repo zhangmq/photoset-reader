@@ -50,6 +50,25 @@ Item {
         { text: qsTr("Slower"), keepOpen: true }
     ]
     property int    fitMode: 1            // 0=原始 1=适应屏幕 2=适应宽度 3=适应高度
+    property bool   webtoon: false         // 条漫模式（整套 UI 的"另一半"）
+    property int    webtoonSpeed: 120      // 条漫自动滚动速度（**逻辑像素/秒**）
+    //   条漫速度：**与幻灯片间隔同一套 UI**（预设 + 自定义行 + 加速/减速，末尾两项 keepOpen）
+    readonly property var webtoonSpeedPresets: [30, 60, 120, 200, 400, 800]
+    readonly property bool webtoonSpeedIsPreset: webtoonSpeedPresets.indexOf(root.webtoonSpeed) >= 0
+    readonly property var webtoonSpeedItems: [
+        { icon: root.webtoonSpeed === 30  ? Theme.icCheck : "", text: "30 px/s",  selected: root.webtoonSpeed === 30 },
+        { icon: root.webtoonSpeed === 60  ? Theme.icCheck : "", text: "60 px/s",  selected: root.webtoonSpeed === 60 },
+        { icon: root.webtoonSpeed === 120 ? Theme.icCheck : "", text: "120 px/s", selected: root.webtoonSpeed === 120 },
+        { icon: root.webtoonSpeed === 200 ? Theme.icCheck : "", text: "200 px/s", selected: root.webtoonSpeed === 200 },
+        { icon: root.webtoonSpeed === 400 ? Theme.icCheck : "", text: "400 px/s", selected: root.webtoonSpeed === 400 },
+        { icon: root.webtoonSpeed === 800 ? Theme.icCheck : "", text: "800 px/s", selected: root.webtoonSpeed === 800 },
+        { sep: true },
+        { icon: root.webtoonSpeedIsPreset ? "" : Theme.icCheck,
+          text: qsTr("Custom (%1 px/s)").arg(root.webtoonSpeed), selected: !root.webtoonSpeedIsPreset },
+        { sep: true },
+        { text: qsTr("Faster"), keepOpen: true },
+        { text: qsTr("Slower"), keepOpen: true }
+    ]
     property bool   doublePage: false     // 阅读版面：单幅 / 双幅
     property bool   zoomLocked: false     // 锁定缩放（跨画面保留 zoom/pan；属于 viewer 态）
     property bool   windowFullscreen: false   // 窗口全屏
@@ -118,6 +137,9 @@ Item {
     signal intervalStep(int dir)          // 加速 -1 / 减速 +1（分段步进见 app::slideshowStepMs）
     function openIntervalMenu() { intervalMenu.open() }   // 开发自检用（截图：菜单打开态）
     signal fitModeSelected(int mode)
+    signal webtoonToggled()
+    signal webtoonSpeedSelected(int pxPerSec)
+    signal webtoonSpeedStep(int dir)          // −1 = 加速（速度变大）… 与幻灯片菜单同向
     signal doublePageSelected(bool on)
     signal zoomLockToggled()
     signal windowFullscreenToggled()
@@ -256,7 +278,8 @@ Item {
                 id: prevBtn
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: Theme.icPrev
-                tooltip: qsTr("Previous page (←); hold for continuous rewind")
+                tooltip: root.webtoon ? qsTr("Scroll up one screen; hold to keep scrolling")
+                                      : qsTr("Previous page (←); hold for continuous rewind")
                 enabled: root.overlaysVisible && root.hasSource
                 onTriggered: root.prevRequested()          // 单击 = 一张
                 onPressedChanged: {                        // ★ 长按**对称**：连续后退（用户 2026-10-12）
@@ -272,7 +295,11 @@ Item {
             NavBtn {
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: root.playing ? Theme.icPause : Theme.icPlay
-                tooltip: root.playing ? qsTr("Pause slideshow (Space)") : qsTr("Play slideshow (Space)")
+                tooltip: root.webtoon
+                         ? (root.playing ? qsTr("Stop auto-scroll (Space)")
+                                         : qsTr("Start auto-scroll (Space)"))
+                         : (root.playing ? qsTr("Pause slideshow (Space)")
+                                         : qsTr("Play slideshow (Space)"))
                 enabled: root.overlaysVisible && root.hasSource
                 onTriggered: root.playToggled()
             }
@@ -280,7 +307,8 @@ Item {
                 id: nextBtn
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: Theme.icNext
-                tooltip: qsTr("Next page (→); hold for continuous fast-forward")
+                tooltip: root.webtoon ? qsTr("Scroll down one screen; hold to keep scrolling")
+                                      : qsTr("Next page (→); hold for continuous fast-forward")
                 enabled: root.overlaysVisible && root.hasSource
                 onTriggered: root.nextRequested()          // 单击 = 一张
                 onPressedChanged: {                        // 长按 = 连续快进（设计 §3.5）
@@ -330,6 +358,16 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceXs
 
+            NavBtn {   // 条漫（纵向连续）：整套 UI 的另一半（用户 2026-12-08）
+                id: webtoonBtn
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: Theme.icWebtoon       // pan-vertical：与"适应高度"区分（用户 2026-12-08 选定）
+                tooltip: root.webtoon ? qsTr("Exit webtoon mode") : qsTr("Webtoon mode (vertical scroll)")
+                highlighted: root.webtoon
+                enabled: root.overlaysVisible && root.hasSource
+                onTriggered: root.webtoonToggled()
+            }
+
             NavBtn {   // 画面缩放模式
                 id: fitBtn
                 anchors.verticalCenter: parent.verticalCenter
@@ -338,6 +376,7 @@ Item {
                      : root.fitMode === 2 ? Theme.icFitWidth
                                           : Theme.icFitHeight
                 tooltip: qsTr("Zoom: %1").arg([qsTr("Original size"), qsTr("Fit window"), qsTr("Fit width"), qsTr("Fit height")][root.fitMode])
+                visible: !root.webtoon
                 enabled: root.overlaysVisible
                 onTriggered: fitMenu.visible ? fitMenu.close() : fitMenu.open()
             }
@@ -356,6 +395,7 @@ Item {
             NavBtn {   // 阅读版面：单幅 / 双幅
                 id: layoutBtn
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: root.doublePage ? Theme.icDoublePage : Theme.icSinglePage
                 tooltip: qsTr("Layout: %1").arg(root.doublePage ? qsTr("Two pages") : qsTr("Single page"))
                 enabled: root.overlaysVisible
@@ -373,6 +413,7 @@ Item {
 
             NavBtn {   // 锁定缩放（UI；需求见设计 §3.8）
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: root.zoomLocked ? Theme.icLock : Theme.icLockOpen
                 tooltip: root.zoomLocked ? qsTr("Zoom locked (kept across screens)") : qsTr("Lock zoom")
                 highlighted: root.zoomLocked
@@ -383,14 +424,39 @@ Item {
             NavBtn {   // 切换速度（幻灯片间隔）：预设 + 自定义 + 加减速
                 id: intervalBtn
                 anchors.verticalCenter: parent.verticalCenter
+                //   ★ 条漫里**保留**：它现在控的是"滚动速度"（一屏用多久）
                 glyph: Theme.icInterval
                 //   ★ 说明"0 = 不设最小间隔"（用户 2026-11-03）：实际速度受解码 / 刷新率限制
-                tooltip: (root.intervalIsPreset ? qsTr("Speed: %1 ms").arg(root.intervalMs)
-                                                : qsTr("Speed: %1 ms (custom)").arg(root.intervalMs))
-                         + " · " + qsTr("no minimum (0 = fastest); limited by decoding and refresh rate")
+                //   ★ 条漫里是**另一个量**：像素/秒（不是"一屏停多久"）
+                tooltip: root.webtoon
+                         ? qsTr("Auto-scroll speed: %1 px/s").arg(root.webtoonSpeed)
+                         : (root.intervalIsPreset ? qsTr("Speed: %1 ms").arg(root.intervalMs)
+                                                  : qsTr("Speed: %1 ms (custom)").arg(root.intervalMs))
+                           + " · " + qsTr("no minimum (0 = fastest); limited by decoding and refresh rate")
                 enabled: root.overlaysVisible
-                onTriggered: intervalMenu.visible ? intervalMenu.close() : intervalMenu.open()
+                onTriggered: {
+                    if (root.webtoon) {
+                        webtoonSpeedMenu.visible ? webtoonSpeedMenu.close() : webtoonSpeedMenu.open()
+                    } else {
+                        intervalMenu.visible ? intervalMenu.close() : intervalMenu.open()
+                    }
+                }
             }
+            PopupMenu {
+                id: webtoonSpeedMenu
+                anchorTarget: intervalBtn
+                items: root.webtoonSpeedItems
+                onItemTriggered: function (i) {
+                    //   行序 = 数组序（分隔线也算一行）：预设 × n ｜ 自定义 ｜ 加速 ｜ 减速
+                    //   —— 与幻灯片那个菜单**同一套下标规则**（用长度/预设个数定位，不写死）
+                    //   ★ 与幻灯片那个菜单**方向相反**：加速 = 速度**变大**（px/s ×1.25），
+                    //     那里"加速"是间隔变小。别照抄 `intervalStep` 的符号。
+                    if (i === root.webtoonSpeedItems.length - 2)      root.webtoonSpeedStep(+1)   // 加速
+                    else if (i === root.webtoonSpeedItems.length - 1) root.webtoonSpeedStep(-1)   // 减速
+                    else if (i < root.webtoonSpeedPresets.length)     root.webtoonSpeedSelected(root.webtoonSpeedPresets[i])
+                }
+            }
+
             PopupMenu {
                 id: intervalMenu
                 anchorTarget: intervalBtn
@@ -410,6 +476,7 @@ Item {
             NavBtn {   // 循环模式：不循环 / 全部循环 / 文件夹循环（三态）
                 id: loopBtn
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !root.webtoon   // 条漫里没有这个概念
                 glyph: root.loopMode === 0 ? Theme.icLoopOff
                      : root.loopMode === 1 ? Theme.icLoop
                                            : Theme.icLoopFolder

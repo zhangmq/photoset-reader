@@ -25,7 +25,7 @@ permissions:
 env:
   QT_VERSION: "6.12.1"
   QT_ARCH: "win64_msvc2022_64"
-  UNRAR_VERSION: "7.1.6"
+  UNRAR_VERSION: "7.3.2"    # 与 Linux 同一份：pin 最新，按我们的补丁（关 RAR_SMP）构建
 
 jobs:
   build:

@@ -19,6 +19,8 @@ class SettingsDraft : public QObject
 
     Q_PROPERTY(int themeMode READ themeMode WRITE setThemeMode NOTIFY changed)
     Q_PROPERTY(int slideshowIntervalMs READ slideshowIntervalMs WRITE setSlideshowIntervalMs NOTIFY changed)
+    //   条漫自动滚动速度的默认值（逻辑像素/秒）
+    Q_PROPERTY(int webtoonSpeedPx READ webtoonSpeedPx WRITE setWebtoonSpeedPx NOTIFY changed)
     Q_PROPERTY(int fitMode READ fitMode WRITE setFitMode NOTIFY changed)
     Q_PROPERTY(int defaultLayout READ defaultLayout WRITE setDefaultLayout NOTIFY changed)
     Q_PROPERTY(int defaultLoop READ defaultLoop WRITE setDefaultLoop NOTIFY changed)
@@ -27,7 +29,9 @@ class SettingsDraft : public QObject
     Q_PROPERTY(bool previewStrip READ previewStrip WRITE setPreviewStrip NOTIFY changed)
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY changed)
     Q_PROPERTY(int recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY changed)
-    Q_PROPERTY(int prefetchWindow READ prefetchWindow WRITE setPrefetchWindow NOTIFY changed)
+    Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY changed)
+    Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY changed)
+    Q_PROPERTY(QString diagnosticsDir READ diagnosticsDir CONSTANT)
     Q_PROPERTY(int innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb NOTIFY changed)
     Q_PROPERTY(QString favoritesDir READ favoritesDir WRITE setFavoritesDir NOTIFY changed)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
@@ -41,6 +45,7 @@ public:
 
     int themeMode() const { return m_settings.themeMode(); }
     int slideshowIntervalMs() const { return m_settings.intervalMs(); }
+    int webtoonSpeedPx() const { return m_settings.webtoonSpeedPx(); }
     int fitMode() const { return m_settings.defaultFitMode(); }
     int defaultLayout() const { return m_settings.defaultLayout(); }
     int defaultLoop() const { return m_settings.defaultLoop(); }
@@ -49,13 +54,18 @@ public:
     bool previewStrip() const { return m_settings.previewStrip(); }
     QString logLevel() const { return m_settings.logLevel(); }
     int recurseDepth() const { return m_settings.recurseDepth(); }
-    int prefetchWindow() const { return m_settings.prefetchWindow(); }
+    bool prefetch() const { return m_settings.prefetch(); }
+    bool diagnostics() const { return m_settings.diagnostics(); }
+    QString diagnosticsDir() const;                    // 日志/崩溃文件目录（给设置页显示）
     int innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
     QString favoritesDir() const { return m_settings.favoritesDir(); }
     QString language() const { return m_settings.language(); }
 
+    void setDiagnostics(bool on) { if (on == m_settings.diagnostics()) return;
+                                   m_settings.setDiagnostics(on); emit changed(); }
     void setThemeMode(int v) { m_settings.setThemeMode(v); emit changed(); }
     void setSlideshowIntervalMs(int v) { m_settings.setIntervalMs(v); emit changed(); }
+    void setWebtoonSpeedPx(int v) { m_settings.setWebtoonSpeedPx(v); emit changed(); }
     void setFitMode(int v) { m_settings.setDefaultFitMode(v); emit changed(); }
     void setDefaultLayout(int v) { m_settings.setDefaultLayout(v); emit changed(); }
     void setDefaultLoop(int v) { m_settings.setDefaultLoop(v); emit changed(); }
@@ -64,7 +74,7 @@ public:
     void setPreviewStrip(bool v) { m_settings.setPreviewStrip(v); emit changed(); }
     void setLogLevel(const QString &v) { m_settings.setLogLevel(v); emit changed(); }
     void setRecurseDepth(int v) { m_settings.setRecurseDepth(v); emit changed(); }
-    void setPrefetchWindow(int v) { m_settings.setPrefetchWindow(v); emit changed(); }
+    void setPrefetch(bool on) { m_settings.setPrefetch(on); emit changed(); }
     void setInnerArchiveMaxMb(int v) { m_settings.setInnerArchiveMaxMb(v); emit changed(); }
     void setFavoritesDir(const QString &v) { m_settings.setFavoritesDir(v); emit changed(); }
     void setLanguage(const QString &v) { m_settings.setLanguage(v); emit changed(); }

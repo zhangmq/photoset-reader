@@ -13,6 +13,7 @@ import AppUi
 //     （用户 2026-10-20：它只是"鼠标 hover 影响的行为"，不是业务状态）
 Item {
     id: root
+    objectName: "fullscreenView"      // 测试按名字拿根项（`appShortcuts` 同一套做法）
 
     // ★ 2026-10-31：只剩查看界面 + **右键菜单**；本视图不再对顶栏/底栏发动作信号
     //   （打开 / 保存 / 缩放算法 / 设置 全在菜单里，见文件末尾 `contextMenu`）。
@@ -20,37 +21,29 @@ Item {
     // 本屏是不是**双幅**（两个位置 → 并排两张图）；`keyCount` = 本屏位置数（1 或 2）。
     //   ★ 坏的位置**留空位**：`keyCount` 仍是 2（两格都占着），那一格只是没图。
     readonly property bool twoUp: ui.viewer ? ui.viewer.keyCount > 1 : false
+    //   条漫（Webtoon）模式：整套阅读交互的另一半（用户 2026-12-08）
+    readonly property bool webtoon: ui.viewer ? ui.viewer.webtoon : false
 
     // 这一屏的画面**由 CPU 项出**还是由 GPU 项出（设计 16 §五）：
-    //   ① 选了 `Smooth (Qt)` —— 这一项本来就是 Qt 的实现（GPU 管线不实现它）；
+    //   ① 选了 `Smooth (Qt)` 或 `Nearest` —— 这两项是**软件路径的能力**：
+    //      · Smooth = Qt 的平滑缩放；
+    //      · Nearest = Qt 的 `FastTransformation`（真·像素完美：不缩放、不转色彩空间）；
+    //      （用户 2026-12-09 定：Nearest 从 GPU 挪到软件路径 —— 它原本要跳过线性化趟，
+    //        而那一趟同时也是"翻转一次"的环节，少跑一趟就要额外补偿朝向，不值得。）
     //   ② 场景图后端是 software —— `QQuickRhiItem` 在软件后端下什么都不画，
     //      此时**无论选了什么算法**都降级成 Qt 平滑（画质不保证，见设计 16 §五）。
     //   ⇒ 两个项都建出来、按这个布尔切 `visible`（不画的那个不参与渲染）。
-    readonly property bool cpuScale: (ui.viewer && ui.viewer.scaleAlgorithm === "smooth")
+    readonly property bool cpuScale: (ui.viewer
+                                       && (ui.viewer.scaleAlgorithm === "smooth"
+                                           || ui.viewer.scaleAlgorithm === "nearest"))
                                      || ui.softwareBackend
 
-    // 缩放状态（zoom/pan）在 `ui` 里是**设备像素**口径 ⇒ 视口要连 dpr 一起报上去。
-    //   `fit` 不是属性：它只是"算一次 zoom"的命令（见 gpuscale.h / UiModel::applyFit）。
-    //   ★ dpr 取**窗口的** `devicePixelRatio`（QQuickWindow 的属性），不是 `Screen` 的：
-    //     窗口在**两块缩放不同的显示器之间**移动时，变的是**窗口的有效 dpr**
-    //     （Wayland 按窗口缩放；`Screen` 附加属性在跨屏场景下不一定跟着变 —— 实测就是
-    //     这里没更新，导致 VM 一直用旧 dpr：拖拽位移换算错、pan 越界，画面一跳）。
-    //     下面的 `Connections` 监听它的变化 + `screenChanged`，两者任一变化都重推视口。
+    //   dpr 取**窗口的** `devicePixelRatio`（QQuickWindow 的属性），不是 `Screen` 的：
+    //     窗口在两块缩放不同的显示器之间移动时，变的是**窗口的有效 dpr**。
+    //   ★ 视口（窗口尺寸 + dpr）由**画布组件壳自己**推给模型 —— 它有 `geometryChange()`
+    //     / `itemChange()`，组件自己就是视口；QML 不再监听窗口事件（用户 2026-12-09）。
     readonly property real dpr: (Window.window && Window.window.devicePixelRatio > 0)
                                 ? Window.window.devicePixelRatio : 1
-    //   ★ 视口 = **整个窗口**（用户 2026-12-08：双幅是一张画布，不再按"半宽盒子"算）。
-    function pushViewport() {
-        if (ui.viewer && canvas.width > 0 && canvas.height > 0)
-            ui.viewer.setViewport(canvas.width, canvas.height, root.dpr)
-    }
-    // viewer 换了（新来源 / 重进查看屏）⇒ 把视口补推给它，否则它算不出 fit
-    Connections {
-        target: ui
-        function onViewerChanged() {
-            root.pushViewport()
-        }
-    }
-
     // ── 幻灯片时的"鼠标静止"处理（参考 vsr-player 的 CursorAutoHide）────────
     //   播放中且鼠标静止 2.5 s ⇒ 隐藏指针并收起浮层；任何鼠标移动 / 按键立刻恢复。
     readonly property bool playing: ui.viewer ? ui.viewer.playing : false
@@ -123,160 +116,98 @@ Item {
         color: Theme.bgBase                 // 画布底（跟随主题；用 DSH alias 令牌）
     }
 
-    // ── 画面：当前屏的条目摆在一张**画布**上（双幅 = 两页拼成一张）──
-    //   ★ 用户 2026-12-08：双幅必须当成**一个画布**一起缩放 / 拖拽。以前是两个"半宽的盒子"，
-    //     各页夹在自己的半幅里，永远拼不到一起（看着就是"两张分开的"）。
-    //   ★ 画布尺寸来自 `ViewerModel::canvasSize()`（**唯一事实源**：单幅 = 那一条，
-    //     双幅 = 宽相加高取大，空位占一半）—— QML 不重复算这个规则。
-    //   ★ 每个条目只画**自己在窗口里的可见切片**（纹理永远 ≤ 视口，放大也不会爆显存）。
+    // ══ 画布：**一个铺满窗口的保留模式组件**（用户 2026-12-09）════════════════
+    //   页模式 / 双幅 / 条漫都只有这一个容器：
+    //     · 模型里存一份**留存的**"画面上的每张图"（`app::CanvasSource`：图 + 原图矩形 +
+    //       目标矩形 + 缩放；页模式 1~2 条、条漫 N 条，一页到了就填一条）；
+    //     · 几何（zoom / pan / fit / 居中 / 夹取）全在模型算完，容器一个几何数都不存；
+    //     · 每次绘制 = 清屏 + 把清单里每张都画一遍；缺图先不画，图到了模型发
+    //       `surfacesChanged` ⇒ 再整份画一次。
+    //   GPU 走 `GpuScalerItem`（shader），软件后端 / `Smooth` 走 `CpuScalerItem`。
     Item {
         id: canvas
         anchors.fill: parent
-        clip: true                          // 画布是一个整体：放大后要能滑出窗口
+        clip: true
 
-        //   每个条目在窗口里的**可见切片**由模型算好（`ViewerModel::tileA*/tileB*`）：
-        //     · 视图侧不自己算 —— `QImage` 在 JS 里没有 `width`/`height`（不是 QML 值类型），
-        //       拿不到源尺寸；"双幅 = 一张画布"的规则也只能有一处；
-        //     · 用**标量**属性而不是一个 map/对象：QML 对 `QObject*`（`ui.viewer`）上的
-        //       容器属性不跟 `tilesChanged` 走（实测几何停在上一帧），标量才更新。
-        readonly property real tileAx:  ui.viewer ? ui.viewer.tileAX : 0
-        readonly property real tileAy:  ui.viewer ? ui.viewer.tileAY : 0
-        readonly property real tileAw:  ui.viewer ? ui.viewer.tileAW : 0
-        readonly property real tileAh:  ui.viewer ? ui.viewer.tileAH : 0
-        readonly property real tileApx: ui.viewer ? ui.viewer.tileAPanX : 0
-        readonly property real tileApy: ui.viewer ? ui.viewer.tileAPanY : 0
-        readonly property real tileBx:  ui.viewer ? ui.viewer.tileBX : 0
-        readonly property real tileBy:  ui.viewer ? ui.viewer.tileBY : 0
-        readonly property real tileBw:  ui.viewer ? ui.viewer.tileBW : 0
-        readonly property real tileBh:  ui.viewer ? ui.viewer.tileBH : 0
-        readonly property real tileBpx: ui.viewer ? ui.viewer.tileBPanX : 0
-        readonly property real tileBpy: ui.viewer ? ui.viewer.tileBPanY : 0
 
-        // 视口 = **整个窗口**（画布口径）；窗口尺寸变了要重推（fit 会据此重算）
-        onWidthChanged: root.pushViewport()
-        onHeightChanged: root.pushViewport()
-        Component.onCompleted: root.pushViewport()
-
-        // ── 空库屏守卫（2026-10-14）───────────────────────────────────────────
-        //   `ui.viewer` 为空时**不建**缩放项：否则 `sourceImage: … ? … : null` 会把 JS null
-        //   塞给 QImage 属性（日志两条 `Unable to assign null to QImage`，实测）。
-        Item {
-            id: canvasTiles
+        GpuScalerItem {
             anchors.fill: parent
-            visible: ui.viewer !== null
-            Item {
-                // 一个条目 = 一块可见切片
-                Item {
-                    objectName: "tileA"        // 用例侧定位（几何断言）
-                    visible: canvas.tileAw > 0
-                    x: canvas.tileAx
-                    y: canvas.tileAy
-                    width: canvas.tileAw
-                    height: canvas.tileAh
-
-                    GpuScalerItem {
-                        id: imgA
-                        anchors.fill: parent
-                        objectName: "imgA"
-                        visible: !root.cpuScale
-                        algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
-                        viewport: Qt.size(parent.width, parent.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageA : ui.blankImage
-                        zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: canvas.tileApx
-                        panY: canvas.tileApy
-                    }
-
-                    // 同一个切片的 CPU 版（只在 `cpuScale` 时可见）——几何用同一份 makePlan
-                    CpuScalerItem {
-                        objectName: "imgAcpu"
-                        anchors.fill: parent
-                        visible: root.cpuScale
-                        viewport: Qt.size(parent.width, parent.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageA : ui.blankImage
-                        zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: canvas.tileApx
-                        panY: canvas.tileApy
-                    }
-                }
-
-                Item {
-                    objectName: "tileB"        // 用例侧定位（几何断言）
-                    visible: canvas.tileBw > 0
-                    x: canvas.tileBx
-                    y: canvas.tileBy
-                    width: canvas.tileBw
-                    height: canvas.tileBh
-
-                    GpuScalerItem {
-                        id: imgB
-                        anchors.fill: parent
-                        objectName: "imgB"
-                        visible: !root.cpuScale
-                        algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
-                        viewport: Qt.size(parent.width, parent.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageB : ui.blankImage
-                        zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: canvas.tileBpx
-                        panY: canvas.tileBpy
-                    }
-
-                    CpuScalerItem {
-                        objectName: "imgBcpu"
-                        anchors.fill: parent
-                        visible: root.cpuScale
-                        viewport: Qt.size(parent.width, parent.height)
-                        sourceImage: ui.viewer ? ui.viewer.imageB : ui.blankImage
-                        zoom: ui.viewer ? ui.viewer.zoom : 1.0
-                        panX: canvas.tileBpx
-                        panY: canvas.tileBpy
-                    }
-                }
-            }
+            visible: !root.cpuScale
+            algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
+            canvasSource: ui.viewer          // 视口由组件壳按自己的尺寸推给模型
+        }
+        CpuScalerItem {
+            anchors.fill: parent
+            visible: root.cpuScale
+            algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "smooth"
+            canvasSource: ui.viewer
         }
 
-        // 交互缩放（滚轮）与拖拽平移（设计 08 §1.3 / 01 §3.8）
+        //   ★ 交互层：拖动 / 滚轮 / 右键菜单（原来两套画布各有一份，现在只剩一份）
         MouseArea {
+            objectName: "canvasInput"          // UI 契约测试按名字找它（指针可见性只能读属性，不能截图）
             anchors.fill: parent
-            //   ★ 2026-10-31：右键 = **右键菜单**（用户）；拖拽平移仍只跟左键。
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            hoverEnabled: true                // 只为"鼠标静止 → 隐藏指针"服务
-            property bool panning: false
+            //   ★ `hoverEnabled` 是"鼠标静止 ⇒ 隐藏指针"的前提（用户 2026-11-02 定的行为）：
+            //     ① 指针**形状**要跟着 `cursorHidden` 走（这才是"指针消失"，浮层收起只是另一半）；
+            //     ② 不按任何键的移动也要到 `onPositionChanged`，否则指针藏起来后摇鼠标唤不回来。
+            //     统一画布重构时这一层是从页画布那层并过来的，`hoverEnabled` 与 Blank 分支丢了。
+            hoverEnabled: true
+            property bool dragging: false
             property real lastX: 0
             property real lastY: 0
             cursorShape: root.cursorHidden ? Qt.BlankCursor
-                                           : (panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
-
-            function openContextMenu(x, y) { root.openContextMenu(canvas, x, y) }
-
+                                           : (dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
             onClicked: (m) => {
                 root.wakeUi()
-                if (m.button === Qt.RightButton)
-                    openContextMenu(m.x, m.y)
+                if (m.button === Qt.RightButton) root.openContextMenu(canvas, m.x, m.y)
             }
             onPressed: (m) => {
                 root.wakeUi()
                 if (m.button !== Qt.LeftButton) return
-                panning = true
+                dragging = true
                 lastX = m.x
                 lastY = m.y
             }
-            onReleased: panning = false
-            onCanceled: panning = false
+            onReleased: dragging = false
+            onCanceled: dragging = false
             onPositionChanged: (m) => {
                 root.wakeUi()
-                if (!panning) return
-                // 内容跟着指针走：**位移交给 ui 换算并夹取**（`panBy` 里知道"完整缩放后尺寸"）。
-                //   ★ 别在这里直接 `ui.panX -= dx`：没有夹取就会出现"拖过头、再拖回来要空走一段"。
-                if (ui.viewer) ui.viewer.panBy(m.x - lastX, m.y - lastY)
+                if (!dragging || !ui.viewer) return
+                if (root.webtoon)
+                    ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - (m.y - lastY)
+                else
+                    //   ★ `panBy` 收**逻辑像素**、内部按 dpr 换算（唯一换算点）——
+                    //     这里**不许**再乘 dpr（2026-12-10 修：那会让 dpr=2 的屏上拖拽 2 倍快）。
+                    ui.viewer.panBy(m.x - lastX, m.y - lastY)
                 lastX = m.x
                 lastY = m.y
             }
             onWheel: (w) => {
                 root.wakeUi()
-                const k = w.angleDelta.y > 0 ? 1.1 : (1 / 1.1)
-                // 以**鼠标位置**为锚点缩放（几何在 ui / gpuscale 里算，QML 只报位置）
-                if (ui.viewer) ui.viewer.zoomAtPoint(k, w.x, w.y)
+                if (!ui.viewer) return
+                if (w.modifiers & Qt.ControlModifier) {          // Ctrl+滚轮 = 缩放 / 列宽
+                    //   ★ 锚点两种模式不一样（用户 2026-12-10）：
+                    //     页模式 = **指针位置**（缩放前后锚点下面的内容不动，设计 01 §591）；
+                    //     条漫 = 列宽倍率，列本来就居中 ⇒ 以**窗口中心线**为锚点。
+                    if (root.webtoon)
+                        ui.viewer.zoomStep(w.angleDelta.y > 0 ? +1 : -1)
+                    else
+                        ui.viewer.zoomStepAt(w.angleDelta.y > 0 ? +1 : -1, w.x, w.y)
+                    return
+                }
+                //   ★ 条漫**单独滚轮**的步长按视口比例走（2026-12-09 用户定）：
+                //     一格（`angleDelta` 120）= 视口高的 **15%**（≈162 逻辑像素 @1080）。
+                //     Ctrl+滚轮是**另一条分支**（缩放 / 列宽，见上面 `zoomStep`），不受影响。
+                //     按视口比例算 ⇒ 换窗口大小 / 换 dpr 手感一致（模型内部再乘 dpr）。
+                //   ★ 以 `angleDelta` 为准：鼠标在部分平台（X11/Wayland 平滑滚动）也会带一个
+                //     **很小的** `pixelDelta`（几像素），优先用它会让滚轮看起来"几乎不动"。
+                //     触控板通常只给 `pixelDelta`（连续量，一秒几十个事件）⇒ 原样用。
+                const dy = (w.angleDelta.y !== 0)
+                           ? (w.angleDelta.y / 120.0) * root.height * 0.15
+                           : w.pixelDelta.y
+                if (root.webtoon) ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy
+                else if (dy !== 0) ui.viewer.stepPage(dy < 0 ? +1 : -1)
             }
         }
     }
@@ -399,6 +330,7 @@ Item {
         nextFolderName: ui.viewer ? ui.viewer.nextFolderName : ""
         zoomLocked: ui.viewer ? ui.viewer.zoomLocked : false
         windowFullscreen: ui.windowFullscreen
+        //   条漫也保留 OSD：位置仍是"条目 + 条目内偏移"，窗口顶部那一条 = 当前图
         osdVisible: ui.viewer ? ui.viewer.osdVisible : false
         overlaysVisible: root.showUi
         previewEnabled: ui.previewStrip
@@ -429,6 +361,14 @@ Item {
         onPrevFolderRequested: { if (ui.viewer) ui.viewer.stepFolder(-1) }
         onNextFolderRequested: { if (ui.viewer) ui.viewer.stepFolder(1) }
         onZoomLockToggled: { if (ui.viewer) ui.viewer.zoomLocked = !ui.viewer.zoomLocked }
+        webtoon: root.webtoon
+        webtoonSpeed: ui.viewer ? ui.viewer.webtoonSpeed : ui.webtoonSpeedPx
+        onWebtoonToggled: { if (ui.viewer) ui.viewer.webtoon = !ui.viewer.webtoon }
+        onWebtoonSpeedSelected: function (px) {
+            if (ui.viewer) ui.viewer.webtoonSpeed = px
+            else ui.webtoonSpeedPx = px                     // 没有来源 ⇒ 改全局默认
+        }
+        onWebtoonSpeedStep: function (dir) { ui.stepWebtoonSpeed(dir) }   // 档位网格在 C++（唯一实现）
         onWindowFullscreenToggled: ui.windowFullscreen = !ui.windowFullscreen
         onOsdToggled: { if (ui.viewer) ui.viewer.osdVisible = !ui.viewer.osdVisible }
         onSeeked: function (i) { if (ui.viewer) ui.viewer.cursor = i }
@@ -482,14 +422,14 @@ Item {
     //     我们这条"QML → VM 的视口交接"是应用自己的事）。
     Connections {
         target: root
-        function onDprChanged() { root.pushViewport() }
+
     }
     //   ★ **窗口换屏 / 窗口 dpr 变**：这是"跨 DPI 显示器拖动"的真实信号源
     //     （`root.dpr` 的绑定变化只是它的结果；两者都接，动作幂等）。
     Connections {
         target: root.Window.window
-        function onDevicePixelRatioChanged() { root.pushViewport() }
-        function onScreenChanged() { root.pushViewport() }
+
+
     }
 
     // ══ 右键菜单（用户 2026-10-31）════════════════════════════════════════════
@@ -501,8 +441,8 @@ Item {
     //     不许"点了什么都不发生"。
     readonly property var contextMenuItems: {
         const algo = ui.viewer ? ui.viewer.scaleAlgorithm : ui.scaleAlgorithm
-        const algoName = { nearest: "Nearest", smooth: "Smooth (Qt)", bicubic: "Bicubic",
-                           lanczos2: "Lanczos 2", lanczos3: "Lanczos 3" }[algo] || ""
+        const algoName = { nearest: "Nearest", smooth: "Smooth (Qt)", bilinear: "Bilinear",
+                           bicubic: "Bicubic", lanczos2: "Lanczos 2", lanczos3: "Lanczos 3" }[algo] || ""
         return [
             { text: qsTr("Open favorites"), icon: Theme.icStarO, action: "open:favorites" },
             { text: qsTr("Open progress file"), action: "open:saved" },
@@ -526,6 +466,7 @@ Item {
               submenu: [
                   { label: "Nearest",     value: "nearest" },
                   { label: "Smooth (Qt)", value: "smooth" },
+                  { label: "Bilinear",    value: "bilinear" },
                   { label: "Bicubic",     value: "bicubic" },
                   { label: "Lanczos 2",   value: "lanczos2" },
                   { label: "Lanczos 3",   value: "lanczos3" }

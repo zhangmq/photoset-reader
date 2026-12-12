@@ -6,12 +6,14 @@
 
 #include <QBuffer>
 #include <QColorSpace>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
 #include <QFileInfo>
 #include <QImageIOHandler>
 #include <QImageReader>
 #include <QMutex>
+#include <QSemaphore>
 
 namespace imageread {
 
@@ -281,6 +283,65 @@ bool looksLikeImage(const QByteArray &b)
     return false;
 }
 
+//   读字节（**不做解码**）：`load()` 与条漫的单读线程共用这一份。
+//   `diskBytes` = 磁盘文件也读进内存（条漫的读线程要真正串行读盘；页模式仍按路径解码）。
+struct Prepared {
+    decode::Source source;
+    QString path;                 // 磁盘路径（0 字节 / 读失败时让解码器自己按路径试）
+    bool hasBytes = false;
+    bool ok = false;              // 与旧 `EntryReader::m_ok` 同一口径
+    int passwordLevel = -1;
+};
+
+static Prepared prepareSource(const Location &loc, bool diskBytes)
+{
+    Prepared p;
+    if (loc.members.isEmpty()) {
+        //   ★★ 2026-11-28（用户定）：**文件在，就算"有字节"** —— 包括 0 字节 / 读不出内容的文件。
+        //     判据从"size > 0"改成"路径存在且是普通文件"：前者把 0 字节文件当**缺图**，
+        //     于是在查看屏被跳过、时间轴上留空白 —— 真机上就是"两张 svg 看不了，上一个/下一个
+        //     直接跳过"。用户口径：**物理存在的图不跳过、画占位；只有缺图（路径没了）才跳过**。
+        //     （0 字节自然解不出 ⇒ provider 链全失败 ⇒ `Placeholder` ⇒ `placeholder::draw`。）
+        const QFileInfo fi(loc.diskPath);
+        p.hasBytes = fi.isFile();
+        p.path = loc.diskPath;
+        if (p.hasBytes && diskBytes) {
+            QFile f(loc.diskPath);
+            if (f.open(QIODevice::ReadOnly))
+                p.source.bytes = f.readAll();
+        }
+        if (p.source.bytes.isEmpty()) {
+            p.source.isDisk = true;
+            p.source.path = loc.diskPath;
+        }
+        p.ok = p.hasBytes;
+        return p;
+    }
+    // ★ v7：沿链取字节 = `readBytesAt`（**内层包单槽物化**：区间内复用、离开即释放）
+    bool foundEntry = false;
+    p.source.bytes = readBytesAt(loc.diskPath, loc.members.mid(0, loc.members.size() - 1),
+                                 loc.members.last(), loc.innerArchiveMaxMb * 1024 * 1024,
+                                 loc.passwords, &p.passwordLevel, &foundEntry);
+    if (p.source.bytes.isEmpty()) {
+        //   ★★ 2026-11-28：**条目在容器里存在**（0 字节 / tar 里的 symlink 成员）
+        //     也算"有字节" ⇒ 画占位，不跳屏。真机案例：breezy tar.gz 里
+        //     `gnome/src/textures/*.png` 是 symlink（条目大小 0），原先 bytes 空 ⇒
+        //     当缺图 ⇒ 上一张/下一张直接跳过，时间轴也空白。
+        p.hasBytes = foundEntry;
+        return p;
+    }
+    p.hasBytes = true;                // 字节拿到了（下面"认不出格式"也算有字节）
+    if (!looksLikeImage(p.source.bytes)) {   // 不是已知图片格式 ⇒ 不交给解码器（防插件崩）
+        qCDebug(lcDecode).noquote()
+            << QStringLiteral("[decode] unrecognised member bytes, skipped: %1")
+                   .arg(loc.members.last());
+        p.source.bytes.clear();
+        return p;
+    }
+    p.ok = true;
+    return p;
+}
+
 class EntryReader
 {
 public:
@@ -291,40 +352,11 @@ public:
 
     explicit EntryReader(const Location &loc) : m_page(loc.page)
     {
-        if (loc.members.isEmpty()) {
-            //   ★★ 2026-11-28（用户定）：**文件在，就算"有字节"** —— 包括 0 字节 / 读不出内容的文件。
-            //     判据从"size > 0"改成"路径存在且是普通文件"：前者把 0 字节文件当**缺图**，
-            //     于是在查看屏被跳过、时间轴上留空白 —— 真机上就是"两张 svg 看不了，上一个/下一个
-            //     直接跳过"。用户口径：**物理存在的图不跳过、画占位；只有缺图（路径没了）才跳过**。
-            //     （0 字节自然解不出 ⇒ provider 链全失败 ⇒ `Placeholder` ⇒ `placeholder::draw`。）
-            const QFileInfo fi(loc.diskPath);
-            hasBytes = fi.isFile();
-            m_source.isDisk = true;
-            m_source.path = loc.diskPath;
-        } else {
-            // ★ v7：沿链取字节 = `readBytesAt`（**内层包单槽物化**：区间内复用、离开即释放）
-            bool foundEntry = false;
-            m_source.bytes = readBytesAt(loc.diskPath, loc.members.mid(0, loc.members.size() - 1),
-                                         loc.members.last(), loc.innerArchiveMaxMb * 1024 * 1024,
-                                         loc.passwords, &passwordLevel, &foundEntry);
-            if (m_source.bytes.isEmpty()) {
-                //   ★★ 2026-11-28：**条目在容器里存在**（0 字节 / tar 里的 symlink 成员）
-                //     也算"有字节" ⇒ 画占位，不跳屏。真机案例：breezy tar.gz 里
-                //     `gnome/src/textures/*.png` 是 symlink（条目大小 0），原先 bytes 空 ⇒
-                //     当缺图 ⇒ 上一张/下一张直接跳过，时间轴也空白。
-                hasBytes = foundEntry;
-                return;
-            }
-            hasBytes = true;                  // 字节拿到了（下面"认不出格式"也算有字节）
-            if (!looksLikeImage(m_source.bytes)) {   // 不是已知图片格式 ⇒ 不交给解码器（防插件崩）
-                qCDebug(lcDecode).noquote()
-                    << QStringLiteral("[decode] unrecognised member bytes, skipped: %1")
-                           .arg(loc.members.last());
-                m_source.bytes.clear();
-                return;
-            }
-        }
-        m_ok = true;
+        const Prepared p = prepareSource(loc, false);
+        m_source = p.source;
+        hasBytes = p.hasBytes;
+        passwordLevel = p.passwordLevel;
+        m_ok = p.ok;
     }
 
     bool ok() const { return m_ok; }
@@ -404,9 +436,14 @@ Probe probe(const Location &loc)
 // ★ 三种"读不到"分开报（见 imageread.h 的 `Loaded`）：密码 / 没有字节 / 有字节但解不出。
 Loaded load(const Location &loc)
 {
-    EntryReader r(loc);
     Loaded out;
-    out.image = r.read();
+    QElapsedTimer clock;
+    clock.start();
+    EntryReader r(loc);              // ← 这一段 = 沿链取字节（容器是串行的，可能排队）
+    out.readMs = clock.elapsed();
+    clock.restart();
+    out.image = r.read();            // ← 这一段 = 真正解码（各线程并行）
+    out.decodeMs = clock.elapsed();
     out.hasBytes = r.hasBytes;
     //   图拿到了 ⇒ 没有失败原因（层号只对"失败"有意义；密码错时读字节那一步就会失败）
     out.passwordLevel = out.image.isNull() ? r.passwordLevel : -1;
@@ -416,6 +453,45 @@ Loaded load(const Location &loc)
 QSize imageSize(const Location &loc)
 {
     return imageSize(loc, nullptr);
+}
+
+// ── 读 / 解分离（2026-12-11，条漫的单读线程用）──────────────────────────────
+Raw readRaw(const Location &loc)
+{
+    Raw out;
+    QElapsedTimer clock;
+    clock.start();
+    const Prepared p = prepareSource(loc, true);
+    out.bytes = p.source.bytes;
+    out.path = p.path;
+    out.hasBytes = p.hasBytes;
+    out.ok = p.ok;
+    out.passwordLevel = p.passwordLevel;
+    out.readMs = clock.elapsed();
+    return out;
+}
+
+Loaded decodeRaw(const Raw &raw, int page)
+{
+    Loaded out;
+    out.hasBytes = raw.hasBytes;
+    QElapsedTimer clock;
+    clock.start();
+    if (!raw.ok) {
+        out.passwordLevel = raw.passwordLevel;
+        return out;
+    }
+    decode::Source src;
+    if (!raw.bytes.isEmpty()) {
+        src.bytes = raw.bytes;            // 读线程已把字节读进内存 ⇒ 这里只解
+    } else {
+        src.isDisk = true;                // 0 字节 / 读失败：仍让解码器按路径试一次
+        src.path = raw.path;
+    }
+    out.image = toDisplayable(toSrgb(decode::Capabilities::instance().decode(src, page).image));
+    out.decodeMs = clock.elapsed();
+    out.passwordLevel = out.image.isNull() ? raw.passwordLevel : -1;
+    return out;
 }
 
 QImage imageScaled(const Location &loc, const QSize &target)

@@ -64,6 +64,8 @@ struct Meta {
     qint64 innerArchiveMaxMb = 512;
 
     int layout = 0;                        // 阅读版面（0 单幅 / 1 双幅）
+    int mode   = 0;                        // 阅读模式（0 页阅读 / 1 条漫 Webtoon）
+    qint64 offset = 0;                     // 条漫：**当前条目内**的源像素 y（0 = 条目顶部）
 
     // 位置 = **label 链 + 页号**（跨会话稳定；恢复时 `Sequence::indexOfChain`）
     QStringList chain;

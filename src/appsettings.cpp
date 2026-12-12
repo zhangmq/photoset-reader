@@ -91,6 +91,9 @@ void AppSettings::load()
     m_intervalMs    = qBound(kMinSlideshowIntervalMs,
                              o.value(QStringLiteral("intervalMs")).toInt(m_intervalMs),
                              kMaxSlideshowIntervalMs);
+    m_webtoonSpeedPx = qBound(kMinWebtoonSpeedPx,
+                              o.value(QStringLiteral("webtoonSpeedPx")).toInt(m_webtoonSpeedPx),
+                              kMaxWebtoonSpeedPx);
     m_fitMode       = o.value(QStringLiteral("defaultFitMode")).toInt(m_fitMode);
     m_layout        = qBound(0, o.value(QStringLiteral("defaultLayout")).toInt(m_layout), 1);
     m_loop          = qBound(0, o.value(QStringLiteral("defaultLoop")).toInt(m_loop), 2);
@@ -110,8 +113,14 @@ void AppSettings::load()
     m_previewStrip  = o.value(QStringLiteral("previewStrip")).toBool(m_previewStrip);
     m_logLevel      = o.value(QStringLiteral("logLevel")).toString(m_logLevel);
     m_recurseDepth  = qBound(1, o.value(QStringLiteral("recurseDepth")).toInt(m_recurseDepth), 64);
-    //   ★ 预取张数：0 合法（2026-11-05 用户：预取数量就是预取数量，当前屏不算预取）
-    m_prefetchWindow = qBound(0, o.value(QStringLiteral("prefetchWindow")).toInt(m_prefetchWindow), 8);
+    //   预取开关（2026-12-09 用户）：新键 `prefetch`；旧键 `prefetchWindow`(0–8) 只做**迁移** ——
+    //   没有新键、有旧键时 `> 0` 就视为开。旧键**不删**（用户自己的配置文件，不替人做清理）。
+    m_diagnostics = o.value(QStringLiteral("diagnostics")).toBool(m_diagnostics);
+    if (o.contains(QStringLiteral("prefetch"))) {
+        m_prefetch = o.value(QStringLiteral("prefetch")).toBool(m_prefetch);
+    } else if (o.contains(QStringLiteral("prefetchWindow"))) {
+        m_prefetch = o.value(QStringLiteral("prefetchWindow")).toInt(1) != 0;
+    }
     m_innerArchiveMaxMb = qBound(64, o.value(QStringLiteral("innerArchiveMaxMb"))
                                          .toInt(m_innerArchiveMaxMb), 8192);
     m_favoritesDir  = o.value(QStringLiteral("favoritesDir")).toString();
@@ -127,6 +136,7 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("schemaVersion"), kSchemaVersion);
     o.insert(QStringLiteral("themeMode"), m_themeMode);
     o.insert(QStringLiteral("intervalMs"), m_intervalMs);
+    o.insert(QStringLiteral("webtoonSpeedPx"), m_webtoonSpeedPx);
     o.insert(QStringLiteral("defaultFitMode"), m_fitMode);
     o.insert(QStringLiteral("defaultLayout"), m_layout);
     o.insert(QStringLiteral("defaultLoop"), m_loop);
@@ -135,7 +145,8 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("previewStrip"), m_previewStrip);
     o.insert(QStringLiteral("logLevel"), m_logLevel);
     o.insert(QStringLiteral("recurseDepth"), m_recurseDepth);
-    o.insert(QStringLiteral("prefetchWindow"), m_prefetchWindow);
+    o.insert(QStringLiteral("prefetch"), m_prefetch);
+    o.insert(QStringLiteral("diagnostics"), m_diagnostics);
     o.insert(QStringLiteral("innerArchiveMaxMb"), m_innerArchiveMaxMb);
     o.insert(QStringLiteral("favoritesDir"), m_favoritesDir);
     o.insert(QStringLiteral("language"), m_language);

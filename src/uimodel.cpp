@@ -1,5 +1,8 @@
 #include "uimodel.h"
 
+#include <QDesktopServices>
+#include <QUrl>
+
 #include "decode/capabilities.h"
 #include "logging.h"
 
@@ -7,16 +10,14 @@
 #include "archivesource.h"                // ArchiveSource::isArchive（"是不是压缩包"的唯一实现）
 #include "natural.h"                // imageSuffixes()：图片扩展名的唯一列表
 #include "gpuscale.h"
+#include "idleinhibitor.h"
 #include "progressfile.h"
 #include "progresslistmodel.h"
 #include "sequence.h"
 #include "viewermodel.h"
 
 #include <QDateTime>
-#ifdef IB_HAVE_DBUS
-#  include <QDBusConnection>
-#  include <QDBusMessage>
-#endif
+#include <QtConcurrent>
 #include <QDir>
 #include <QLocale>
 
@@ -49,8 +50,9 @@ UiModel::UiModel(QObject *parent)
     //   验收用（`--log-level debug`）：设置**从哪个文件读到了什么** —— 排查"改了不生效"时
     //   第一眼要看的就是这一行（是没存进去、还是读的不是同一个文件？）
     qCDebug(lcUi).noquote()
-        << QStringLiteral("[ui] settings: path=%1 prefetchWindow=%2")
-               .arg(m_settings.filePath()).arg(m_settings.prefetchWindow());
+        << QStringLiteral("[ui] settings: path=%1 prefetch=%2")
+               .arg(m_settings.filePath())
+               .arg(m_settings.prefetch() ? QStringLiteral("on") : QStringLiteral("off"));
     //   ★ 翻译要在**任何 QML 加载之前**装好（本类在 `engine.load()` 之前构造）：
     //     否则首帧按源串（英文）渲染，切中文时整屏文字闪一下。
     applyLanguage();
@@ -101,9 +103,27 @@ UiModel::UiModel(QObject *parent)
 
     //   自动保存（用户 2026-11-01）：**只对"已关联进度文件"的来源**生效，固定间隔写一次；
     //   切来源 / 退出前再补一次（见 `dropSource` / `~UiModel`）
+    //   播放期间"别让屏幕睡"：平台通路都在 IdleInhibitor 里；**什么时候**申请/归还
+    //   由 ViewerModel 的播放出口决定（见 sessioninhibit.h）——本类只负责建它、
+    //   并把窗口交给它（Wayland 的 idle-inhibit 要 wl_surface）。
+    m_idle = new IdleInhibitor(this);
     m_autosave = new QTimer(this);
     m_autosave->setInterval(kAutosaveMs);
     connect(m_autosave, &QTimer::timeout, this, &UiModel::autosaveProgress);
+    //   ★ 退出必须**补写**（2026-12-09 用户报"关掉有几率不存档"）：
+    //     定时器最长 30 s 一次，`dropSource()` 只有"UI 真的拆来源"时才走；
+    //     进程直接退出（关最后一个窗口）时两条都不发生 ⇒ 最后一段位移 / 模式改动丢掉。
+    //     这里不看 `m_progressDirty`，直接按当前状态覆盖写一次（只读 / 无来源 / 未扫完则跳过）。
+    if (auto *app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, [this] {
+            if (m_progressReadOnly || m_progressFile.isEmpty() || !m_src.seq || !m_src.vm)
+                return;
+            if (m_src.seq->state() != Sequence::State::Scaned)
+                return;
+            writeProgress(m_progressFile, /*quiet=*/true);
+            m_progressDirty = false;
+        });
+    }
 
     //   收藏夹列表（QML 的 `ui.favorites`）：目录 = 收藏夹；只列文件名，内容按需读
     m_favorites = new ProgressListModel(this);
@@ -216,8 +236,9 @@ UiModel::~UiModel()
             QThread::msleep(2);
         }
     }
-    if (m_inhibitCookie && m_src.vm) { m_src.vm->setPlaying(false); updateScreenSaverInhibit(); }
+    if (m_idle) m_idle->setActive(false);     // 兜底归还（正常路径由 playingChanged 归还）
     autosaveProgress();          // 退出前补一次（有变化且条件满足才写）
+    flushProgressWrites();       // 它走的是异步路 ⇒ 必须等它落地再拆来源
     releaseNow(m_src);
 }
 
@@ -355,10 +376,9 @@ void UiModel::buildViewer()
     //   条目里的**磁盘路径 + 容器成员链 + 页号**由它派生 —— 那是解码唯一认识的形态）。
     s.seq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
                      Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
-    // 本类只给 viewer **预取长度**（它不读设置）
-    s.vm = new fetch::ViewerModel(m_settings.prefetchWindow(), nullptr);
+    // 本类只给 viewer **预取开关**（它不读设置；深度由 viewer 自己按速度/核数算）
+    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_idle);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
-    connect(s.vm, &fetch::ViewerModel::playingChanged, this, &UiModel::updateScreenSaverInhibit);
     // 打开 ⇒ 看第 0 条：初始位置默认 0，装序列时就已经判屏（扫描还在跑时由 `loading` 表达）
     installViewer(s);
 }
@@ -373,6 +393,10 @@ void UiModel::installViewer(Source s, int startIndex, int layout)
     //   自动保存的"有变化"：位置或版面变了 ⇒ 下一个间隔点写一次
     connect(s.vm, &fetch::ViewerModel::currentChanged, this, [this] { markProgressDirty(); });
     connect(s.vm, &fetch::ViewerModel::doublePageChanged, this, [this] { markProgressDirty(); });
+    //   ★ 条漫（2026-12-09）：切模式 / 滚动都要标脏 —— 否则 30 s 的定时器在
+    //     `if (!m_progressDirty) return;` 那里直接返回，模式与偏移永远进不了档。
+    connect(s.vm, &fetch::ViewerModel::webtoonChanged, this, [this] { markProgressDirty(); });
+    connect(s.vm, &fetch::ViewerModel::webtoonScrollYChanged, this, [this] { markProgressDirty(); });
     //   ★ 加密压缩包（设计 22 §5.3）：解码失败原因是"要密码" ⇒ 弹框（浏览进度文件那条路）
     connect(s.vm, &fetch::ViewerModel::passwordRequired, this,
             [this](int item, int level) { onPasswordRequired(item, level); });
@@ -511,6 +535,29 @@ void UiModel::stepSlideshowInterval(int dir)
 // ── 全局默认 ───────────────────────────────────────────────────────────
 int UiModel::fitMode() const { return m_settings.defaultFitMode(); }
 
+int UiModel::webtoonSpeedPx() const { return m_settings.webtoonSpeedPx(); }
+
+//   条漫滚动速度的加速 / 减速：改的是**当前 viewer 的会话值**（与幻灯片间隔一致）
+void UiModel::stepWebtoonSpeed(int dir)
+{
+    const int cur = m_src.vm ? m_src.vm->webtoonSpeed() : m_settings.webtoonSpeedPx();
+    const int next = qBound(app::kMinWebtoonSpeedPx,
+                            app::webtoonNextSpeed(cur, dir),
+                            app::kMaxWebtoonSpeedPx);
+    if (m_src.vm) m_src.vm->setWebtoonSpeed(next);
+    else          setWebtoonSpeedPx(next);
+}
+
+void UiModel::setWebtoonSpeedPx(int v)
+{
+    const int q = qBound(app::kMinWebtoonSpeedPx, v, app::kMaxWebtoonSpeedPx);
+    if (m_settings.webtoonSpeedPx() == q) return;
+    m_settings.setWebtoonSpeedPx(q);
+    emit webtoonSpeedPxChanged();
+    //   当前 viewer 的**会话值**跟着改（底栏调的是当前这一份）
+    if (m_src.vm) m_src.vm->setWebtoonSpeed(q);
+}
+
 void UiModel::setFitMode(int m)
 {
     m = qBound(0, m, 3);
@@ -546,6 +593,7 @@ void UiModel::applyViewerDefaults(int layout)
     if (!vm) return;
     vm->setFitMode(m_settings.defaultFitMode());          // 触发一次 applyFit（zoom 由 fit 算）
     vm->setIntervalMs(m_settings.intervalMs());
+    vm->setWebtoonSpeed(m_settings.webtoonSpeedPx());
     vm->setDoublePage((layout >= 0 ? layout : m_settings.defaultLayout()) == 1);
     vm->setLoopMode(m_settings.defaultLoop());
     vm->setScaleAlgorithm(m_settings.scaleAlgorithm());
@@ -558,6 +606,15 @@ void UiModel::setWindowFullscreen(bool on)
     if (m_windowFullscreen == on) return;
     m_windowFullscreen = on;
     emit windowFullscreenChanged();
+}
+
+//   看不见就停：不推进、不继续解码；重新可见也**不**自动继续（用户按播放才继续）。
+//   ★ 是"停止"不是"暂停"：`setPlaying(false)` 本来就不会自己恢复，所以两者在行为上一致，
+//     不额外引入状态。
+void UiModel::setWindowHidden(bool hidden)
+{
+    if (!hidden || !m_src.vm) return;
+    if (m_src.vm->playing()) m_src.vm->setPlaying(false);
 }
 
 void UiModel::setInputFromKeyboard(bool on)
@@ -632,24 +689,39 @@ void UiModel::setRecurseDepth(int v)
     //   ★ 同上：递归深度只在建序列时用一次 ⇒ 下一次打开来源 / 手动「重新扫描」时生效。
 }
 
-int UiModel::prefetchWindow() const { return m_settings.prefetchWindow(); }
+bool UiModel::prefetch() const { return m_settings.prefetch(); }
 
-void UiModel::setPrefetchWindow(int v)
+void UiModel::openDiagnosticsFolder()
 {
-    //   ★ **不要在这里再夹一次边界**（2026-11-05 实测踩到）：
-    //     限制的唯一来源是 `AppSettings::setPrefetchWindow` 的 `qBound(0, v, 64)`。
-    //     这里曾经写死 `qBound(3, v, 64)`：设置页放宽到 0 之后，用户选 0 被夹成 3；
-    //     而 3 早就存过了 ⇒ 下面那句"没变就 return"直接命中 ⇒ **既没存 0、也没通知 viewer**
-    //     （用户看到的就是"设置了不保存 / 运行时不生效"两件事）。
-    if (m_settings.prefetchWindow() == v) return;
-    m_settings.setPrefetchWindow(v);
-    const int stored = m_settings.prefetchWindow();   // 落库之后的规范值（唯一的边界在那边）
-    //   验收用：设置页改这一项时日志里会有一行（值没变就不会走到这儿 —— 那也是信息）
-    qCInfo(lcUi).noquote() << QStringLiteral("[ui] prefetch window -> %1 (saved)").arg(stored);
-    emit prefetchWindowChanged();
+    const QString dir = iblog::diagnosticsDir();
+    if (dir.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+        notify(tr("Cannot open the logs folder"));
+}
+
+bool UiModel::diagnostics() const
+{
+    return m_settings.diagnostics();
+}
+
+void UiModel::setDiagnostics(bool on)
+{
+    if (m_settings.diagnostics() == on) return;
+    m_settings.setDiagnostics(on);
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] diagnostics -> %1 (takes effect on next start)")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    emit diagnosticsChanged();
+}
+
+void UiModel::setPrefetch(bool on)
+{
+    if (m_settings.prefetch() == on) return;
+    m_settings.setPrefetch(on);
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] prefetch -> %1")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    emit prefetchChanged();
     //   ★ 设置值是全局的、由本类持有；viewer 只**用即时值** ⇒ 直接交给它，
     //     不重建（重建 = 重扫来源，既慢又会把密码表带丢，用户 2026-11-03）。
-    if (m_src.vm) m_src.vm->setPrefetchWindow(stored);
+    if (m_src.vm) m_src.vm->setPrefetchEnabled(on);
 }
 
 int UiModel::innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
@@ -687,7 +759,8 @@ void UiModel::applySettingsEdit()
     setScanHidden(d.scanHidden());
     setPreviewStrip(d.previewStrip());
     setRecurseDepth(d.recurseDepth());
-    setPrefetchWindow(d.prefetchWindow());
+    setPrefetch(d.prefetch());
+    setDiagnostics(d.diagnostics());
     setInnerArchiveMaxMb(d.innerArchiveMaxMb());
     setFavoritesDir(d.favoritesDir());
     setLogLevel(d.logLevel());
@@ -713,7 +786,8 @@ void UiModel::resetSettingsToDefaults()
     setPreviewStrip(def.previewStrip());
     setScanHidden(def.scanHidden());
     setRecurseDepth(def.recurseDepth());
-    setPrefetchWindow(def.prefetchWindow());
+    setPrefetch(def.prefetch());
+    setDiagnostics(def.diagnostics());
     setInnerArchiveMaxMb(def.innerArchiveMaxMb());
     setFavoritesDir(def.favoritesDir());
     setLogLevel(def.logLevel());
@@ -1070,37 +1144,9 @@ int UiModel::discoveredCount() const
     return m_src.seq ? m_src.seq->discoveredCount() : 0;
 }
 
-//   幻灯片 = 长时间无人操作地看图 ⇒ 别让屏幕在播放中途休眠。
-//   走桌面标准的 ScreenSaver 接口（KDE/GNOME 都实现）；没有会话总线就静默跳过。
-//   ★ 只有 Linux 有这套接口（QtDBus 模块在 Windows 上不存在）⇒ 其余平台不抑制，
-//     交给系统自己的电源策略。
-void UiModel::updateScreenSaverInhibit()
+void UiModel::setWindow(QWindow *window)
 {
-#ifdef IB_HAVE_DBUS
-    const bool want = m_src.vm && m_src.vm->playing();
-    if (!QDBusConnection::sessionBus().isConnected())
-        return;
-    if (want && m_inhibitCookie == 0) {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("/org/freedesktop/ScreenSaver"),
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("Inhibit"));
-        msg << QStringLiteral("photoset-reader") << tr("Slideshow playing");
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
-        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty())
-            m_inhibitCookie = reply.arguments().first().toUInt();
-    } else if (!want && m_inhibitCookie != 0) {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("/org/freedesktop/ScreenSaver"),
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("UnInhibit"));
-        msg << m_inhibitCookie;
-        QDBusConnection::sessionBus().call(msg, QDBus::NoBlock);
-        m_inhibitCookie = 0;
-    }
-#endif
+    if (m_idle) m_idle->setWindow(window);
 }
 
 void UiModel::refreshScanning()
@@ -1292,7 +1338,7 @@ void UiModel::setOpenedFromProgress(bool on)
 
 //   把当前来源写成 filePath。**元数据里所有"进度相关"的字段都按**当前浏览状态**取**
 //   —— 位置（label 链 + 页号）、第 N 条 / 共 M 条、版面（单/双）；不用任何缓存值。
-bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswords)
+bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswords, bool async)
 {
     //   * 只读模式只锁"当前关联的那一份"；另存 / 收藏写的是别的路径，照常（各自过锁）。
     if (m_progressReadOnly && filePath == m_progressFile) {
@@ -1330,6 +1376,9 @@ bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswo
     d.meta.innerArchiveMaxMb = m_settings.innerArchiveMaxMb();
     //   ★ 进度相关：全部取**当前浏览状态**
     d.meta.layout = m_src.vm->doublePage() ? 1 : 0;
+    //   条漫（2026-12-08）：记**模式 + 条目内源像素偏移**（恢复能精确到行）
+    d.meta.mode = m_src.vm->webtoon() ? 1 : 0;
+    d.meta.offset = d.meta.mode ? qRound64(m_src.vm->webtoonItemOffsetPx()) : 0;
     d.meta.chain = m_src.seq->chainAt(cursor);
     d.meta.page = m_src.seq->pageAt(cursor);
     d.meta.done = cursor + 1;
@@ -1363,6 +1412,45 @@ bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswo
             d.rows[row.first].password = m_src.seq->passwordToTry(key);
     }
 
+    //   ★★ 写盘分两条路（2026-12-10）：
+    //     · 显式保存（收藏 / 另存 / 提交密码 / 退出）**同步** —— 调用方紧接着要用结果；
+    //     · 自动保存**异步** —— 30 秒一次的 2685 行写盘会挡住 GUI 线程 28–132 ms，
+    //       正好落在高速滚动的帧里。挪到一条独立线程（`QThreadPool` 上限 1 ⇒ 串行）。
+    if (async) {
+        //   快照已经取好了：之后的变化会重新把 dirty 打上
+        m_progressDirty = false;
+        if (m_writeBusy) {                       // 在飞 ⇒ 合并成"写完再拍一次最新的"
+            m_writePending = true;
+            m_pendingPath = filePath;
+            m_pendingQuiet = quiet;
+            m_pendingSavePasswords = savePasswords;
+            return true;
+        }
+        if (!m_writePool) {
+            m_writePool = new QThreadPool(this);
+            m_writePool->setMaxThreadCount(1);
+            m_writeWatch = new QFutureWatcher<QPair<bool, QString>>(this);
+            connect(m_writeWatch, &QFutureWatcher<QPair<bool, QString>>::finished,
+                    this, &UiModel::finishProgressWrite);
+        }
+        m_writeBusy = true;
+        m_writingMeta = d.meta;
+        m_writingRows = d.rows.size();
+        m_writingPath = filePath;
+        m_writingSavePasswords = savePasswords;
+        m_writeClock.start();
+        m_writingEpoch = ++m_writeEpoch;
+        m_writeWatch->setFuture(QtConcurrent::run(
+            m_writePool, [data = std::move(d), filePath]() -> QPair<bool, QString> {
+                QString err;
+                const bool ok = progressfile::write(filePath, data, &err);
+                return {ok, err};
+            }));
+        return true;
+    }
+
+    //   同步路：先把还在飞的写等完（同一个文件不许两条线程一起写）
+    flushProgressWrites();
     QString err;
     if (!progressfile::write(filePath, d, &err)) {
         if (!quiet) notify(err.isEmpty() ? tr("Failed to save progress") : err);
@@ -1377,6 +1465,50 @@ bool UiModel::writeProgress(const QString &filePath, bool quiet, bool savePasswo
         m_src.seq->markPasswordsSaved();
     return true;
 }
+
+//   把在飞的异步写等完。**同步写 / 换关联文件 / 退出之前必须调** —— 否则两条路会抢
+//   同一个文件，或者退出时那次写还在跑。等完之后旧 future 的收尾一律作废（epoch 变了）。
+void UiModel::flushProgressWrites()
+{
+    if (!m_writeBusy && !m_writePending)
+        return;
+    if (m_writePool)
+        m_writePool->waitForDone();
+    ++m_writeEpoch;                 // 作废在途的 finished
+    m_writeBusy = false;
+    m_writePending = false;
+}
+
+//   异步写完成（GUI 线程）：记"已保存状态"、按结果决定是否重试、处理排队的那一次。
+void UiModel::finishProgressWrite()
+{
+    if (!m_writeWatch || m_writingEpoch != m_writeEpoch)
+        return;                     // 已被 flush 作废
+    m_writeBusy = false;
+    const QPair<bool, QString> r = m_writeWatch->result();
+    const qint64 ms = m_writeClock.isValid() ? m_writeClock.elapsed() : 0;
+    if (r.first) {
+        qCInfo(lcUi).noquote()
+            << QStringLiteral("[ui] progress saved: %1 (%2 rows, async %3ms)")
+                   .arg(m_writingPath).arg(m_writingRows).arg(ms);
+        snapshotSavedState(m_writingMeta, m_writingRows);
+        if (m_writingSavePasswords && m_src.seq)
+            m_src.seq->markPasswordsSaved();
+    } else {
+        qCWarning(lcUi).noquote()
+            << QStringLiteral("[ui] autosave failed: %1 (%2)").arg(m_writingPath, r.second);
+        m_progressDirty = true;     // 失败 ⇒ 下一拍再试
+    }
+    if (m_writePending) {
+        m_writePending = false;
+        //   路径换了（切来源 / 另存）⇒ 丢掉这次排队：那是旧来源的存档，
+        //   把当前来源的内容写进去就是错的。
+        if (m_pendingPath == m_progressFile)
+            writeProgress(m_pendingPath, m_pendingQuiet, m_pendingSavePasswords,
+                          /*async=*/true);
+    }
+}
+
 
 bool UiModel::saveProgressToFavorites(bool savePasswords)
 {
@@ -1495,13 +1627,18 @@ bool UiModel::openProgress(const QString &filePath)
     s.seq->applyRowPasswords();
     s.seq->markPasswordsSaved();      // 文件里已有 ⇒ 不再问"是否保存"
     s.seq->syncItemPasswords();
-    s.vm = new fetch::ViewerModel(m_settings.prefetchWindow(), nullptr);
+    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_idle);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     m_path = QDir::cleanPath(d.meta.sourcePath);   // ★ 统一形态
     //   ★ 恢复 = **初始化时就落在进度位置**（位置 + 版面一起交给 `installViewer`），
     //     不再"装完再 `jump()`"（用户 2026-11-04：那会先闪 1/总数）。
     const int idx = qMax(0, s.seq->indexOfChain(d.meta.chain, d.meta.page));
     installViewer(s, idx, d.meta.layout);
+    //   条漫存档：恢复模式 + 条目内偏移（视口还没推上来，`ViewerModel` 会先记着）
+    if (d.meta.mode == 1) {
+        s.vm->setWebtoon(true);
+        s.vm->webtoonSeekOffset(idx, qreal(d.meta.offset));
+    }
     m_pendingJump = -1;
     startTrackingProgress(filePath);                   // 之后按间隔 / 切来源自动保存
     snapshotSavedState(d.meta, d.rows.size());         // 文件里记着的就是这份
@@ -1603,7 +1740,8 @@ void UiModel::autosaveProgress()
         m_progressDirty = false;
         return;
     }
-    if (!writeProgress(m_progressFile, /*quiet=*/true))
+    if (!writeProgress(m_progressFile, /*quiet=*/true, /*savePasswords=*/false,
+                       /*async=*/true))
         return;
     m_progressDirty = false;
     qCDebug(lcUi).noquote() << QStringLiteral("[ui] autosave: %1").arg(m_progressFile);
@@ -1617,6 +1755,8 @@ void UiModel::snapshotSavedState(const progressfile::Meta &m, int rowCount)
     m_savedPage = m.page;
     m_savedLayout = m.layout;
     m_savedRows = rowCount;
+    m_savedMode = m.mode;                 // ★ 条漫模式 / 条目内偏移也要记（2026-12-09）
+    m_savedOffset = m.offset;
 }
 
 bool UiModel::progressChangedSinceSave() const
@@ -1624,14 +1764,22 @@ bool UiModel::progressChangedSinceSave() const
     if (!m_src.seq || !m_src.vm)
         return false;
     const int cursor = m_src.vm->cursor();
+    //   ★ 条漫（2026-12-09）：**模式与条目内偏移**也是存档内容 —— 少了这两项，
+    //     "刚切完模式就退出"那天会被判成"什么都没变"，一个字节都不写。
+    const int mode = m_src.vm->webtoon() ? 1 : 0;
+    const qint64 offset = m_src.vm->webtoon() ? qint64(qRound(m_src.vm->webtoonItemOffsetPx())) : 0;
     return m_src.seq->chainAt(cursor) != m_savedChain
            || m_src.seq->pageAt(cursor) != m_savedPage
            || (m_src.vm->doublePage() ? 1 : 0) != m_savedLayout
-           || m_src.seq->rows().size() != m_savedRows;
+           || m_src.seq->rows().size() != m_savedRows
+           || mode != m_savedMode
+           || offset != m_savedOffset;
 }
 
 void UiModel::startTrackingProgress(const QString &file)
 {
+    //   换关联文件之前把在飞的写等完（否则那次写可能落在"刚被换掉的"路径上）
+    flushProgressWrites();
     m_progressFile = file;
     m_progressDirty = false;              // 刚写过 / 刚读过 ⇒ 不算有变化
 
@@ -1657,6 +1805,7 @@ void UiModel::startTrackingProgress(const QString &file)
 
 void UiModel::stopTrackingProgress()
 {
+    flushProgressWrites();       // 放开锁之前先让它写完
     m_progressFile.clear();
     m_progressDirty = false;
     m_progressLock.release();

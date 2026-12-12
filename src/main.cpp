@@ -6,6 +6,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QQuickItem>
 #include <QSGRendererInterface>
 #include <QQmlContext>
 #include <QCommandLineParser>
@@ -85,6 +86,69 @@ void onQuitSignal(int)
 }
 } // namespace
 #endif
+
+// ── 焦点/激活诊断（`--log-level debug`，一行）────────────────────────────────
+//   "应用里的快捷键全都不响应"只有两种第一现场，这条日志就回答是哪一种：
+//     ① 窗口不是**活动窗口**（Qt 收不到键 / `Shortcut` 只在活动窗口里触发）；
+//     ② 焦点被某个面板拿走（`Popup` / 对话框）—— `AppShortcuts` 的 A 系统会**整体让路**，
+//        这时的表现恰好也是"所有键都没反应"。
+//   ★ 平铺合成器（niri 等）多一种：**新窗口不一定被自动聚焦**（niri 的窗口规则
+//     `open-focused false`、`debug.strict-new-window-focus-policy` 都会让它不聚焦；
+//     layer-shell 启动器/菜单拿着键盘焦点时窗口也不匹配 `is-focused`）。窗口看着在、
+//     键全都不响 —— 就是这一条。2026-12-10 平板那次"所有热键无效"最后查到的就是没在前台。
+//   `inScope` = 按 `AppShortcuts` 的同一条判据算的（焦点为空 / 场景根 / 在查看界面子树里），
+//   所以这一行直接等于"快捷键门开没开"，不用再去猜 QML 的焦点链。
+class FocusTrace : public QObject
+{
+public:
+    explicit FocusTrace(QQuickWindow *win) : QObject(win), m_win(win) {}
+
+    void start()
+    {
+        //   `AppShortcuts`（objectName 固定为 appShortcuts，测试也在用）的父项 = 它声明的
+        //   `scope`（`FullscreenView` 根项）⇒ 用它的父链判"焦点是不是在查看界面里"。
+        if (QQuickItem *sc = m_win->findChild<QQuickItem *>(QStringLiteral("appShortcuts")))
+            m_scope = sc->parentItem();
+        connect(m_win, &QWindow::activeChanged, this, [this] { dump("active"); });
+        connect(m_win, &QWindow::visibilityChanged, this, [this] { dump("visibility"); });
+        connect(m_win, &QWindow::windowStateChanged, this, [this] { dump("state"); });
+        connect(m_win, &QQuickWindow::activeFocusItemChanged, this, [this] { dump("focus"); });
+        dump("start");
+    }
+
+private:
+    bool inScope(QQuickItem *f) const
+    {
+        if (!f || !f->parentItem()) return true;    // 空焦点 / 场景根 ⇒ A 系统生效
+        if (!m_scope) return true;                  // 找不到 scope 就不误报
+        for (QQuickItem *p = f; p; p = p->parentItem())
+            if (p == m_scope) return true;
+        return false;
+    }
+
+    void dump(const char *why)
+    {
+        QQuickItem *f = m_win->activeFocusItem();
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] focus: %1 active=%2 visible=%3 exposed=%4 state=%5 "
+                              "item=%6 parent=%7 inScope=%8 scope=%9")
+                   .arg(QLatin1String(why))
+                   .arg(m_win->isActive() ? 1 : 0)
+                   .arg(m_win->isVisible() ? 1 : 0)
+                   .arg(m_win->isExposed() ? 1 : 0)
+                   .arg(int(m_win->windowState()))
+                   .arg(f ? QString::fromLatin1(f->metaObject()->className())
+                          : QStringLiteral("-"))
+                   .arg(f && f->parentItem()
+                            ? QString::fromLatin1(f->parentItem()->metaObject()->className())
+                            : QStringLiteral("-"))
+                   .arg(inScope(f) ? 1 : 0)
+                   .arg(m_scope ? 1 : 0);
+    }
+
+    QQuickWindow *m_win = nullptr;
+    QQuickItem *m_scope = nullptr;      // = FullscreenView 根项（AppShortcuts 的父项）
+};
 
 // ── 应用级快捷键：只用 Qt 的**标准键**（QKeySequence），不自创键位 ──────────
 //   · 退出：`QKeySequence::Quit` = Ctrl+Q（Linux / Windows 一致）
@@ -229,6 +293,25 @@ int main(int argc, char *argv[])
         }
     }
 
+    //   ★ 诊断（用户 2026-12-09）：设置里开了"保留诊断日志" ⇒ 本进程把日志写进
+    //     <AppLocalData>/logs/photoset-reader-<时间>.log（只留最近 5 个），并装崩溃处理
+    //     （SEGV/ABRT/… ⇒ 同目录 crash-*.log，含 backtrace）。默认关，正常启动不碰任何文件。
+    //     ⚠️ 必须早于 `UiModel` 构造：它会把级别按设置重设一次（见下面的覆盖逻辑）。
+    QString diagLog;
+    {
+        app::AppSettings early;
+        early.load();
+        if (early.diagnostics()) {
+            QString err;
+            diagLog = iblog::startRetainedLog(&err);
+            if (diagLog.isEmpty())
+                qCWarning(lcApp).noquote()
+                    << QStringLiteral("[app] diagnostics: cannot open retained log: %1").arg(err);
+            else
+                iblog::installCrashHandler();
+        }
+    }
+
     //   `--log-level`：**尽早**落地（启动早期的日志也按它过滤）；`UiModel` 构造会按设置再设一次，
     //   所以构造完要**再覆盖回来**（见下面的 `uiLogOverride`）。
     bool uiLogOverride = false;
@@ -349,6 +432,9 @@ int main(int argc, char *argv[])
     //     它自己就是 QML 侧的类型信息不需要额外注册（只有一个界面之后没有枚举要给 QML 读）。
     auto *ui = new app::UiModel(&app);
     if (uiLogOverride) iblog::setLevel(cliLogLevel);   // CLI 覆盖设置（不写盘）
+    else if (!diagLog.isEmpty()) iblog::setLevel(iblog::Level::Debug);   // 诊断模式：留 debug
+    if (!diagLog.isEmpty())
+        qCInfo(lcApp).noquote() << QStringLiteral("[app] retained log: %1").arg(diagLog);
     //   时间轴悬停预览：provider 只读位置表 + 解码缩略图（位置表归 UiModel ⇒ 换来源也不会悬空）
     engine.addImageProvider(QStringLiteral("preview"), new PreviewProvider(ui->previewStore()));
     //   ★ 换语言：`UiModel` 负责装/摘 `QTranslator`，**界面重算在本行** ——
@@ -399,6 +485,9 @@ int main(int argc, char *argv[])
     //   只能等场景图建好才问得准（`QQuickWindow::rendererInterface()`）；软件后端下
     //   `QQuickRhiItem` 什么都不画 ⇒ 没有这条，阅读屏在 llvmpipe / 强制 software 时是黑的。
     if (QQuickWindow *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0))) {
+        //   ★ 播放期间"别让屏幕睡"要窗口的 wl_surface（Wayland idle-inhibit）⇒ 窗口就位后
+        //     立刻交给 UiModel；其它平台（D-Bus / XScreenSaver / Win32）不需要它。
+        ui->setWindow(win);
         auto probeBackend = [win, ui]() {
             // ★ 本回调会被调两次（`sceneGraphInitialized` 与下面那次立即探测）⇒ 降级只报一次
             static bool fallbackReported = false;
@@ -413,11 +502,24 @@ int main(int argc, char *argv[])
             }
         };
         win->installEventFilter(new StandardShortcutFilter(win));   // 退出用平台标准键（Ctrl+Q）
+        //   焦点/激活诊断：`--log-level debug` 一行（见 FocusTrace 的说明）
+        (new FocusTrace(win))->start();
         //   全屏是**窗口管理器协议**：WM 改窗口状态（它自己的快捷键 / 最大化按钮）时，
         //   把状态回写到 VM，界面图标与行为跟着走；应用侧只发请求（QML 设 visibility）。
         QObject::connect(win, &QWindow::windowStateChanged, ui, [ui](Qt::WindowState st) {
             ui->setWindowFullscreen((st & Qt::WindowFullScreen) == Qt::WindowFullScreen);
         });
+        //   窗口**不可见**（最小化 / 隐藏）⇒ 停止放映，且**不自动恢复**（用户 2026-12-12 定）。
+        //   ★ 只认"看不见"这一件事：失焦但仍可见（旁边 / 另一台显示器）继续播 —— 开着幻灯片
+        //     做别的事是正常用法。被其它窗口**完全遮挡**不在这里判：Wayland 上合成器不报遮挡、
+        //     `isExposed()` 不可靠，写一个"看着能用其实不会触发"的判断没有意义。
+        const auto syncWindowHidden = [ui, win] {
+            const QWindow::Visibility v = win->visibility();
+            const bool hidden = !win->isVisible() || v == QWindow::Minimized || v == QWindow::Hidden;
+            ui->setWindowHidden(hidden);
+        };
+        QObject::connect(win, &QWindow::visibilityChanged, ui, syncWindowHidden);
+        QObject::connect(win, &QWindow::windowStateChanged, ui, syncWindowHidden);
         QObject::connect(win, &QQuickWindow::sceneGraphInitialized, ui, probeBackend);
         probeBackend();          // 已经初始化过的情况（例如窗口已 expose）
     }
