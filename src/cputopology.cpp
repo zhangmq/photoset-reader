@@ -8,6 +8,9 @@
 
 #if defined(Q_OS_LINUX)
 #  include <unistd.h>
+#elif defined(Q_OS_WIN)
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
 #endif
 
 #ifdef Q_OS_LINUX
@@ -129,6 +132,13 @@ qint64 totalRamBytes()
         const long page  = ::sysconf(_SC_PAGE_SIZE);
         if (pages > 0 && page > 0) return qint64(pages) * qint64(page);
 #  endif
+#elif defined(Q_OS_WIN)
+        //   ★ Windows 也要给（2026-12-12 发现）：缺这条 ⇒ 预取预算永远退到下限 128 MiB，
+        //     大图窗口被压得过小；测试里"默认 1 GiB"的断言也会红。
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms))
+            return qint64(ms.ullTotalPhys);
 #endif
         return 0;
     }();

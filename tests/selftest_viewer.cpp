@@ -1270,8 +1270,10 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑮ 160MB 单张在 256MB 窗口里放得下"));
         check(!withinBudget(mb160, mb160, 1, mb256),
               QStringLiteral("⑮ 已有一张 160MB ⇒ 第二张放不进 256MB 窗口（洪水修复点）"));
-        check(withinBudget(mb160, mb160, 1),
-              QStringLiteral("⑮ 默认预算 1GiB ⇒ 两张 160MB 放得下（播放时拉满）"));
+        //   ★ 显式给 1 GiB：预算本身按物理内存缩放（ram/8，夹 [128 MiB, 1 GiB]），
+        //     这里验的是"1 GiB 窗口放得下两张 160MB"，不该被跑测试的机器内存影响。
+        check(withinBudget(mb160, mb160, 1, 1024LL * 1024 * 1024),
+              QStringLiteral("⑮ 1GiB 预算 ⇒ 两张 160MB 放得下（播放时拉满）"));
         check(withinBudget(0, mb25, 1, mb256),
               QStringLiteral("⑮ 25MB 的图可以放到第二张"));
         check(!withinBudget(240 * 1024 * 1024, mb25, 1, mb256),
