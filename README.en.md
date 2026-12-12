@@ -17,6 +17,18 @@ to software rendering automatically when no usable GPU is available.
 - **Slideshow**: frame-driven, interval 0–60000 ms (`0` = no minimum delay; the real rate is limited by
   decoding and the screen refresh rate). Presets 100 ms / 0.5 / 1 / 2 / 3 / 4 / 5 s; `[` `]` and the
   bottom-bar ± buttons share one **gear grid** (97 steps, accelerate/decelerate are exact inverses).
+- **Webtoon mode**: bottom-bar toggle that switches the whole view to **continuous vertical
+  scrolling** — every item is scaled to the column width (1× = full width, can zoom out) and stacked
+  with no gaps; wheel / drag / page keys all scroll, `Space` starts a constant-speed auto-scroll
+  (`[` `]` change the speed), `PgUp`/`PgDn` scroll one screen, and the timeline jumps by item.
+  No layout / zoom-lock / loop / slideshow / OSD controls in this mode. Position = item + pixel
+  offset inside it (`.prsave` stores `mode` / `offset`).
+- **The screen stays awake while playing**: slideshow and webtoon auto-scroll both count as playing;
+  while playing the app blocks dimming / blanking / the screensaver / locking (Wayland:
+  `zwp_idle_inhibit_manager_v1`; X11: D-Bus ScreenSaver or XScreenSaver; Windows:
+  `SetThreadExecutionState`) and releases it as soon as playback stops. A still mouse for 2.5 s
+  hides the cursor and the overlays (not while the pointer is over the top/bottom bars or the
+  preview strip).
 - **Scaling algorithms**: Nearest, Smooth (Qt), Bicubic, Lanczos 2, Lanczos 3 (GPU shaders).
   Under software rendering the app always uses Smooth (Qt) and disables the other choices.
 - **Decode capability report**: Settings → Decode support lists the suffixes this machine can really
@@ -93,6 +105,17 @@ Two independent systems, both driven by the same list the settings page shows:
 | `F11` / `Alt+Enter` | Toggle fullscreen (Windows has no system-wide fullscreen shortcut, so the app provides one) |
 | `Esc` | Leave fullscreen |
 | `Menu` / `Shift+F10` | Open the context menu (**window centre**, unrelated to the mouse position) |
+
+**In webtoon mode the same keys mean something else** (page-mode actions never leak through):
+
+| Key | Action |
+|---|---|
+| `↑` `↓` | Scroll up / down a quarter screen (**not** previous/next folder) |
+| `PageUp` `PageDown` | Scroll up / down one screen |
+| `←` `→` | Previous / next item (**not** previous/next page) |
+| `Space` | Start / stop auto-scroll |
+| `[` `]` | Auto-scroll speed −/+ (×1.25 steps, 10–2000 px/s) |
+| `+` `=` / `-` | Column zoom in / out |
 
 **B. Panels** — context menu, settings, about, confirm, password and the favorites list use **standard
 focus navigation**: `Tab`/`Shift+Tab` to move, `↑`/`↓` to choose, `Enter` to confirm, `Esc` to close;
