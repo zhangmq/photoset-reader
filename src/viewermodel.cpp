@@ -58,7 +58,8 @@ static qint64 steadyNowMs()
 // ══ 构造 / 析构 ═════════════════════════════════════════════════════════════
 //   `prefetchEnabled` = 预取开关（关掉 = 只备本屏）。深度不是参数：它由
 //   「翻页速度 × 单张耗时」算出来（`prefetch::depthFor`，用户 2026-12-09 定）。
-//   `downsampleOnLoad` = 载入时按屏幕降采样（设置项）：省内存/提速，放大超过解码档会软。
+//   `downsampleOnLoad` = 载入时按屏幕降采样（设置项）：首屏更快/预取更省内存；
+//   预取静默后只给当前屏补原图（见 reconcile 里的 upgrade 分支）。
 ViewerModel::ViewerModel(bool prefetchEnabled, bool downsampleOnLoad, SessionInhibit *inhibit,
                          QObject *parent)
     : QObject(parent),
@@ -2502,7 +2503,8 @@ QSize ViewerModel::decodeTargetForSize(const QSize &src, qreal displayScale) con
 //     这里只负责量显示倍率 + 记一行"为什么降、降到多少"（验收用；target 为空不刷屏）。
 //     · 视口还没量出来（启动早期）⇒ scale = 0：普通图不猜（整解）；
 //       超大图取最小档 1/8 —— 宁可先模糊，也不要在窗口还没显示时先整解 2 GB；
-//     · 解码期间用户再放大**不会重解**（P1 的已知限制，P2 的可见区域切片补细节）。
+//     · 解码期间用户再放大**不会立即重解**；预取静默后会给当前屏补原图
+//       （用户 2026-12-12："只要预取静默就可以开始解原图，不用等缩放"）。
 QSize ViewerModel::decodeTargetForItem(int item) const
 {
     if (!m_seq || item < 0 || item >= m_seq->count()) return {};

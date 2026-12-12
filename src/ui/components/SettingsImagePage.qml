@@ -56,7 +56,7 @@ Item {
         //     适应窗口下实测几乎无损（整页 PSNR 44.5 dB / SSIM 0.998），所以默认开。
         SettingsRow {
             label: qsTr("Downsample on load")
-            description: qsTr("Decode only as large as the screen needs: faster loads and much less memory, but zooming in is softer. Images that already fit are decoded in full, and formats without scaled decoding are decoded in full")
+            description: qsTr("Decode at screen size first: faster first paint and less memory; the current screen is sharpened to the original once prefetch is idle. Images that already fit, and formats without scaled decoding, are decoded in full")
             Switch {
                 checked: ui.settingsDraft.downsampleOnLoad
                 onToggled: ui.settingsDraft.downsampleOnLoad = !ui.settingsDraft.downsampleOnLoad

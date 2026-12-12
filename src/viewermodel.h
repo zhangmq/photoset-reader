@@ -229,7 +229,8 @@ public:
     //   `inhibit` = 播放期间"别让屏幕睡"的出口（见 sessioninhibit.h）。
     //   **构造参数**，不是事后接线：每条打开路径都必须在编译期给出它。
     //   `downsampleOnLoad` = 载入时按屏幕降采样（设置项，用户 2026-12-12 定）：
-    //   省内存/提速，代价是放大超过解码档会软。超大图的安全兜底与它无关（永远降）。
+    //   首屏更快、预取窗口更省内存；**预取静默后会把当前屏补成原图**（用户同日定：
+    //   "只要预取静默就可以开始解原图，不用等缩放"）。超大图的安全兜底与它无关（永远降）。
     explicit ViewerModel(bool prefetchEnabled, bool downsampleOnLoad,
                          SessionInhibit *inhibit, QObject *parent = nullptr);
     //   ★ 预取是**运行时开关**（设置里改它不该重建 reader，更不该重扫来源）：

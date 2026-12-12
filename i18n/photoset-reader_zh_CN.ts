@@ -1098,8 +1098,8 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
     </message>
     <message>
         <location filename="../src/ui/components/SettingsImagePage.qml" line="59"/>
-        <source>Decode only as large as the screen needs: faster loads and much less memory, but zooming in is softer. Images that already fit are decoded in full, and formats without scaled decoding are decoded in full</source>
-        <translation>只解码到屏幕需要的尺寸：载入更快、内存省几倍；放大会变软。本来就放得下的图仍完整解码，不支持缩比解码的格式也仍完整解码</translation>
+        <source>Decode at screen size first: faster first paint and less memory; the current screen is sharpened to the original once prefetch is idle. Images that already fit, and formats without scaled decoding, are decoded in full</source>
+        <translation>先按屏幕尺寸解码：首屏更快、预取更省内存；预取空闲后把当前屏补成原图。本来就放得下的图、以及不支持缩比解码的格式仍完整解码</translation>
     </message>
 </context>
 <context>

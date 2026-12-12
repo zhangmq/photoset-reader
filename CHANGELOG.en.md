@@ -27,12 +27,14 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Fixed
 
-- **Downsample on load (Settings → Image, on by default)**: decode only as large as the screen
-  needs (JPEG uses libjpeg's DCT 1/2, 1/4, 1/8), which makes loading faster and cuts memory and
-  VRAM by several times. A 50 MP page (1500×950 window): 123 → 66 ms to first screen and
-  346 → 169 MB peak; at fit the quality is practically unchanged (whole page PSNR 44.5 dB /
-  SSIM 0.998). Cost: zooming past the decoded level is softer (visible-region slices come later);
-  formats without scaled decoding (PNG / WebP) are still decoded in full.
+- **Downsample on load (Settings → Image, on by default)**: the first paint uses a downsampled
+  decode (JPEG uses libjpeg's DCT 1/2, 1/4, 1/8). A 50 MP page (1500×950 window): 123 → 66 ms to
+  first screen and 346 → 169 MB peak; **once prefetch is idle the current screen is upgraded to
+  the original** (+125 ms). Geometry and the zoom percentage always follow the source image, so
+  the upgrade does not jump; prefetch and pages flipped past stay downsampled. At fit the quality
+  is practically unchanged (whole page PSNR 44.5 dB / SSIM 0.998). Cost: zooming before the
+  upgrade finishes is softer; huge images are not decoded in full (visible-region slices come
+  later); formats without scaled decoding (PNG / WebP) are still decoded in full.
 - **Huge images are no longer decoded in full**: images whose full decode would exceed the decode
   budget (from about 268 MP on this machine; lower on machines with less RAM) are force-downsampled
   **even with the setting above turned off** (otherwise the window cannot open at all; formats

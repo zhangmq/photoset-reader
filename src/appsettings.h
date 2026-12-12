@@ -144,7 +144,7 @@ struct AppSettings
     bool prefetch() const { return m_prefetch; }
     //   ★ 2026-12-12（用户）：**载入时按屏幕降采样** —— 设置项，不是自动阈值。
     //     "画质差别不大 ⇒ 先降采样提速"：解码输出按当前显示倍率取 1/2、1/4、1/8，
-    //     内存/显存/载入时间都降下来；代价是放大超过该档会软（P2 的 tiles 再补细节）。
+    //     内存/显存/载入时间都降下来；**预取静默后会把当前屏补成原图**（用户同日定）。
     //     默认开：适应窗口的画质实测无损（整页 PSNR 44.5 dB / SSIM 0.998），
     //     关掉 = 只在"整解放不下"的超大图上降（安全兜底，永远在）。
     bool downsampleOnLoad() const { return m_downsampleOnLoad; }
