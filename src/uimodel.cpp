@@ -608,6 +608,15 @@ void UiModel::setWindowFullscreen(bool on)
     emit windowFullscreenChanged();
 }
 
+//   看不见就停：不推进、不继续解码；重新可见也**不**自动继续（用户按播放才继续）。
+//   ★ 是"停止"不是"暂停"：`setPlaying(false)` 本来就不会自己恢复，所以两者在行为上一致，
+//     不额外引入状态。
+void UiModel::setWindowHidden(bool hidden)
+{
+    if (!hidden || !m_src.vm) return;
+    if (m_src.vm->playing()) m_src.vm->setPlaying(false);
+}
+
 void UiModel::setInputFromKeyboard(bool on)
 {
     if (m_inputFromKeyboard == on) return;

@@ -506,6 +506,17 @@ int main(int argc, char *argv[])
         QObject::connect(win, &QWindow::windowStateChanged, ui, [ui](Qt::WindowState st) {
             ui->setWindowFullscreen((st & Qt::WindowFullScreen) == Qt::WindowFullScreen);
         });
+        //   窗口**不可见**（最小化 / 隐藏）⇒ 停止放映，且**不自动恢复**（用户 2026-12-12 定）。
+        //   ★ 只认"看不见"这一件事：失焦但仍可见（旁边 / 另一台显示器）继续播 —— 开着幻灯片
+        //     做别的事是正常用法。被其它窗口**完全遮挡**不在这里判：Wayland 上合成器不报遮挡、
+        //     `isExposed()` 不可靠，写一个"看着能用其实不会触发"的判断没有意义。
+        const auto syncWindowHidden = [ui, win] {
+            const QWindow::Visibility v = win->visibility();
+            const bool hidden = !win->isVisible() || v == QWindow::Minimized || v == QWindow::Hidden;
+            ui->setWindowHidden(hidden);
+        };
+        QObject::connect(win, &QWindow::visibilityChanged, ui, syncWindowHidden);
+        QObject::connect(win, &QWindow::windowStateChanged, ui, syncWindowHidden);
         QObject::connect(win, &QQuickWindow::sceneGraphInitialized, ui, probeBackend);
         probeBackend();          // 已经初始化过的情况（例如窗口已 expose）
     }

@@ -34,6 +34,9 @@ KernelSpec specFor(Algorithm a)
     //   像素完美（nearest）走**软件路径**（QML `cpuScale`）⇒ 这里它只作为兜底：
     //   万一被送到 GPU，也走线性化 + 单抽头（不翻、不裁），只是色彩会过一趟线性光。
     case Algorithm::Nearest:  return { 3, 0.5f, 3, 1.0f / 3.0f, 1.0f / 3.0f, false, true };
+    //   兜底档（2026-12-11）：tent / 三角核，support = 1 源像素（放大 ⇒ 恰好 2 抽头 = 双线性）。
+    //   仍然过线性光 —— 与其它算法同一条管线，不是硬件的 sRGB 双线性。不做 anti-ringing（全正权重）。
+    case Algorithm::Bilinear: return { 4, 1.0f, 2, 1.0f / 3.0f, 1.0f / 3.0f, false, true };
     case Algorithm::Bicubic:  return { 2, 2.0f, 3, 0.0f, 0.5f, false, true };   // a=-0.5
     case Algorithm::Lanczos2: return { 0, 2.0f, 2, 1.0f / 3.0f, 1.0f / 3.0f, false, true };
     case Algorithm::Lanczos3: return { 0, 3.0f, 3, 1.0f / 3.0f, 1.0f / 3.0f, true, true };
@@ -202,7 +205,7 @@ void sourceBandForOutput(const QSize &srcSize, const QSize &full, float radiusY,
 //   `bandY/bandH` = 调用方**语义上**要的源行带（0/≤0 ⇒ 由 offY+dst 推）。
 //   核支撑余量与夹取在这里统一加 —— 只有这一处，别在别处再算一遍。
 Plan planCore(const QSize &src, const QSize &full, const QSize &dst, int offX, int offY,
-              int bandY, int bandH, const Params &p)
+              int bandY, int bandH, const Params &p, int bandRefH = 0)
 {
     Plan pl;
     pl.params = p;
@@ -211,6 +214,7 @@ Plan planCore(const QSize &src, const QSize &full, const QSize &dst, int offX, i
     pl.dst = clampPositive(dst);
     pl.offX = offX;
     pl.offY = offY;
+    pl.bandRefH = bandRefH;
 
     // 核宽：fscale = max(1, scale)（放大时不夹会把核拉宽 —— 12 号调研的坑）
     //   缩放比一律由**完整输出尺寸** full 决定，off 不许改变采样
@@ -274,11 +278,11 @@ Plan planCore(const QSize &src, const QSize &full, const QSize &dst, int offX, i
                 //     为什么取 1/4：档越大，图只有一条边在屏上时多读的行越多（显存）；
                 //     档越小，进出各屏时跨档越频繁（重建）。1/4 屏 ⇒ 极限多读 1/4 屏源行，
                 //     而一张图整个进出只跨 4–8 档。
-                const double fsY = double(srcH) / double(std::max(1, pl.full.height()));
-                const int winSrcRows = int(std::ceil(double(pl.dst.height()) * fsY));
-                int quantum = ((winSrcRows / 4 + 127) / 128) * 128;
-                if (quantum < 128) quantum = 128;
-                if (quantum > 4096) quantum = 4096;
+                //   档高按"一屏等效高"算：整屏路径就是目标高（= 视口）；
+                //   滚动缓冲的条带沿用条目基准计划的 `bandRefH`（= 视口高），
+                //   否则会拿环高（2 屏）当基准，档高翻倍、中间纹理跟着变胖。
+                const int refH = pl.bandRefH > 0 ? pl.bandRefH : pl.dst.height();
+                const int quantum = sourceBandQuantum(src, pl.full, refH);
                 //   ★★ 起点也对齐到档（2026-12-10）：只量化高度不够 —— 可见段顶部每帧
                 //     还在 ±1 行地动，起点跟着动 ⇒ 带内容每帧变、行带缓存永远命中不了。
                 int na = a, nh = b - a + 1;
@@ -316,6 +320,15 @@ QSize viewportAtLeast1(const QSize &viewport)
 }
 
 } // namespace
+
+//   行带档高：一屏在源图里占多少行（`ceil(refH × srcH/fullH)`）的四分之一，
+//   向上取整到 128，夹 [128, 4096]。**唯一实现**：`planCore` 与滚动缓冲的补边都调这里。
+int sourceBandQuantum(const QSize &src, const QSize &full, int viewportH)
+{
+    const double fsY = double(src.height()) / double(std::max(1, full.height()));
+    int q = int((std::ceil(double(std::max(1, viewportH)) * fsY) / 4 + 127) / 128) * 128;
+    return std::clamp(q, 128, 4096);
+}
 
 Plan makePlan(const QSize &src, const QSize &viewport, qreal zoom,
               qreal panX, qreal panY, const Params &p)
@@ -376,6 +389,79 @@ Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const Imag
     out.dstRect = im.dstRect;        // 画在目标的这一块（四边形铺这一块）
     out.srcPerDstX = out.srcPerDstY = (im.scale > 0) ? float(1.0 / im.scale) : 1.0f;
     return out;
+}
+
+// ── 条带计划（滚动缓冲的补边，见 gpuscale.h）────────────────────────────
+void sourceRowsForOutput(const QSize &src, const QSize &full, int j0, int j1,
+                         int *bandY, int *bandH)
+{
+    if (src.isEmpty() || full.isEmpty()) {
+        *bandY = 0;
+        *bandH = 1;
+        return;
+    }
+    //   与 shader / `planCore` 同一个中心公式（这里只用 `full` 求比例；精确比例走 srcPerDst）
+    const double scale = double(src.height()) / double(std::max(1, full.height()));
+    int a = int(std::floor((j0 + 0.5) * scale - 0.5)) - 2;
+    int b = int(std::ceil((j1 + 0.5) * scale - 0.5)) + 2;
+    a = std::clamp(a, 0, src.height() - 1);
+    b = std::clamp(b, a, src.height() - 1);
+    *bandY = a;
+    *bandH = b - a + 1;
+}
+
+// ── 条漫：条目的基准计划 / 条带计划 / 缓冲几何（见 gpuscale.h）──────────────
+Plan makeItemPlan(const QSize &src, const QSize &full, int colX, float srcPerDst,
+                  int bandRefH, const Params &p)
+{
+    Plan pl;
+    pl.params = p;
+    pl.src = src;
+    pl.full = full;
+    pl.offX = -colX;                  // 水平趟的目标列口径：目标列 0 = 条目列 -offX
+    pl.srcPerDstX = pl.srcPerDstY = srcPerDst;
+    pl.bandRefH = bandRefH;
+    return pl;
+}
+
+Plan makeStripPlan(const Plan &base, const QSize &targetSize, qint64 itemDocTop,
+                   qint64 docA, qint64 docB, int slotA)
+{
+    if (base.src.isEmpty() || base.full.isEmpty() || targetSize.isEmpty() || docB <= docA)
+        return Plan();
+    const qint64 j0 = docA - itemDocTop;      // 这一条自己的**输出行**（整幅坐标）
+    const qint64 j1 = docB - itemDocTop;
+    const int len = int(docB - docA);
+    const int rows = targetSize.height();
+    //   自相矛盾的输入不画（宁可空一行，也不画错位）：
+    //   输出行越出整幅 / 条带跨环尾 / 长度为 0
+    if (j0 < 0 || j1 > base.full.height() || j0 > 0x7fffffff || j0 < -0x7fffffff)
+        return Plan();
+    if (len <= 0 || len > rows || slotA < 0 || slotA + len > rows)
+        return Plan();
+    int bandY = 0, bandH = 0;
+    sourceRowsForOutput(base.src, base.full, int(j0), int(j1) - 1, &bandY, &bandH);
+    //   offY = "这条带第 0 行（整幅坐标）− 它在环里的行"：V 趟的 `j = 环行 + offY`
+    Plan pl = planCore(base.src, base.full, targetSize, base.offX, int(j0) - slotA,
+                       bandY, bandH, base.params, base.bandRefH);
+    if (pl.dst.isEmpty())
+        return Plan();
+    //   ★ 目标矩形 = 环里的那一条（**逻辑行，从上往下**）：四边形铺它，矩形外不被光栅化。
+    pl.dstRect = QRect(-base.offX, slotA, base.full.width(), len);
+    //   ★ 精确比例必须沿用（模型给的 1/scale），不许用 src/full 反推：
+    //     full 是 ceil 过的框，反推出来差 0.1% ⇒ 整幅几千行时两端会错 3–4 行。
+    pl.srcPerDstX = base.srcPerDstX;
+    pl.srcPerDstY = base.srcPerDstY;
+    return pl;
+}
+
+DocRange webtoonNeed(qint64 scrollPx, int winH)
+{
+    const qint64 h = (winH > 0) ? winH : 1;
+    DocRange r;
+    r.a = qMax<qint64>(0, scrollPx - h / 2);         // 上 0.5 屏（文档顶边之外没有行）
+    r.b = scrollPx + h + h / 2;                       // 视口 + 下 0.5 屏
+    return r;
 }
 
 bool Plan::operator==(const Plan &o) const
@@ -907,6 +993,9 @@ bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
     //     里 482 行是全透明，正好是 1272×1900/5000）。
     //     以前不敢精确分配，是因为条漫滚动时行带每帧长/缩几行 ⇒ 每帧重建纹理；
     //     **现在走整图烘焙**：一张图的行带是常量（整幅源高），换图才换带 ⇒ 不会churn。
+    //   ★ 高度**精确**按行带（别改成"只增不减"的过分配）：中间纹理的采样是按
+    //     `vUv.y*rowSpan/texN` 归一化的，texN 比 rowSpan 大时最后一行会读到带外的旧像素
+    //     （2026-12-10 试过，画面出现整段旧内容/透明条）。
     const QSize linSize(plan.src.width(), bandH);
     const QSize hSize(plan.dst.width(), bandH);
     const QSize outSize(plan.dst);
@@ -1306,6 +1395,7 @@ const char *algorithmKey(Algorithm a)
     switch (a) {
     case Algorithm::Nearest:  return "nearest";
     case Algorithm::Smooth:   return "smooth";
+    case Algorithm::Bilinear: return "bilinear";
     case Algorithm::Bicubic:  return "bicubic";
     case Algorithm::Lanczos2: return "lanczos2";
     case Algorithm::Lanczos3: return "lanczos3";
@@ -1318,6 +1408,7 @@ const char *algorithmLabel(Algorithm a)
     switch (a) {
     case Algorithm::Nearest:  return "Nearest";
     case Algorithm::Smooth:   return "Smooth (Qt)";   // 唯一由 Qt 实现的一项，标签要说明来源
+    case Algorithm::Bilinear: return "Bilinear";
     case Algorithm::Bicubic:  return "Bicubic";
     case Algorithm::Lanczos2: return "Lanczos 2";
     case Algorithm::Lanczos3: return "Lanczos 3";
@@ -1325,11 +1416,340 @@ const char *algorithmLabel(Algorithm a)
     return "Lanczos 3";
 }
 
+//   诊断（2026-12-11）：本管线持有的工作纹理字节数。格式固定：
+//   lin/H → RGBA16F(8B/px)，out → RGBA8(4B/px)，tap bounds → RGBA32F(16B/px)，
+//   自传源纹理（非外部）→ 4B/px。外部源纹理由渲染器账上算，不在这里。
+qint64 Pipeline::textureBytes() const
+{
+    qint64 n = 0;
+    const auto add = [&n](const QRhiTexture *t, int bpp) {
+        if (!t)
+            return;
+        const QSize sz = t->pixelSize();
+        n += qint64(sz.width()) * qint64(sz.height()) * bpp;
+    };
+    add(m_linTex, 8);
+    add(m_hTex, 8);
+    add(m_hMinTex, 8);
+    add(m_hMaxTex, 8);
+    add(m_outTex, 4);
+    add(m_boundsH, 16);
+    add(m_boundsV, 16);
+    //   ★ 外部源纹理不计入：它归渲染器的纹理表（且可能在 evict 后悬空，
+    //     这里若解引用 `pixelSize()` 会读到已释放内存 —— 2026-12-11 修）。
+    if (!m_srcExternal)
+        add(m_srcTex, 4);
+    return n;
+}
+
+//   释放工作纹理（2026-12-11）：切到条漫后页模式不再画，把 lin/H 的显存还掉。
+//   ★ 只销毁**尺寸/内容相关**的纹理与 FBO；QRhi 管线 / SRB / UBO / 1×1 模板都保留
+//     （它们不随尺寸增长）—— 回页模式不用重建管线，只重烘行带。
+void Pipeline::releaseWorkingTextures()
+{
+    m_srbDirty = true;            // 0 号绑定换成 dead 纹理 ⇒ 下次 prepare 重建 SRB 内容
+    destroyLin();
+    destroyH();
+}
+
+// ══ ScrollBlit：滚动缓冲的末端（1:1 贴回 / 清透明）══════════════════════════
+namespace {
+
+constexpr int kScrollUboSize = 96;      // 6 × vec4，与顶点/片元 shader 的 std140 块一致
+
+//   两条管线只差在 SRB（贴回采样环 / 清只写 0），几何完全一样 ⇒ 顶点 = 全屏四边形，
+//   **位置由 p5 给**（`gpuscale.vert`）：矩形外不被光栅化，不用剪裁框。
+QRhiGraphicsPipeline *newScrollPipe(QRhi *rhi, const char *name, const QShader &vs,
+                                    const QShader &fs, QRhiRenderPassDescriptor *rp,
+                                    QRhiShaderResourceBindings *srb)
+{
+    QRhiGraphicsPipeline *p = rhi->newGraphicsPipeline();
+    p->setName(QByteArray(name));
+    QRhiVertexInputLayout layout;
+    layout.setBindings({ QRhiVertexInputBinding(2 * sizeof(float)) });
+    layout.setAttributes({ QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float2, 0) });
+    p->setShaderStages({ QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+                         QRhiShaderStage(QRhiShaderStage::Fragment, fs) });
+    p->setVertexInputLayout(layout);
+    p->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+    p->setCullMode(QRhiGraphicsPipeline::None);
+    p->setDepthTest(false);
+    p->setDepthWrite(false);
+    p->setTargetBlends({ QRhiGraphicsPipeline::TargetBlend() });   // 不混合：逐字节覆盖
+    p->setRenderPassDescriptor(rp);
+    p->setShaderResourceBindings(srb);
+    if (!p->create()) {                  // 改参数 + create = 隐式 destroy + create
+        p->destroy();
+        delete p;
+        return nullptr;
+    }
+    return p;
+}
+
+} // namespace
+
+ScrollBlit::ScrollBlit(QRhi *rhi)
+    : m_rhi(rhi)
+{
+    if (!m_rhi) {
+        m_err = QStringLiteral("QRhi is null");
+        return;
+    }
+    m_vs = loadShader(QStringLiteral(":/gpuscale.vert.qsb"));
+    m_fs = loadShader(QStringLiteral(":/gpuscale_scrollblit.frag.qsb"));
+    if (!m_vs.isValid() || !m_fs.isValid()) {
+        m_err = QStringLiteral("shader resource missing (was the scroll-blit frag qsb baked?)");
+        return;
+    }
+    m_sampler = m_rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
+                                  QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge);
+    m_sampler->setName(QByteArrayLiteral("gpuscale.scrollblit.sampler"));
+    if (!m_sampler->create()) {
+        m_err = QStringLiteral("sampler creation failed (scroll-blit)");
+        return;
+    }
+    static const float kQuad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    m_vbuf = m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(kQuad));
+    m_vbuf->setName(QByteArrayLiteral("gpuscale.scrollblit.quad"));
+    if (!m_vbuf->create()) {
+        m_err = QStringLiteral("vertex buffer creation failed (scroll-blit)");
+        return;
+    }
+    m_vbufPending = true;
+    //   ★ 清那一趟用的是**同一份片元 shader**（mode=1），它的 SRB 里有一个采样绑定；
+    //     如果绑的是环本身，就变成"同一趟里既当颜色附件又当采样源"，QRhi 会拒绝
+    //     （日志：Texture ... used with different accesses within the same pass）。
+    //     所以清这条管线绑一张 1×1 的占位纹理 —— 那个采样根本没被用到。
+    m_dummy = m_rhi->newTexture(QRhiTexture::RGBA8, QSize(1, 1), 1);
+    m_dummy->setName(QByteArrayLiteral("gpuscale.scrollblit.dummy"));
+    if (!m_dummy->create()) {
+        m_err = QStringLiteral("placeholder texture creation failed (scroll-blit)");
+        return;
+    }
+}
+
+ScrollBlit::~ScrollBlit()
+{
+    if (m_copyPipe) { m_copyPipe->destroy(); delete m_copyPipe; }
+    if (m_copySrb) { m_copySrb->destroy(); delete m_copySrb; }
+    if (m_copyUbo) { m_copyUbo->destroy(); delete m_copyUbo; }
+    if (m_clearPipe) { m_clearPipe->destroy(); delete m_clearPipe; }
+    for (ClearSlot &c : m_clear) {
+        if (c.srb) { c.srb->destroy(); delete c.srb; }
+        if (c.ubo) { c.ubo->destroy(); delete c.ubo; }
+    }
+    if (m_vbuf) { m_vbuf->destroy(); delete m_vbuf; }
+    if (m_dummy) { m_dummy->destroy(); delete m_dummy; }
+    if (m_sampler) { m_sampler->destroy(); delete m_sampler; }
+}
+
+void ScrollBlit::setBufferTexture(QRhiTexture *tex)
+{
+    if (tex == m_buf) return;
+    m_buf = tex;
+    m_srbDirty = true;
+}
+
+void ScrollBlit::uploadQuad(QRhiResourceUpdateBatch *r)
+{
+    //   ★ 四边形顶点只传一次 —— 漏了这一步的后果是**什么都不画**：
+    //     Immutable 缓冲没填过就是全 0 ⇒ 4 个顶点退化成一个点，光栅化出 0 个像素。
+    if (!m_vbufPending) return;
+    static const float kQuad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    r->uploadStaticBuffer(m_vbuf, 0, sizeof(kQuad), kQuad);
+    m_vbufPending = false;
+}
+
+bool ScrollBlit::ensureCopy(QRhiRenderPassDescriptor *rp)
+{
+    if (!rp) {
+        m_err = QStringLiteral("scroll-blit target has no render pass descriptor");
+        return false;
+    }
+    if (!m_buf) {
+        m_err = QStringLiteral("scroll buffer texture is not set");
+        return false;
+    }
+    if (!m_copyUbo) {
+        m_copyUbo = m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kScrollUboSize);
+        m_copyUbo->setName(QByteArrayLiteral("gpuscale.scrollblit.copy.ubo"));
+        if (!m_copyUbo->create()) {
+            m_err = QStringLiteral("uniform buffer creation failed (scroll-blit)");
+            return false;
+        }
+    }
+    if (!m_copySrb) {
+        m_copySrb = m_rhi->newShaderResourceBindings();
+        m_copySrb->setName(QByteArrayLiteral("gpuscale.scrollblit.copy.srb"));
+    }
+    if (m_srbDirty) {
+        m_copySrb->destroy();
+        QList<QRhiShaderResourceBinding> binds;
+        binds << QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+            m_copyUbo, 0, kScrollUboSize);
+        binds << QRhiShaderResourceBinding::sampledTexture(
+            1, QRhiShaderResourceBinding::FragmentStage, m_buf, m_sampler);
+        m_copySrb->setBindings(binds.cbegin(), binds.cend());
+        if (!m_copySrb->create()) {
+            m_err = QStringLiteral("shader resource bindings creation failed (scroll-blit)");
+            return false;
+        }
+        m_srbDirty = false;              // 清那一趟不采样环，不受它影响
+    }
+    if (!m_copyPipe || m_copyRp != rp) {
+        if (m_copyPipe) { m_copyPipe->destroy(); delete m_copyPipe; m_copyPipe = nullptr; }
+        m_copyRp = rp;
+        m_copyPipe = newScrollPipe(m_rhi, "gpuscale.pipe.scrollblit.copy", m_vs, m_fs, rp, m_copySrb);
+        if (!m_copyPipe) {
+            m_err = QStringLiteral("pipeline creation failed (scroll-blit copy)");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ScrollBlit::ensureClear(QRhiRenderPassDescriptor *rp)
+{
+    if (!rp) {
+        m_err = QStringLiteral("scroll-blit target has no render pass descriptor");
+        return false;
+    }
+    for (ClearSlot &c : m_clear) {
+        if (!c.ubo) {
+            c.ubo = m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kScrollUboSize);
+            c.ubo->setName(QByteArrayLiteral("gpuscale.scrollblit.clear.ubo"));
+            if (!c.ubo->create()) {
+                m_err = QStringLiteral("uniform buffer creation failed (scroll-blit clear)");
+                return false;
+            }
+        }
+        if (!c.srb) {
+            c.srb = m_rhi->newShaderResourceBindings();
+            c.srb->setName(QByteArrayLiteral("gpuscale.scrollblit.clear.srb"));
+            QList<QRhiShaderResourceBinding> binds;
+            binds << QRhiShaderResourceBinding::uniformBuffer(
+                0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+                c.ubo, 0, kScrollUboSize);
+            binds << QRhiShaderResourceBinding::sampledTexture(
+                1, QRhiShaderResourceBinding::FragmentStage, m_dummy, m_sampler);
+            c.srb->setBindings(binds.cbegin(), binds.cend());
+            if (!c.srb->create()) {
+                m_err = QStringLiteral("shader resource bindings creation failed (scroll-blit clear)");
+                return false;
+            }
+        }
+    }
+    if (!m_clearPipe || m_clearRp != rp) {
+        if (m_clearPipe) { m_clearPipe->destroy(); delete m_clearPipe; m_clearPipe = nullptr; }
+        m_clearRp = rp;
+        m_clearPipe = newScrollPipe(m_rhi, "gpuscale.pipe.scrollblit.clear", m_vs, m_fs, rp,
+                                    m_clear[0].srb);
+        if (!m_clearPipe) {
+            m_err = QStringLiteral("pipeline creation failed (scroll-blit clear)");
+            return false;
+        }
+    }
+    return true;
+}
+
+//   UBO 里只用到 p0/p1（贴回）/ p5（矩形）；其余清零。
+static void packScrollUbo(float u[24], float p0x, float p0y, float p0z, float p0w, float targetH,
+                          const QRectF &rectPx, const QSize &target)
+{
+    for (int i = 0; i < 24; ++i) u[i] = 0.0f;
+    u[0] = p0x; u[1] = p0y; u[2] = p0z; u[3] = p0w;
+    u[4] = targetH;
+    //   目标矩形（归一化，**逻辑行从上往下**；顶点着色器负责翻 y）
+    const float tw = float(qMax(1, target.width()));
+    const float th = float(qMax(1, target.height()));
+    u[20] = float(rectPx.left()) / tw;
+    u[21] = float(rectPx.top()) / th;
+    u[22] = float(rectPx.left() + rectPx.width()) / tw;
+    u[23] = float(rectPx.top() + rectPx.height()) / th;
+}
+
+bool ScrollBlit::prepareCopy(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub,
+                             QRhiRenderPassDescriptor *rp, const QSize &targetSize,
+                             int ringRows, int rowShift, bool flipY)
+{
+    if (!m_err.isEmpty())
+        return false;
+    if (!ensureCopy(rp))
+        return false;
+    float u[24];
+    packScrollUbo(u, float(rowShift), float(ringRows), flipY ? 1.0f : 0.0f, 0.0f,
+                  float(targetSize.height()), QRectF(0, 0, targetSize.width(), targetSize.height()),
+                  targetSize);
+    QRhiResourceUpdateBatch *r = rub ? rub : m_rhi->nextResourceUpdateBatch();
+    uploadQuad(r);
+    r->updateDynamicBuffer(m_copyUbo, 0, kScrollUboSize, u);
+    if (!rub)
+        cb->resourceUpdate(r);
+    m_copyTarget = targetSize;
+    return true;
+}
+
+void ScrollBlit::drawCopy(QRhiCommandBuffer *cb)
+{
+    if (!m_copyPipe || !m_buf || m_copyTarget.isEmpty())
+        return;
+    cb->setViewport(QRhiViewport(0, 0, m_copyTarget.width(), m_copyTarget.height()));
+    const QRhiCommandBuffer::VertexInput vi(m_vbuf, 0);
+    cb->setGraphicsPipeline(m_copyPipe);
+    cb->setShaderResources(m_copySrb);
+    cb->setVertexInput(0, 1, &vi);
+    cb->draw(4);
+}
+
+bool ScrollBlit::prepareClear(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub,
+                              QRhiRenderPassDescriptor *rp, const QSize &ringSize,
+                              const QVector<QRect> &rects)
+{
+    if (!m_err.isEmpty())
+        return false;
+    m_clearCount = 0;
+    if (ringSize.isEmpty() || rects.isEmpty())
+        return true;
+    if (!ensureClear(rp))
+        return false;
+    if (rects.size() > kClearMax) {
+        m_err = QStringLiteral("too many clear rects (%1 > %2)").arg(rects.size()).arg(kClearMax);
+        return false;
+    }
+    QRhiResourceUpdateBatch *r = rub ? rub : m_rhi->nextResourceUpdateBatch();
+    uploadQuad(r);
+    for (int i = 0; i < rects.size(); ++i) {
+        float u[24];
+        //   mode = 1（片元输出全透明）；p5 = 这一块的矩形（逻辑行从上往下）
+        packScrollUbo(u, 0.0f, float(ringSize.height()), 0.0f, 1.0f, 0.0f, rects[i], ringSize);
+        r->updateDynamicBuffer(m_clear[i].ubo, 0, kScrollUboSize, u);
+    }
+    if (!rub)
+        cb->resourceUpdate(r);
+    m_clearTarget = ringSize;
+    m_clearCount = rects.size();
+    return true;
+}
+
+void ScrollBlit::drawClear(QRhiCommandBuffer *cb, int index)
+{
+    if (!m_clearPipe || index < 0 || index >= m_clearCount)
+        return;
+    cb->setViewport(QRhiViewport(0, 0, m_clearTarget.width(), m_clearTarget.height()));
+    const QRhiCommandBuffer::VertexInput vi(m_vbuf, 0);
+    cb->setGraphicsPipeline(m_clearPipe);
+    cb->setShaderResources(m_clear[index].srb);
+    cb->setVertexInput(0, 1, &vi);
+    cb->draw(4);
+}
+
 Algorithm algorithmFromKey(const QString &key, Algorithm fallback)
 {
     const QString k = key.trimmed().toLower();
     if (k == QLatin1String("nearest"))  return Algorithm::Nearest;
     if (k == QLatin1String("smooth"))   return Algorithm::Smooth;
+    if (k == QLatin1String("bilinear")) return Algorithm::Bilinear;
     if (k == QLatin1String("bicubic"))  return Algorithm::Bicubic;
     if (k == QLatin1String("lanczos2")) return Algorithm::Lanczos2;
     if (k == QLatin1String("lanczos3")) return Algorithm::Lanczos3;

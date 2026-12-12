@@ -2,7 +2,7 @@ import QtQuick
 import AppUi
 
 // ══ 设置 · 图像页（**本文件自足：改这里不会影响别的页签**）══════
-//   只有一个设置项：**缩放算法**（5 个一级选项，英文名照社区口径，不翻译）。
+//   只有一个设置项：**缩放算法**（6 个一级选项，英文名照社区口径，不翻译）。
 //   ★ 2026-10-20 用户定案：不再有"档位 / 预设 / 二级参数"——
 //     每个算法内部的核宽、色彩空间、是否抑制振铃全部固定（见 gpuscale::Algorithm）。
 //   ★ 值一律读写 ViewModel（`ui.settingsDraft.scaleAlgorithm`，键串唯一事实源在 gpuscale）。
@@ -11,8 +11,8 @@ Item {
     id: page
 
     // 键串 ↔ 显示名的唯一映射（键必须与 gpuscale::algorithmKey() 一致）
-    readonly property var algorithmKeys: ["nearest", "smooth", "bicubic", "lanczos2", "lanczos3"]
-    readonly property var algorithmLabels: ["Nearest", "Smooth (Qt)", "Bicubic", "Lanczos 2", "Lanczos 3"]
+    readonly property var algorithmKeys: ["nearest", "smooth", "bilinear", "bicubic", "lanczos2", "lanczos3"]
+    readonly property var algorithmLabels: ["Nearest", "Smooth (Qt)", "Bilinear", "Bicubic", "Lanczos 2", "Lanczos 3"]
 
     implicitHeight: column.implicitHeight
 
@@ -36,6 +36,8 @@ Item {
                     { text: "Nearest",     selected: ui.settingsDraft.scaleAlgorithm === "nearest",
                       enabled: !ui.softwareBackend },
                     { text: "Smooth (Qt)", selected: ui.settingsDraft.scaleAlgorithm === "smooth" },
+                    { text: "Bilinear",    selected: ui.settingsDraft.scaleAlgorithm === "bilinear",
+                      enabled: !ui.softwareBackend },
                     { text: "Bicubic",     selected: ui.settingsDraft.scaleAlgorithm === "bicubic",
                       enabled: !ui.softwareBackend },
                     { text: "Lanczos 2",   selected: ui.settingsDraft.scaleAlgorithm === "lanczos2",

@@ -72,6 +72,21 @@ struct Loaded {
 };
 Loaded load(const Location &loc);
 
+//   ★ 读 / 解分离（2026-12-11）：条漫的**读盘必须串行**（单读线程），解码仍并行。
+//     `readRaw` 只取字节（磁盘文件也读进内存）；`decodeRaw` 只解码。
+//     语义与 `load()` 一致：`hasBytes` / `passwordLevel` / 格式识别 / toSrgb + toDisplayable。
+//     ★ 页模式不用这条路径（仍走 `load()`，按路径交给解码器）。
+struct Raw {
+    QByteArray bytes;          // 取到的字节（0 字节文件为空）
+    QString    path;           // 磁盘路径（0 字节 / 读失败时让解码器自己按路径试）
+    bool       hasBytes = false;
+    bool       ok = false;     // 字节可用（存在 / 成员在 / 认得出是图片）
+    int        passwordLevel = -1;
+    qint64     readMs = 0;
+};
+Raw    readRaw(const Location &loc);
+Loaded decodeRaw(const Raw &raw, int page);
+
 // 不解码读像素尺寸（扫描判宽窄用）
 QSize imageSize(const Location &loc);
 //   ★ 带出"密码层号"的版本（扫描期读图头失败 ⇒ 立刻要密码，设计 22 §5.1）

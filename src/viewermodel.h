@@ -27,18 +27,23 @@
 //
 //   ## 两条线（★ 2026-11-05 重构：幻灯片 0ms 卡死的根治）
 //     · **后台线** `reconcile()`：算"现在该有哪些条目"（本屏 + 前后预取），派缺失的、
-//       丢不要的；完成一条只发 `notifyFrontend()`。**不碰屏、不碰节拍。**
+//       丢不要的；完成一条**直接判一次前端**（结果线本来就在 GUI 线程，不需要再投递一跳）。
+//       **不碰屏、不碰节拍。**
 //     · **前端线** `evaluateScreen()`：只看当前屏成员的状态，决定
-//       「显示 / 宣布 / 跳屏 / 问密码」。节拍**只在宣布时挂一次**（`armBeat()` 幂等）。
-//     · 那个 bug 的机制：以前 `judge()` 每被调一次就可能 `screen()` → `armBeat(0)` ——
-//       0ms 单发闹钟被反复重启，`onBeat` 永远轮不到 ⇒ 画面冻结。
+//       「上屏 / 跳屏 / 问密码」。**上屏那一刻**（`updateDisplay()` 返回"换了一屏"）
+//       才挂停留闹钟、才走折叠器；补图与每条解码结果都不许重挂（否则停留被后推）。
+//     · **位置推进**只有两个入口：用户动作（`act()`）与 `advanceSlideshow()`
+//       （帧回调 + 闹钟共用）。它要求"画面已经在目标屏上且已呈现过一帧"，
+//       所以位置永远不会跑到画面前面。
 //
 //   ## 预取深度（`L` 按**图**计，双幅**不**×2）
 //     ★ 2026-12-09 用户定：**没有档位**，只有一个开关。开着时
 //       `L = clamp(ceil(翻页速度 × 单张耗时), 1, min(核数, 256MB/单张字节))`，
 //       实现是纯函数 `prefetch::depthFor()`（`prefetchdepth.h`），每次 `reconcile()` 重算。
 //     · **反方向不预取**：只保留已经解好的 ≤2 张（`kRetainedBehind`），不派新活；
-//     · 方向 `m_dir`：换屏取那一次的方向；**跳转回前向**；**换版面不改方向**。
+//     · 方向 `m_dir`：**0 = 未知**（刚打开 / 换来源）；只有 ±1 翻页与幻灯片前进会写它，
+//       **跳转 / 换版面不改方向**。未知时**前瞻按前向**（序列有正向阅读序），
+//       只是不做"反方向保留"（还没经过任何一屏）。
 //     · 旧口径 `insurance(L) = max(1, L/4)` 已作废（见 `docs/design/slideshow-cache.md` §15）。
 //
 //   ## 版面（单幅 / 双幅）
@@ -239,10 +244,10 @@ public:
     Q_INVOKABLE void jump(int imageIndex);   // 跳到某一条（时间轴拖 / 浏览里选中）
     Q_INVOKABLE void stepFolder(int delta);  // ★ 给 QML 的同一件事（`delta` = ±1）
     Q_INVOKABLE void togglePlaying();        // ★ 幻灯片：播放 ⇄ 暂停（`Space` / ⏯）
-    //   ★★ **显示时钟**（2026-11-06 用户定）：QML 每**呈现一帧**调一次（`QtQuick.FrameAnimation`）。
-    //     幻灯片的换屏**只在这里发生**，而且**每帧最多换一屏** ⇒ 每一屏都至少被画出一帧，
-    //     0 ms 也不会"一帧跳两三页"。与间隔的关系：间隔到点只置 `m_beatElapsed`，
-    //     真正换屏要等"下一帧"（`framePresented`）——节奏 = **刷新率与间隔共同决定**。
+    //   ★★ **显示时钟**：QML 每**呈现一帧**调一次（`QtQuick.FrameAnimation`）。帧号在这里 +1，
+    //     推进交给 `advanceSlideshow()`（唯一推进者，与闹钟共用）。
+    //     "每屏至少呈现一帧"由 `m_shownFrame < m_frameNo` 比较得出 ⇒ `interval = 0` 时
+    //     每帧最多一屏，任何一屏都不会被跳过；`interval > 0` 时它是**下限**（停留够才换）。
     Q_INVOKABLE void framePresented();
 
     // ── 幻灯片（规则见设计 13 §九·补·二）────────────────────────────────
@@ -267,7 +272,7 @@ public:
     void  setPanY(qreal v);
     bool  zoomLocked() const { return m_zoomLocked; }
     //   ── 条漫 ──
-    bool  webtoon() const { return m_webtoon; }
+    bool  webtoon() const override { return m_webtoon; }
     void  setWebtoon(bool on);
     qreal webtoonScrollY() const;                      // **派生**：itemY(pos) + 偏移
     void  setWebtoonScrollY(qreal y);
@@ -301,6 +306,11 @@ public:
     qreal  surfaceScale(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->scale() : 1.0; }
     QSize  surfaceFullSize(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->full() : QSize(); }
     QPoint surfaceOff(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->off() : QPoint(); }
+    //   ── 纵向滚动（条漫）：渲染侧的持久缓冲只认这一个数（见 `app::CanvasSource`）──
+    qint64 scrollPx() const override { return m_webtoon ? webtoonScrollPxValue() : 0; }
+    //   ── 业务状态快照（设计 23 §1）：几何事实 + 源序列 + 像素表 ──────────────
+    //   ★ 设备几何由渲染节点从 (S, colW) 现算；模型只给事实。
+    app::WtSnapshot webtoonSnapshot() const override;
     QObject *slot0() const { return slotAt(0); }
     QObject *slot1() const { return slotAt(1); }
     QObject *slot2() const { return slotAt(2); }
@@ -311,7 +321,7 @@ public:
     bool  osdVisible() const { return m_osdVisible; }
     void  setOsdVisible(bool on);
     QString scaleAlgorithm() const { return m_scaleAlgorithm; }
-    void  setScaleAlgorithm(const QString &key);   // 键串（nearest|smooth|bicubic|lanczos2|lanczos3）
+    void  setScaleAlgorithm(const QString &key);   // 键串（nearest|smooth|bilinear|bicubic|lanczos2|lanczos3）
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
     //   条漫：滚到第 i 条顶部（时间轴 / 跳转用）
     Q_INVOKABLE void webtoonSeek(int item);
@@ -356,7 +366,7 @@ public:
     //     返回 true = 这一批开跑了（前端置"忙"）。
     Q_INVOKABLE bool previewEnsure(int center, int heightPx, int maxWidthPx, int gapPx);
     //   退出前用：正在解码的条目数（有界排空用）
-    int inFlightCount() const { return m_inFlight; }
+    int inFlightCount() const;             // 派生：管道里本代还没出结果的作业数
     //   退出前用：停掉预览批次（不停在飞的那几个，只不再派新活）
     void shutdownPreviewWork();
     //   预览用的共享表（由 `UiModel` 持有、provider 读取）
@@ -457,16 +467,15 @@ private:
     //   一个条目在**后台线**里的状态：在飞 / 备好（备好的图可能是占位图）。
     //   ★ "缺"与"等密码"**不在这张表里** —— 它们是结论（各一张小表），不占额度、不再派活。
     struct Entry {
-        //   ★ `Wait` = 读失败、**等重试**（2026-12-09 冷盘那次）：以前一次读不到就
-        //     `markMissing()` 永久跳过 —— 冷盘/休眠盘第一次访问失败一次，那一条就再也
-        //     不出来（黑屏且没有任何日志）。现在最多重试 3 次（退避 1/2/4 s）才判"缺"。
-        enum class State { InFlight, Ready, Wait };
-        State  state  = State::InFlight;
-        bool   pinned = false;              // 属于当前屏 ⇒ 独立槽位（不占 `L`、不淘汰）
-        QImage image;                       // 只有"备好"才有
-        qint64 requestedMs = 0;             // 派活时刻（诊断：排队 + 解码耗时）
-        int    tries = 0;                   // 失败次数（= 已重试次数）
-        qint64 retryAtMs = 0;               // `Wait` 状态：到这个时刻再派一次
+        //   ★ `Retry` = 读失败、**等重试**：冷盘/休眠盘第一次访问失败一次不该永久判"缺"。
+        //     最多重试 3 次（退避 1/2/4 s）才判"缺"。
+        //   ★ 表里**只有结果**："在飞 / 已提交"由解码管道派生（`unfinishedJobCount()`），
+        //     不再另存一份状态 —— 同一件事两份记录必然分叉。
+        enum class State { Ready, Retry };
+        State  state = State::Ready;
+        QImage image;                       // 只有 Ready 才有
+        int    tries = 0;                   // 已重试次数
+        qint64 retryAtMs = 0;               // Retry：到这个时刻再派一次
     };
 
     //   ★ **post 交接点没有锁**：工作线程**完全不碰 `ViewerModel`**，也**不读**下面两个字段
@@ -483,39 +492,36 @@ private:
     // ── 工作线程 ────────────────────────────────────────────────────────
     //   只做两件：加载并解码（生产实现 = `imageread::load`）；解完把结果 post 回主线程。
     //   ★ **不做取消**；解码失败分三种（缺 / 等密码 / 占位图），见 `.cpp` 的 `preload`。
-    void preload(const Sequence::Item &imageMeta, int item);
+    //   ★ 页模式与条漫共用 `.cpp` 的读/解流水线（单读线程 + N 解码，读盘串行、解码并行）。
+    //     页模式的作业由 `reconcile()` 按窗口整份交给管道；这里只有条漫那条"按条加"的入口。
 
     // ── 结果回主线程 ────────────────────────────────────────────────────
     //   先比记号，再比"条目表里还要不要这一条"；任一条不符 ⇒ 直接丢（白干，不算数）。
     //   ★ 用**条目下标**交接（不是槽位号）：条目表是 `item → Entry`，中间没有可复用的槽。
     //   `readMs` / `decodeMs` = 工作线程量的两段耗时（预取自适应的输入，§15）
     void onLoaded(quint64 epoch, int item, const QImage &image, int passwordLevel,
-                  bool passwordUsed, qint64 readMs, qint64 decodeMs);
+                  bool passwordUsed, qint64 submittedAtMs, qint64 readMs, qint64 decodeMs);
 
     // ══ 后台线：预取（**只**生产"某条目有结论"这一事实）══════════════════════
     //   每拍重算 desired（本屏 pinned → 行进方向 ahead = L 张 → 反方向**只保留** ≤2 张）：
     //   派缺失的、丢不要的。**幂等**：同一状态下重算不产生任何副作用。
     void reconcile();
-    //   完成一条后的通知（投递到 GUI 线程、**合并去抖**）：前端收到后自己检查当前屏。
-    void notifyFrontend();
 
     // ══ 前端线：屏 / 节拍 ══════════════════════════════════════════════════
     //   `stepDir` = 这次是"换一屏"（±1）；0 = 跳转 / 换版面（方向回前向）。
     void act(int target, int stepDir);
     //   ★ **唯一**决定「显示 / 宣布 / 跳屏 / 问密码」的地方（以前叫 `judge()`）。
     void evaluateScreen();
-    //   写 `imageA` / `imageB` / `cursor` / 文件名。★ **一屏只调一次**（全屏稳定后、宣布前）：
-    //   双幅绝不"先出一格"（一屏两次渲染；两次提交挤同一帧，**后一次＝右半**会被刷新率吃掉）。
-    void updateDisplay(int start, const QVector<int> &items);
-    //   宣布这一屏（记"已宣布的屏" + `onScreenUp()`）；同一屏只宣布一次。
-    void announce(int start, const QVector<int> &items);
-    bool isAnnounced(int start, const QVector<int> &items) const;
-    void clearAnnounced();
+    //   写 `imageA` / `imageB` / `cursor` / 文件名 —— **画面上那一屏的唯一写点**。
+    //   全屏稳定后才调（双幅绝不"先出一格"：一屏两次渲染，后一次＝右半会被刷新率吃掉）。
+    //   返回**这一屏是否换了**（换了才需要挂闹钟 / 走折叠器）。
+    //   ★ "画面内容变化"与"换了一屏"是两件事：前者靠信号，后者靠返回值。
+    bool updateDisplay(int start, const QVector<int> &items);
     //   本屏每个位置的**前端口径**状态：有图 / 缺 / 还没结论。
     //   ★ 区间外（文件夹循环跨边界那一格）算"缺"：不显示，也不等它。
     enum class Cell { Ready, Missing, Pending };
     Cell cellOf(int item) const;
-    //   本屏每个位置都有结论（有图 / 缺 / 等密码）= **不在等缓存**（节拍能不能挂看它）。
+    //   这一屏每个位置都有结论（有图 / 缺 / 等密码）= **不在等缓存**。
     bool screenSettled() const;
     //   浮层的**唯一更新入口**：按当前状态当场算「该不该显示」（见类头 loading 那条）。
     void updateLoading();
@@ -574,7 +580,7 @@ private:
     //     本屏越接近齐，这条线越低（本屏齐了就只剩预取在跑）。
     //   ★ 慢盘实测（150 页、1.45 MB/页、NOBUF）：1 线程 18 页/s、4 线程 51、8 线程 121
     //     ⇒ 想连续 60 fps 双幅要约 8 并发。`L` 由翻页速度算出来（§15），这条线跟着它。
-    int inFlightLimit() const;
+
 
     // ── 预取自适应的两个**实测**输入（2026-12-09）────────────────────────
     int    prefetchDepth() const;          // 派生 L（开关关 ⇒ 0）
@@ -587,13 +593,14 @@ private:
 
     //   反方向**只保留不预取**的条数（用户 2026-12-09：「保留已经经过的一两张」）
     static constexpr int    kRetainedBehind   = 2;
+    //   条漫：滚动停这么久 ⇒ 判"静止"（放掉 ahead；设计 23 §2.2）
+    static constexpr int    kWtSettleMs       = 400;
     //   空闲判定：这么久没换屏 ⇒ 速度按 0 算（L 回到下限 1）
     static constexpr qint64 kIdleResetMs      = 1500;
-    //   帧间隔（幻灯片 0 ms 时"需求速度"按 60 fps 算）
-    static constexpr qint64 kFrameIntervalMs  = 16;
 
     bool   m_prefetchOn = true;              // 预取开关（设置里的那个）
     int    m_depth      = 0;                 // 派生：当前预取深度 L（开关关 ⇒ 0）
+    qint64 m_depthAtMs  = 0;                 // 上次改动 L 的时刻（缩小时每 250ms 只收 1/4）
     double m_rateItemsPerS = 0.0;            // 实测翻页速度 EMA（张/s）
     double m_decodeMs      = 60.0;           // 单张耗时 EMA（读字节 + 解码；样本不足按 60）
     //   ★ 最近 256 张里**最慢的那一张**（2026-12-09）：跨卷第一张要 120–370 ms，
@@ -615,8 +622,6 @@ private:
     QSet<int> m_missing;
     //   "等密码"的结论：条目 → 密码层号。拿到密码（`retryNeedingPassword`）后整张清掉重取。
     QHash<int, int> m_needsPassword;
-    //   前端通知的合并标记（同一轮事件里多次完成只判一次；见 `.cpp` 的 `notifyFrontend`）
-    bool    m_notifyPending = false;
     struct PreviewJob { QString key; imageread::Location loc; QSize target; };
     std::shared_ptr<PreviewStore> m_previewStore;   // 预览位置表（provider 线程读）
     //   ★★ 预览的三块状态（用户 2026-11-06 定稿；**全在主线程**，工作线程只写 `store->images`）：
@@ -643,7 +648,7 @@ private:
     //   "这一张有结论了吗" = 解出来了 ∨ 判了失败（**在飞不算**）
     bool previewSettled(const QString &key) const;
     int             m_promptedItem = -1;   // 已经为哪一条问过密码（不重复问）
-    int     m_inFlight = 0;                  // 在飞计数
+    QVector<int> m_window;                   // 窗口（有序；`reconcile()` 唯一写）：要哪些条目、先做谁
     int     m_skipped  = 0;                  // 跳过（整屏都缺）计数
     quint64 m_epoch    = 0;                  // 换来源记号（单调递增）
 
@@ -656,12 +661,15 @@ private:
     Loop   m_loop = Loop::None;                   // ★ 循环模式（会话级；进沉浸视图回默认）
     bool   m_loading  = true;                // 界面浮层（只有 `updateLoading()` 会写）
 
-    int m_dir = +1;                          // 行进方向（+1 前 / −1 后）：份额按它分前后
+    int m_dir = 0;                           // 行进方向（+1 前 / −1 后 / 0 未知）：份额按它分前后
 
-    //   ★ **已宣布的那一屏**（屏键 = 起点 + 位置集合）：同一屏只宣布一次，
-    //     补图 / 预取完成再来重判时**不挂节拍**（这就是 0ms 卡死的根治点）。
-    int          m_announcedStart = -1;      // -1 = 还没有宣布过（换位置 / 换版面就清）
-    QVector<int> m_announcedItems;
+    //   ★ "画面上那一屏"的**时间与帧记录**（"是哪一屏"由 `m_cursor` + `m_keyCount` 表示）：
+    //     `m_shownAtMs`  = 它上屏的时刻（每屏最小停留的锚点；只在上屏那一刻写）；
+    //     `m_shownFrame` = 它交给画布时的帧号（与 `m_frameNo` 比较 ⇒ "已呈现过一帧"是**派生量**，
+    //                      不需要额外回执字段，也不存在"自己签给自己"）。
+    qint64  m_shownAtMs  = 0;
+    quint64 m_shownFrame = 0;
+    quint64 m_frameNo    = 0;                // 已呈现帧数（`framePresented()` 顶部 +1，唯一写点）
 
     // ── 幻灯片（13 §九·补·二）────────────────────────────────────────────
     //   两种等待必须分开：**等闹钟**（本屏已就位，能响应）/ **等缓存**（本屏还没上屏，不能响应）。
@@ -669,12 +677,16 @@ private:
     //   在等缓存时进**折叠器**（一个槽，后到覆盖先到，上屏那一刻执行一次）。
     enum class Want { None, Step, Jump, Folder };   // 折叠器里的那条"最终意图"
     bool    waitingForCache() const;          // 现算：本屏还没结论（= 等缓存）
-    void    onBeat();                         // 闹钟到点（按**当时**状态计算）
-    void    onScreenUp();                     // 上屏那一刻（在 `announce()` 里调）
+    void    onBeat();                         // 闹钟到点：只调 `advanceSlideshow()`
+    void    onScreenUp();                     // 上屏那一刻（在 `evaluateScreen()` 里调）
+    //   幻灯片推进一屏：**唯一**位置推进者（帧回调与闹钟共用）。条件全在体内，早到/重入无害：
+    //   ① 画面还没到目标屏 ② 这一屏本帧才上屏 ③ 最小停留未满足 ④ 下一屏没结论 —— 任一成立就不动。
+    void    advanceSlideshow();
     void    foldOrRun(Want w, int arg);       // 进度事件的统一入口（播放态）
     void    runWanted(Want w, int arg, bool folded);
     void    requestScreen(int target, int stepDir);   // 换屏 + 记下"请求时刻"
-    //   挂上闹钟（**只在宣布新屏时**；幂等：同一 deadline 不重复 start；等缓存时不挂）
+    //   按"这一屏还要停留多久"挂单发闹钟（剩余 = interval − 已停留）；`interval == 0` 或未播放 ⇒ 停。
+    //   ★ 只在三处调：上屏那一刻、开播、改间隔。刷新显示/每条结果都不许调（否则停留被后推）。
     void    armBeat();
     void    cancelBeat();
     //   ★ **每秒体检**（2026-11-06 用户要求，用来自己跑 5 秒对比预取 0/8）：
@@ -800,7 +812,54 @@ private:
     //   条目 i 的顶边 / 底边在屏上的位置（设备像素，可负）：(itemOffset − scroll) × globalScale
     int   webtoonScreenTop(int i) const;
     int   webtoonScreenBottom(int i) const;
+    //   ★ 滚动在**设备像素**里只取整一次（2026-12-10）：所有条目共用同一个 `scrollPx()`，
+    //     条目之间因此不会每帧相对抖动 ±1 行 —— 画布是"整窗刚性平移"，
+    //     渲染侧那块持久缓冲才能用"平移 + 补一条"代替整屏重算。
+    qint64 webtoonScrollPxValue() const;        // = round(docScroll × globalScale)
+    qint64 webtoonItemPxTop(int i) const;       // = round(itemOffset[i] × globalScale)
+    qint64 webtoonItemPxBottom(int i) const;    // = round((itemOffset+itemHeight) × globalScale)
     int   webtoonBoxH(int i) const;
+    //   条目的**框高（设备像素）** = ceil(itemHeight × globalScale)（≥1）。
+    //   ★ 采样几何（`full`）与画到屏上的高度（`docH`）是两回事，别混：
+    //     `full.h` 参与核宽/行带的计算，屏上高度由"两条顶边相减"决定。
+    int   webtoonBoxHPx(int i) const;
+    //   列宽（设备像素）= round(视口宽 × 列宽倍率)；`G = 列宽 / colWidth` 是唯一定义
+    int   webtoonColWPx() const;
+    //   ── 条漫解码节点（设计 23 §2；全部主线程）────────────────────────────
+    //   状态只有 entries（像素/在飞/退避）+ conclusions（缺/等密码）；没有代际号、
+    //   没有在飞计数（`count(state == InFlight)` 现算）。解码池无状态。
+    //   ★ 只有**结果**（Ready / Retry）；"在不在解"由解码管道派生，不再另存一份状态。
+    struct WtEntry {
+        enum class State { Ready, Retry };
+        State  state = State::Ready;
+        bool   placeholder = false;   // Ready 且是"占位"（着色器画，不上传）
+        QImage image;                 // Ready 且有像素
+        int    index = -1;            // 序列下标（几何 / 内容身份校验用）
+        int    tries = 0;
+        qint64 retryAtMs = 0;
+    };
+    struct WtConclusion {
+        enum class Kind { Missing, NeedPassword };
+        Kind kind = Kind::Missing;
+        int  level = -1;
+        int  index = -1;
+    };
+    mutable std::shared_ptr<app::WtSequence> m_wtSeq;   // 只在布局重建时重造
+    mutable QVector<quint64> m_wtContentIds;            // 与序列下标对齐（换源重发）
+    mutable quint64 m_wtNextContentId = 1;
+    QHash<quint64, WtEntry> m_wtEntries;
+    QHash<quint64, WtConclusion> m_wtConclusions;
+    qint64 m_wtLastScrollPx = -1;                        // 上一份快照的滚动位置（判方向/是否推进）
+    bool   m_wtStationary = false;                       // 滚动已停稳（kWtSettleMs 后为真）
+    QTimer *m_wtSettle = nullptr;                        // 静止判定单发定时器（停稳补一拍）
+    void  webtoonReconcile();                            // 设计 23 §2.4（快照变了就跑）
+    quint64 wtContentIdOf(int index) const;
+    QVector<int> wtItemsIn(qint64 docA, qint64 docB) const;
+    void  onWtLoaded(quint64 contentId, int index, const QImage &image, bool hasBytes,
+                     int passwordLevel, bool passwordUsed, qint64 readMs, qint64 decodeMs);
+    //   诊断（debug）：解码节点状态变了才打一行（基线条数 / entries / 在飞 / 前后方）
+    void  logWtDecode(qint64 needA, qint64 needB, int baseItems, int inFlight);
+    QString m_wtDecodeSig;      // 上次打日志时的状态签名（去抖）
     void  recalcSlots();                 // 重排槽位（可见的 + 屏外预渲染的）
     void  webtoonScrollBy(qreal dyLogical);
     bool   m_osdVisible = false;
@@ -810,23 +869,12 @@ private:
     int   previewItemWidth(int index, int heightPx) const;   // 只给 previewStrip 用
     QVariantList osdColumn(int itemIndex);    // OSD 的一列（按需读；见 osdRows）
     QString      relativePathOf(int itemIndex) const;   // 相对图集根的路径（`A!/B`）
-    QTimer  *m_beat = nullptr;                // 单发闹钟（只负责"到点叫醒"，不参与节奏）
+    QTimer  *m_beat = nullptr;                // 单发闹钟（只投递"最小停留已到"，不参与判断）
     QTimer  *m_stat = nullptr;                // 每秒体检（只打日志，不参与调度）
     int      m_statReady = 0;                 // 这一秒解出图的张数
     int      m_statScreens = 0;               // 这一秒上新屏的屏数
     int      m_statStarted = 0;               // 这一秒派出去的解码数
     NowFn    m_now;                           // 单调时钟（可注入；生产在构造里装）
-    qint64   m_reqAt = 0;                     // 上一次"成为当前屏"的动作**被请求**的时刻
-    bool     m_beatArmed = false;             // 闹钟已挂（同一 deadline 不重复 start）
-    qint64   m_beatDeadline = 0;              // 这一枪的到期时刻（= m_reqAt + interval）
-    bool     m_beatElapsed = false;           // 间隔已到点（**换屏还要等下一帧**）
-    //   ★★ "每屏至少呈现一帧"用**回执**表达（2026-12-09 重做）：
-    //     `m_pendingPresent` = 本帧要求呈现的屏（屏起点）；下一帧到来时它才算"确实呈现过"
-    //     （`m_presentedKey`）。只有"已呈现过的那一屏 == 当前屏"才允许换下一屏。
-    //     这样 0 ms 时是**每帧一屏**，且与"换屏发生在帧内还是帧间"无关（旧的两个标志
-    //     `m_screenPainted`/`m_inFrame` 正是 30/60 抖动的来源）。
-    int      m_presentedKey = -1;             // 上一帧**确实呈现过**的屏起点（-1 = 还没确认）
-    int      m_pendingPresent = -1;           // 本帧要呈现的屏起点（下一帧确认）
     Want     m_want = Want::None;             // 折叠器（一个槽）
     int      m_wantArg = 0;
 };

@@ -58,6 +58,13 @@ float mitchellBC(float x, float B, float C)
     return 0.0;
 }
 
+//   双线性档（filterIdx=4）：tent / 三角核，支撑 1 源像素。
+//   放大时恰好两个非零抽头 ⇒ 就是双线性；缩小时核按 fscale 展宽。
+float tent_(float x)
+{
+    return max(0.0, 1.0 - abs(x));
+}
+
 void main()
 {
     int   flt = int(p0.x + 0.5);
@@ -124,7 +131,7 @@ void main()
         } else {
             float x = (float(k) - center) / fscale;
             w = (flt == 2) ? mitchellBC(x, B, C)
-                              : ((flt == 1) ? 1.0 : lanczosN(x, lobes));
+                              : ((flt == 1) ? 1.0 : ((flt == 4) ? tent_(x) : lanczosN(x, lobes)));
         }
         vec2 uv = vUv;
         if (axis == 0) {

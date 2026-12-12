@@ -103,7 +103,8 @@ void main()
     for (int k = k0; k <= k1; ++k) {
         float x = (float(k) - center) / fscale;
         float w = (flt == 2) ? mitchellBC(x, B, C)
-                                : ((flt == 1) ? 1.0 : lanczosN(x, lobes));
+                                : ((flt == 1) ? 1.0
+                                   : ((flt == 4) ? max(0.0, 1.0 - abs(x)) : lanczosN(x, lobes)));
         vec2 uv = vUv;
         if (axis == 0) {
             uv.x = (float(k) + 0.5) / float(inN);

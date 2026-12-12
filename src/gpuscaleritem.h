@@ -25,7 +25,7 @@
 // ## 与 CPU 的对应关系
 //   `viewport`（逻辑像素）+ `fit` + `zoom` + `pan` ⇒ `gpuscale::Plan`（`makePlan`）
 //   ⇒ 三段 shader；视图状态只有 **zoom / pan**（fit 只是"算一次 zoom"的命令，见 gpuscale.h）；
-//   **算法**是唯一参数（`algorithm`，键串 `nearest|bicubic|lanczos2|lanczos3`），
+//   **算法**是唯一参数（`algorithm`，键串 `nearest|bilinear|bicubic|lanczos2|lanczos3`），
 //   与 `gpuscale::Params` 一一对应（`params()` / `setParams()`）。
 //   ⚠️ `smooth` 不在本项的职责内：它由 Qt 执行（`CpuScalerItem`），本项收到它会照常算几何，
 //      但 QML 侧不会把它设为可见。
@@ -69,11 +69,17 @@ public:
     gpuscale::Params params() const;
     void setParams(const gpuscale::Params &p);
     QString algorithm() const;
-    void setAlgorithm(const QString &key);      // "nearest"|"bicubic"|"lanczos2"|"lanczos3"（"smooth" 见头注释）
+    void setAlgorithm(const QString &key);      // "nearest"|"bilinear"|"bicubic"|"lanczos2"|"lanczos3"（"smooth" 见头注释）
 
     //   这一帧要画的 N 条（图 + 几何）与它们的计划（缺图那条计划无效）
     QVector<Snapshot> surfaces() const { return m_surf; }
     QVector<gpuscale::Plan> plans() const { return m_plans; }
+    //   ── 纵向滚动（条漫）：渲染节点这一帧的**唯一输入**（synchronize 取走）──────────
+    //     · 业务状态快照 = 几何事实 + 源序列 + 像素表（设计 23 §1）；
+    //     · 设备几何由渲染节点从 (S, colW) 现算，模型只给事实。
+    //   ★ 渲染侧只从这份快照派生自己的需求，不向任何人要东西、不等任何东西。
+    bool   webtoonCanvas() const { return m_webtoon; }
+    app::WtSnapshot webtoonSnapshot() const { return m_wt; }
 
 Q_SIGNALS:
     void canvasSourceChanged();
@@ -96,6 +102,9 @@ private:
 
     gpuscale::Params m_params;
     bool m_inUpdate = false;
+    //   条漫：是不是条漫 + 这一帧的业务状态快照
+    bool m_webtoon = false;
+    app::WtSnapshot m_wt;
 
     friend class GpuScalerRenderer;
 

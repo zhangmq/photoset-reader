@@ -132,7 +132,7 @@ public:
     //   内层压缩包上限（MB）：超过上限的内层压缩包不展开（判定在解压前）
     Q_PROPERTY(int  innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb
                                        NOTIFY innerArchiveMaxMbChanged)
-    //   图像（缩放）——唯一选项 = 算法（nearest | smooth | bicubic | lanczos2 | lanczos3）
+    //   图像（缩放）——唯一选项 = 算法（nearest | smooth | bilinear | bicubic | lanczos2 | lanczos3）
     Q_PROPERTY(QString scaleAlgorithm READ scaleAlgorithm WRITE setScaleAlgorithm
                                        NOTIFY scaleAlgorithmChanged)
     //   界面语言：**空串 = 跟随系统**；否则语言代码（`zh_CN` / `en` …）。
@@ -279,6 +279,9 @@ public:
     // ── UI 形态 ──
     bool windowFullscreen() const { return m_windowFullscreen; }
     void setWindowFullscreen(bool on);
+    //   窗口**不可见**（最小化 / 隐藏）⇒ 停止放映，**不自动恢复**（用户 2026-12-12 定）。
+    //   ★ 只认"看不见"：失焦但仍可见（旁边 / 另一台显示器）继续播，那是正常用法。
+    void setWindowHidden(bool hidden);
 
     // ── 设置（读写；值都在本类持有的 `m_settings` 里）──
     int  themeMode() const;

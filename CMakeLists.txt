@@ -77,6 +77,9 @@ add_library(ibcore STATIC
     # ── CPU 拓扑：性能核数（混合架构上解码池按大核开，用户 2026-12-09）──
     src/cputopology.cpp
     src/cputopology.h
+    # ── 进程/系统内存快照（诊断：RSS / 峰值 / 系统可用；2026-12-11）──
+    src/memstats.cpp
+    src/memstats.h
     src/sevenzcheck.cpp
     src/sevenzcheck.h
     src/viewermodel.cpp
@@ -169,6 +172,8 @@ qt_add_shaders(ibcore "gpuscale_shaders"
         src/shaders/gpuscale_resample_ar_h.frag
         src/shaders/gpuscale_resample_ar_v.frag
         src/shaders/gpuscale_2d.frag
+        src/shaders/gpuscale_scrollblit.frag
+        src/shaders/gpuscale_placeholder.frag
 )
 
 target_link_libraries(ibcore PUBLIC
@@ -185,6 +190,8 @@ target_link_libraries(ibcore PUBLIC
     #   WIC（Windows 系统编解码器）：windowscodecs = WIC 实现，ole32 = COM
     $<$<BOOL:${WIN32}>:windowscodecs>
     $<$<BOOL:${WIN32}>:ole32>
+    #   GetProcessMemoryInfo（memstats.cpp，诊断用）
+    $<$<BOOL:${WIN32}>:psapi>
     #   gdk-pixbuf 的符号全部 dlopen（见 provider_gdk.cpp）⇒ 只需要 dl
     $<$<BOOL:${UNIX}>:${CMAKE_DL_LIBS}>)
 target_include_directories(ibcore PUBLIC ${LIBARCHIVE_INCLUDE_DIRS} ${LIBEXIF_INCLUDE_DIRS}

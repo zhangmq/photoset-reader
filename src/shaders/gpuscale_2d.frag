@@ -85,12 +85,16 @@ void main()
     for (int ky = ky0; ky <= ky1; ++ky) {
         const float wy = (flt == 3) ? 1.0
                         : (flt == 2) ? mitchellBC((float(ky) - sc.y) / p2.w, 1.0 / 3.0, 1.0 / 3.0)
-                        : ((flt == 1) ? 1.0 : lanczosN((float(ky) - sc.y) / p2.w, lobes));
+                        : ((flt == 1) ? 1.0
+                           : ((flt == 4) ? max(0.0, 1.0 - abs((float(ky) - sc.y) / p2.w))
+                                         : lanczosN((float(ky) - sc.y) / p2.w, lobes)));
         if (wy == 0.0) continue;
         for (int kx = kx0; kx <= kx1; ++kx) {
             const float wx = (flt == 3) ? 1.0
                             : (flt == 2) ? mitchellBC((float(kx) - sc.x) / p2.z, 1.0 / 3.0, 1.0 / 3.0)
-                            : ((flt == 1) ? 1.0 : lanczosN((float(kx) - sc.x) / p2.z, lobes));
+                            : ((flt == 1) ? 1.0
+                               : ((flt == 4) ? max(0.0, 1.0 - abs((float(kx) - sc.x) / p2.z))
+                                             : lanczosN((float(kx) - sc.x) / p2.z, lobes)));
             if (wx == 0.0) continue;
             const vec4 t = textureLod(uSrc, (vec2(float(kx), float(ky)) + 0.5) / vec2(p4.x, p4.y), 0.0);
             const vec3 lin = t.a > 0.0 ? s2l(t.rgb / t.a) * t.a : vec3(0.0);   // 预乘 → 线性预乘

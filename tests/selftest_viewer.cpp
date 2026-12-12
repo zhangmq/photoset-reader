@@ -208,6 +208,30 @@ int runViewerSelfTest(const QString &realDir)
                       .arg(r.reached).arg(lastStart));
         }
 
+        // ══ ②b 最小停留：两屏之间的间隔 ≈ interval（锚点是**上屏时刻**）══
+        //   不依赖显示器：这里扮演显示器（每帧 `framePresented`），闹钟走真实事件循环。
+        {
+            fetch::ViewerModel vm(true);
+            vm.setSequence(&sq);
+            vm.jump(0);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("②b 先等第一屏上屏"));
+            vm.setIntervalMs(120);
+            const int start = vm.cursor();
+            QElapsedTimer t;
+            t.start();
+            vm.setPlaying(true);
+            while (t.elapsed() < 800 && vm.playing()) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                vm.framePresented();
+                QThread::msleep(0);
+            }
+            vm.setPlaying(false);
+            const int screens = vm.cursor() - start;
+            check(screens >= 3 && screens <= 8,
+                  QStringLiteral("②b 800ms / 最小停留 120ms ⇒ 约 6 屏（实际 %1）").arg(screens));
+        }
+
         // ══ ③ 截断图：有字节、解不出 ⇒ 占位图，**不跳屏** ══
         {
             const QString rootB = tmp.filePath(QStringLiteral("broken"));

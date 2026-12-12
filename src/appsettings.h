@@ -127,7 +127,7 @@ struct AppSettings
     int  defaultLoop() const { return m_loop; }                 // 0 不循环 / 1 全部循环 / 2 文件夹循环
 
     // 图像
-    // 缩放算法（**唯一**的画质设置）：nearest | smooth | bicubic | lanczos2 | lanczos3
+    // 缩放算法（**唯一**的画质设置）：nearest | smooth | bilinear | bicubic | lanczos2 | lanczos3
     //   2026-10-20 收敛：原来的 mode/quality/filter/lobes/mitchellB/mitchellC/antiring 七个字段删掉，
     //   只留"选哪个算法"——每个算法内部全固定（见 gpuscale::Algorithm）。
     QString scaleAlgorithm() const { return m_scaleAlgorithm; }

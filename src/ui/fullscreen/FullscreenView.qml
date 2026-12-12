@@ -433,8 +433,8 @@ Item {
     //     不许"点了什么都不发生"。
     readonly property var contextMenuItems: {
         const algo = ui.viewer ? ui.viewer.scaleAlgorithm : ui.scaleAlgorithm
-        const algoName = { nearest: "Nearest", smooth: "Smooth (Qt)", bicubic: "Bicubic",
-                           lanczos2: "Lanczos 2", lanczos3: "Lanczos 3" }[algo] || ""
+        const algoName = { nearest: "Nearest", smooth: "Smooth (Qt)", bilinear: "Bilinear",
+                           bicubic: "Bicubic", lanczos2: "Lanczos 2", lanczos3: "Lanczos 3" }[algo] || ""
         return [
             { text: qsTr("Open favorites"), icon: Theme.icStarO, action: "open:favorites" },
             { text: qsTr("Open progress file"), action: "open:saved" },
@@ -458,6 +458,7 @@ Item {
               submenu: [
                   { label: "Nearest",     value: "nearest" },
                   { label: "Smooth (Qt)", value: "smooth" },
+                  { label: "Bilinear",    value: "bilinear" },
                   { label: "Bicubic",     value: "bicubic" },
                   { label: "Lanczos 2",   value: "lanczos2" },
                   { label: "Lanczos 3",   value: "lanczos3" }
