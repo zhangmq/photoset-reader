@@ -471,7 +471,7 @@ Raw readRaw(const Location &loc)
     return out;
 }
 
-Loaded decodeRaw(const Raw &raw, int page)
+Loaded decodeRaw(const Raw &raw, int page, const QSize &target)
 {
     Loaded out;
     out.hasBytes = raw.hasBytes;
@@ -488,7 +488,8 @@ Loaded decodeRaw(const Raw &raw, int page)
         src.isDisk = true;                // 0 字节 / 读失败：仍让解码器按路径试一次
         src.path = raw.path;
     }
-    out.image = toDisplayable(toSrgb(decode::Capabilities::instance().decode(src, page).image));
+    out.image = toDisplayable(
+        toSrgb(decode::Capabilities::instance().decode(src, page, target).image));
     out.decodeMs = clock.elapsed();
     out.passwordLevel = out.image.isNull() ? raw.passwordLevel : -1;
     return out;

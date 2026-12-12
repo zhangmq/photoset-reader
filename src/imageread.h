@@ -85,7 +85,10 @@ struct Raw {
     qint64     readMs = 0;
 };
 Raw    readRaw(const Location &loc);
-Loaded decodeRaw(const Raw &raw, int page);
+//   ★ `target` 非空 = 超大图的**降采样显示解码**（P1，issue #11）：由调用方按显示倍率
+//     算好、与源图同坐标系（EXIF 旋转后）；空 = 整解（所有普通图走这条，行为不变）。
+//     ★ 输出图尺寸 = target，**不是**源尺寸；源尺寸仍可从 `Sequence::Item::size` 拿到。
+Loaded decodeRaw(const Raw &raw, int page, const QSize &target = QSize());
 
 // 不解码读像素尺寸（扫描判宽窄用）
 QSize imageSize(const Location &loc);

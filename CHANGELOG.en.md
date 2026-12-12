@@ -27,6 +27,18 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Fixed
 
+- **Downsample on load (Settings → Image, on by default)**: decode only as large as the screen
+  needs (JPEG uses libjpeg's DCT 1/2, 1/4, 1/8), which makes loading faster and cuts memory and
+  VRAM by several times. A 50 MP page (1500×950 window): 123 → 66 ms to first screen and
+  346 → 169 MB peak; at fit the quality is practically unchanged (whole page PSNR 44.5 dB /
+  SSIM 0.998). Cost: zooming past the decoded level is softer (visible-region slices come later);
+  formats without scaled decoding (PNG / WebP) are still decoded in full.
+- **Huge images are no longer decoded in full**: images whose full decode would exceed the decode
+  budget (from about 268 MP on this machine; lower on machines with less RAM) are force-downsampled
+  **even with the setting above turned off** (otherwise the window cannot open at all; formats
+  without native scaled decoding, such as PNG, still fall back to a full decode). A 300 MP
+  test image: peak memory ~2.5 GB → 260 MB (97 MB of which is the compressed data itself),
+  ~0.36 s to first screen.
 - **Playback started from the favorites did not inhibit idle**: the inhibition hung off a
   `playingChanged` connection that only existed on the command-line open path, so opening a `.prsave`
   (the favourites workflow) never applied it. Inhibition is now driven by the playback state outlet

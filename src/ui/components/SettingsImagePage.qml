@@ -2,7 +2,9 @@ import QtQuick
 import AppUi
 
 // ══ 设置 · 图像页（**本文件自足：改这里不会影响别的页签**）══════
-//   只有一个设置项：**缩放算法**（6 个一级选项，英文名照社区口径，不翻译）。
+//   两个设置项：**缩放算法**（6 个一级选项，英文名照社区口径，不翻译）与
+//   **载入时降采样**（2026-12-12 用户定：能提速/省内存，代价是放大变软；
+//    做成用户可见的开关，不做藏起来的自动阈值）。
 //   ★ 2026-10-20 用户定案：不再有"档位 / 预设 / 二级参数"——
 //     每个算法内部的核宽、色彩空间、是否抑制振铃全部固定（见 gpuscale::Algorithm）。
 //   ★ 值一律读写 ViewModel（`ui.settingsDraft.scaleAlgorithm`，键串唯一事实源在 gpuscale）。
@@ -46,6 +48,18 @@ Item {
                       enabled: !ui.softwareBackend }
                 ]
                 onItemTriggered: function (i) { ui.settingsDraft.scaleAlgorithm = page.algorithmKeys[i] }
+            }
+        }
+
+        //   ★ 用户 2026-12-12：这个开关是**给用户判断**的，不是自动阈值 ——
+        //     "如果画质差别不大，载入图片先做降采样提速"。描述只回答"是什么/代价是什么"：
+        //     适应窗口下实测几乎无损（整页 PSNR 44.5 dB / SSIM 0.998），所以默认开。
+        SettingsRow {
+            label: qsTr("Downsample on load")
+            description: qsTr("Decode only as large as the screen needs: faster loads and much less memory, but zooming in is softer. Images that already fit are decoded in full, and formats without scaled decoding are decoded in full")
+            Switch {
+                checked: ui.settingsDraft.downsampleOnLoad
+                onToggled: ui.settingsDraft.downsampleOnLoad = !ui.settingsDraft.downsampleOnLoad
             }
         }
     }

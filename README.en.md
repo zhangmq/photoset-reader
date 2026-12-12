@@ -31,6 +31,10 @@ to software rendering automatically when no usable GPU is available.
   preview strip).
 - **Scaling algorithms**: Nearest, Smooth (Qt), Bicubic, Lanczos 2, Lanczos 3 (GPU shaders).
   Under software rendering the app always uses Smooth (Qt) and disables the other choices.
+- **Downsample on load** (Settings → Image, on by default): decode only as large as the screen
+  needs (JPEG uses DCT 1/2–1/8), which makes loading faster and cuts memory and VRAM by several
+  times; zooming past the decoded level is softer. Images whose full decode would not fit are
+  force-downsampled even with the setting off (formats without scaled decoding stay full).
 - **Decode capability report**: Settings → Decode support lists the suffixes this machine can really
   decode and the component behind each one (built-in Qt / `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0`
   / the external program's path).

@@ -30,6 +30,7 @@ class SettingsDraft : public QObject
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY changed)
     Q_PROPERTY(int recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY changed)
     Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY changed)
+    Q_PROPERTY(bool downsampleOnLoad READ downsampleOnLoad WRITE setDownsampleOnLoad NOTIFY changed)
     Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY changed)
     Q_PROPERTY(QString diagnosticsDir READ diagnosticsDir CONSTANT)
     Q_PROPERTY(int innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb NOTIFY changed)
@@ -55,6 +56,7 @@ public:
     QString logLevel() const { return m_settings.logLevel(); }
     int recurseDepth() const { return m_settings.recurseDepth(); }
     bool prefetch() const { return m_settings.prefetch(); }
+    bool downsampleOnLoad() const { return m_settings.downsampleOnLoad(); }
     bool diagnostics() const { return m_settings.diagnostics(); }
     QString diagnosticsDir() const;                    // 日志/崩溃文件目录（给设置页显示）
     int innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
@@ -75,6 +77,7 @@ public:
     void setLogLevel(const QString &v) { m_settings.setLogLevel(v); emit changed(); }
     void setRecurseDepth(int v) { m_settings.setRecurseDepth(v); emit changed(); }
     void setPrefetch(bool on) { m_settings.setPrefetch(on); emit changed(); }
+    void setDownsampleOnLoad(bool on) { m_settings.setDownsampleOnLoad(on); emit changed(); }
     void setInnerArchiveMaxMb(int v) { m_settings.setInnerArchiveMaxMb(v); emit changed(); }
     void setFavoritesDir(const QString &v) { m_settings.setFavoritesDir(v); emit changed(); }
     void setLanguage(const QString &v) { m_settings.setLanguage(v); emit changed(); }

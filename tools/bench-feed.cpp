@@ -84,7 +84,7 @@ struct Row {
 Row runOne(const Sequence &seq, int L, bool doublePage, int wanted, int intervalMs, int timeoutMs)
 {
     Row r;
-    fetch::ViewerModel vm(L, nullptr);
+    fetch::ViewerModel vm(L, false, nullptr);   // bench：不启用载入降采样（保持整解口径）
     vm.setSequence(&seq);
     vm.setDoublePage(doublePage);
     vm.setIntervalMs(intervalMs);

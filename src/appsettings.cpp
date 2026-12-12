@@ -121,6 +121,7 @@ void AppSettings::load()
     } else if (o.contains(QStringLiteral("prefetchWindow"))) {
         m_prefetch = o.value(QStringLiteral("prefetchWindow")).toInt(1) != 0;
     }
+    m_downsampleOnLoad = o.value(QStringLiteral("downsampleOnLoad")).toBool(m_downsampleOnLoad);
     m_innerArchiveMaxMb = qBound(64, o.value(QStringLiteral("innerArchiveMaxMb"))
                                          .toInt(m_innerArchiveMaxMb), 8192);
     m_favoritesDir  = o.value(QStringLiteral("favoritesDir")).toString();
@@ -146,6 +147,7 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("logLevel"), m_logLevel);
     o.insert(QStringLiteral("recurseDepth"), m_recurseDepth);
     o.insert(QStringLiteral("prefetch"), m_prefetch);
+    o.insert(QStringLiteral("downsampleOnLoad"), m_downsampleOnLoad);
     o.insert(QStringLiteral("diagnostics"), m_diagnostics);
     o.insert(QStringLiteral("innerArchiveMaxMb"), m_innerArchiveMaxMb);
     o.insert(QStringLiteral("favoritesDir"), m_favoritesDir);

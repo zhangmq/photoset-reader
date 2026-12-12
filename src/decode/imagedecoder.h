@@ -70,6 +70,17 @@ public:
     //   ★ 缩略图逻辑永远在这边（谁要多大 / 什么时候要 / 缓存键都是我们的）；
     //     provider 只是被允许"顺便少花点力气"（如 JPEG 的 DCT 缩放）。
     virtual QImage thumbnail(const Source &src, const QSize &target);
+
+    //   ★ 按目标尺寸做**显示解码**（2026-12-12）：`target` 是**显示坐标系**（EXIF 旋转
+    //     之后的宽高，与 `Sequence::Item::size` 同口径），不是原始文件坐标系。
+    //     **默认实现 = 不支持（返回空）**：绝不为了满足 target 先整解再缩 —— 那样既省不了
+    //     内存，还多一遍全图缩放。没有原生缩比能力的 provider 直接返回空，由
+    //     `Capabilities` 退回**整解链**（结果正确，只是没省内存）。
+    //     `originalSize`（可选输出）= 缩放前的**显示尺寸**，`Result::originalSize` 用它。
+    //   ★ 谁覆盖它，谁负责"真的少分配"：目前只有 Qt（`QImageReader::setScaledSize` +
+    //     handler 支持 `ScaledSize`；JPEG 会走 libjpeg 的 DCT 缩放）。
+    virtual QImage decodeScaled(const Source &src, int page, const QSize &target,
+                                QSize *originalSize, QString *why);
 };
 
 }  // namespace decode

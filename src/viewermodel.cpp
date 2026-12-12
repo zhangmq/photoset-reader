@@ -8,6 +8,7 @@
 #include "placeholder.h"
 #include "cputopology.h"
 #include "prefetchdepth.h"
+#include "hugeimage.h"
 #include "memstats.h"
 
 #include <QCoreApplication>
@@ -57,9 +58,12 @@ static qint64 steadyNowMs()
 // ══ 构造 / 析构 ═════════════════════════════════════════════════════════════
 //   `prefetchEnabled` = 预取开关（关掉 = 只备本屏）。深度不是参数：它由
 //   「翻页速度 × 单张耗时」算出来（`prefetch::depthFor`，用户 2026-12-09 定）。
-ViewerModel::ViewerModel(bool prefetchEnabled, SessionInhibit *inhibit, QObject *parent)
+//   `downsampleOnLoad` = 载入时按屏幕降采样（设置项）：省内存/提速，放大超过解码档会软。
+ViewerModel::ViewerModel(bool prefetchEnabled, bool downsampleOnLoad, SessionInhibit *inhibit,
+                         QObject *parent)
     : QObject(parent),
       m_prefetchOn(prefetchEnabled),
+      m_downsampleOnLoad(downsampleOnLoad),
       m_inhibit(inhibit),
       m_poster(std::make_shared<Poster>())
 {
@@ -75,6 +79,9 @@ ViewerModel::ViewerModel(bool prefetchEnabled, SessionInhibit *inhibit, QObject 
     //   看 `[ui] prefetch:` 那一行。
     qCDebug(lcUi).noquote() << QStringLiteral("[ui] viewer: prefetch %1 (depth auto)")
                                    .arg(m_prefetchOn ? QStringLiteral("on") : QStringLiteral("off"));
+    qCDebug(lcUi).noquote() << QStringLiteral("[ui] viewer: downsample on load %1")
+                                   .arg(m_downsampleOnLoad ? QStringLiteral("on")
+                                                           : QStringLiteral("off"));
     //   ★ 单发闹钟：只负责"到点叫醒"。**不是节拍器** —— 节奏由单调时钟算
     //     （`到期 = 请求时刻 + 间隔`），所以默认精度够用（Qt 定时器只会晚到、不会早到）。
     m_beat = new QTimer(this);
@@ -140,6 +147,9 @@ struct DecodeRequest {
     quint64 key = 0;
     int     priority = 10;
     imageread::Location loc;
+    //   ★ 载入降采样：非空 ⇒ 按这个尺寸解（显示坐标系）。**在派活那一刻定**，之后不再重解
+    //     （放大超过这一档先模糊上采样，细节归 P2 的可见区域切片）。
+    QSize   target;
     qint64  submittedAtMs = 0;                                    // 派活时刻（诊断用）
     std::function<void(const imageread::Loaded &, qint64)> done;  // (结果, 派活时刻)
 };
@@ -257,7 +267,8 @@ void DecodePipe::decoderLoop()
         }
         m_cvRead.notify_one();                             // 腾出一个预读位
         if (job->stale.load()) continue;
-        imageread::Loaded res = imageread::decodeRaw(job->raw, job->req.loc.page);
+        imageread::Loaded res = imageread::decodeRaw(job->raw, job->req.loc.page,
+                                                     job->req.target);
         res.readMs = job->raw.readMs;
         job->raw = imageread::Raw();                       // 字节解完立刻放（不留 ×N）
         const bool wanted = !job->stale.load();
@@ -383,6 +394,18 @@ void ViewerModel::setPrefetchEnabled(bool on)
                                   .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
     evaluateScreen();
     reconcile();                 // 重拍：打开后照深度派活；关掉后丢多余的
+}
+
+//   ★ 载入降采样开关（设置项）：只影响**还没解**的条目。
+//     P1 不做"放大越过解码档就重解"，所以已解好的图保持原样；关掉也不会把已降的图
+//     变清楚（要等下次打开 / 翻页）。这是有意的：不做"改设置就整屏重解"的抖动。
+void ViewerModel::setDownsampleOnLoad(bool on)
+{
+    if (on == m_downsampleOnLoad) return;
+    m_downsampleOnLoad = on;
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] viewer: downsample on load %1")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    scheduleDecodeWindow();      // 重拍：窗口里还没解的按新策略派；已解的不动
 }
 
 // ══ 结果回主线程 ════════════════════════════════════════════════════════════
@@ -1743,6 +1766,7 @@ void ViewerModel::webtoonReconcile()
         job.key           = id;
         job.priority      = priority;
         job.loc           = meta.loc;
+        job.target        = decodeTargetForItem(index);
         job.submittedAtMs = nowMs();
         job.done = [poster, id, index, passwordUsed](const imageread::Loaded &r, qint64) {
             QMetaObject::invokeMethod(postSink(), [poster, id, index, r, passwordUsed] {
@@ -2339,12 +2363,69 @@ int ViewerModel::prefetchDepth() const
 }
 
 //   单条解码后字节数（RGBA8）。★ 尺寸未知时按固定值估：宁可少派，也不要放洪水。
+//   ★ 仍按**整图**估，不按降采样后的尺寸估（2026-12-12）：target 只是请求，
+//     PNG / WebP 这类没有原生缩比能力的格式会退回整解 ⇒ 按降采样估会把预算算小、
+//     窗口排进多张整解图（真解出来是估值的几十倍）。**预算宁可保守**：少备几张，
+//     也不要让"预取窗口"变成内存洪水（P1 交接文档 §5 的同一条口径）。
 qint64 ViewerModel::itemBytes(int item) const
 {
     if (!m_seq || item < 0 || item >= m_seq->count()) return prefetch::kUnknownItemBytes;
     const QSize sz = m_seq->at(item).size;               // 显示尺寸（已按 EXIF 旋转）
     if (!sz.isValid()) return prefetch::kUnknownItemBytes;
     return qint64(sz.width()) * qint64(sz.height()) * 4;
+}
+
+//   这一条**现在会显示多大**（设备像素 / 源像素）；0 = 视口还没量出来。
+//     页模式：未锁定 ⇒ 按当前 fit 预测（`updateDisplay` 换页就是这么算的）；
+//             锁定 ⇒ 换页沿用这个 zoom（`applyFit` 不跑），所以直接用 `m_zoom`；
+//     条漫：列宽 / 源宽（滚动不改列宽 ⇒ 一次解码够用）。
+//   ★ 双幅按**单页**预测（实际各占半幅）⇒ target 偏大一档；`hugeimage` 的
+//     "单张 ≤ 预算 1/4"上界会把它收住，不值得为此复制一份画布几何。
+qreal ViewerModel::decodeDisplayScale(int item) const
+{
+    if (!m_seq || item < 0 || item >= m_seq->count()) return 0.0;
+    const QSize src = m_seq->at(item).size;
+    if (!src.isValid() || src.isEmpty()) return 0.0;
+    if (m_webtoon) {
+        if (m_viewportPx.isEmpty() || src.width() <= 0) return 0.0;
+        return qreal(webtoonColWPx()) / qreal(src.width());
+    }
+    if (m_viewportPx.isEmpty()) return 0.0;
+    if (m_zoomLocked && m_zoom > 0) return m_zoom;
+    return gpuscale::zoomForFit(src, m_viewportPx, gpuscale::Fit(m_fitMode));
+}
+
+//   ★ 载入降采样的**策略**（单一入口）：设置关且不是超大图 ⇒ 空（整解）；
+//     否则交给 `hugeimage.h`（档位 / 容差 / 内存上界都在那边）。
+//     普通图允许整解（`allowFull`），超大图永远不允许（"解不动"的兜底，与设置无关）。
+QSize ViewerModel::decodeTargetForSize(const QSize &src, qreal displayScale) const
+{
+    if (!src.isValid() || src.isEmpty()) return {};
+    const qint64 budget = prefetch::budgetBytes();
+    const bool huge = hugeimage::needsDownscale(src, budget);
+    if (!huge && !m_downsampleOnLoad) return {};       // 设置关：普通图整解
+    return hugeimage::targetFor(src, displayScale, budget, /*allowFull=*/!huge);
+}
+
+//   ★ 这一条**该解到多大**（显示坐标系；空 = 整解）。判据全在 `hugeimage.h`；
+//     这里只负责量显示倍率 + 记一行"为什么降、降到多少"（验收用；target 为空不刷屏）。
+//     · 视口还没量出来（启动早期）⇒ scale = 0：普通图不猜（整解）；
+//       超大图取最小档 1/8 —— 宁可先模糊，也不要在窗口还没显示时先整解 2 GB；
+//     · 解码期间用户再放大**不会重解**（P1 的已知限制，P2 的可见区域切片补细节）。
+QSize ViewerModel::decodeTargetForItem(int item) const
+{
+    if (!m_seq || item < 0 || item >= m_seq->count()) return {};
+    const QSize src = m_seq->at(item).size;              // 显示尺寸（已按 EXIF 旋转）
+    if (!src.isValid() || src.isEmpty()) return {};
+    const QSize target = decodeTargetForSize(src, decodeDisplayScale(item));
+    if (!target.isEmpty() && lcUi().isDebugEnabled()) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] decode target item=%1 %2x%3 -> %4x%5 (budget %6 MB)")
+                   .arg(item).arg(src.width()).arg(src.height())
+                   .arg(target.width()).arg(target.height())
+                   .arg(prefetch::budgetBytes() / (1024 * 1024));
+    }
+    return target;
 }
 
 //   换屏采样（页模式手翻 / 幻灯片都走这里；跳转与换版面**不算**速度样本）。
@@ -2546,6 +2627,7 @@ void ViewerModel::reconcile()
         job.key           = quint64(item);
         job.priority      = priority;
         job.loc           = meta.loc;
+        job.target        = decodeTargetForItem(item);
         job.submittedAtMs = nowMs();
         //   解码线程只做"解 + 投递"：占位图（有字节但解不出）在这里画好；不碰 `ViewerModel`。
         job.done = [poster, epoch, item, meta, passwordUsed](const imageread::Loaded &r,

@@ -228,13 +228,18 @@ class ViewerModel : public QObject, public app::CanvasSource
 public:
     //   `inhibit` = 播放期间"别让屏幕睡"的出口（见 sessioninhibit.h）。
     //   **构造参数**，不是事后接线：每条打开路径都必须在编译期给出它。
-    explicit ViewerModel(bool prefetchEnabled, SessionInhibit *inhibit,
-                         QObject *parent = nullptr);
+    //   `downsampleOnLoad` = 载入时按屏幕降采样（设置项，用户 2026-12-12 定）：
+    //   省内存/提速，代价是放大超过解码档会软。超大图的安全兜底与它无关（永远降）。
+    explicit ViewerModel(bool prefetchEnabled, bool downsampleOnLoad,
+                         SessionInhibit *inhibit, QObject *parent = nullptr);
     //   ★ 预取是**运行时开关**（设置里改它不该重建 reader，更不该重扫来源）：
     //     关掉 ⇒ 只备本屏；打开 ⇒ 深度按"翻页速度 × 单张耗时"自己算（`prefetchdepth.h`）。
     //     ★ 2026-12-09 用户定：不再有"预取窗口 0–8"这个数字档位。
     void setPrefetchEnabled(bool on);
     bool prefetchEnabled() const { return m_prefetchOn; }
+    //   ★ 载入降采样同样是**运行时设置**：只影响**还没解**的条目（P1 不做放大重解）。
+    void setDownsampleOnLoad(bool on);
+    bool downsampleOnLoad() const { return m_downsampleOnLoad; }
     ~ViewerModel() override;
 
     ViewerModel(const ViewerModel &) = delete;
@@ -593,6 +598,15 @@ private:
     //   单条**解码后**的字节数（RGBA8）；尺寸未知按 `prefetch::kUnknownItemBytes` 估，
     //   用来给"要派的那批条目"卡累计字节预算（窗口洪水修复，2026-12-09）
     qint64 itemBytes(int item) const;
+    //   ★ 超大图 P1（issue #11）：这一条解码时该**降到多大**（显示坐标系）。空 = 整解。
+    //     判据与档位全在 `hugeimage.h`（单一事实源）；这里只负责把"它现在会显示多大"
+    //     量出来：页模式 = 按当前 fit 预测的缩放（锁定缩放时用锁定的值），条漫 = 列宽/源宽。
+    QSize  decodeTargetForItem(int item) const;
+    //   ↑ 的数值基础：这一条现在会显示多大（设备像素/源像素）；0 = 视口未知。
+    qreal  decodeDisplayScale(int item) const;
+    //   ↑ 的策略：设置关且不是超大图 ⇒ 空（整解）；否则交给 `hugeimage::targetFor`。
+    //   纯数值、不记日志 —— `itemBytes()` 的预算估算也用它（同一份判断，不许分叉）。
+    QSize  decodeTargetForSize(const QSize &src, qreal displayScale) const;
     void   noteScreenAdvance(int items);   // 换屏采样（页模式手翻）
     void   noteWebtoonScroll(qreal dyPx);  // 条漫滚动采样（px 位移累加后换算成条/s）
 
@@ -604,6 +618,7 @@ private:
     static constexpr qint64 kIdleResetMs      = 1500;
 
     bool   m_prefetchOn = true;              // 预取开关（设置里的那个）
+    bool   m_downsampleOnLoad = true;        // 载入时按屏幕降采样（设置里的那个，默认开）
     int    m_depth      = 0;                 // 派生：当前预取深度 L（开关关 ⇒ 0）
     qint64 m_depthAtMs  = 0;                 // 上次改动 L 的时刻（缩小时每 250ms 只收 1/4）
     double m_rateItemsPerS = 0.0;            // 实测翻页速度 EMA（张/s）

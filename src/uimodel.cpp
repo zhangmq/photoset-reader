@@ -50,9 +50,10 @@ UiModel::UiModel(QObject *parent)
     //   验收用（`--log-level debug`）：设置**从哪个文件读到了什么** —— 排查"改了不生效"时
     //   第一眼要看的就是这一行（是没存进去、还是读的不是同一个文件？）
     qCDebug(lcUi).noquote()
-        << QStringLiteral("[ui] settings: path=%1 prefetch=%2")
+        << QStringLiteral("[ui] settings: path=%1 prefetch=%2 downsample=%3")
                .arg(m_settings.filePath())
-               .arg(m_settings.prefetch() ? QStringLiteral("on") : QStringLiteral("off"));
+               .arg(m_settings.prefetch() ? QStringLiteral("on") : QStringLiteral("off"))
+               .arg(m_settings.downsampleOnLoad() ? QStringLiteral("on") : QStringLiteral("off"));
     //   ★ 翻译要在**任何 QML 加载之前**装好（本类在 `engine.load()` 之前构造）：
     //     否则首帧按源串（英文）渲染，切中文时整屏文字闪一下。
     applyLanguage();
@@ -377,7 +378,8 @@ void UiModel::buildViewer()
     s.seq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
                      Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
     // 本类只给 viewer **预取开关**（它不读设置；深度由 viewer 自己按速度/核数算）
-    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_idle);
+    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
+                                  m_idle);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     // 打开 ⇒ 看第 0 条：初始位置默认 0，装序列时就已经判屏（扫描还在跑时由 `loading` 表达）
     installViewer(s);
@@ -724,6 +726,20 @@ void UiModel::setPrefetch(bool on)
     if (m_src.vm) m_src.vm->setPrefetchEnabled(on);
 }
 
+bool UiModel::downsampleOnLoad() const { return m_settings.downsampleOnLoad(); }
+
+void UiModel::setDownsampleOnLoad(bool on)
+{
+    if (m_settings.downsampleOnLoad() == on) return;
+    m_settings.setDownsampleOnLoad(on);
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] downsample on load -> %1")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    emit downsampleOnLoadChanged();
+    //   ★ 与预取一样：viewer 用即时值，不重建（重建 = 重扫来源）。
+    //     只影响还没解的条目；已解好的不重解（P1 不做放大重解）。
+    if (m_src.vm) m_src.vm->setDownsampleOnLoad(on);
+}
+
 int UiModel::innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
 
 void UiModel::setInnerArchiveMaxMb(int v)
@@ -760,6 +776,7 @@ void UiModel::applySettingsEdit()
     setPreviewStrip(d.previewStrip());
     setRecurseDepth(d.recurseDepth());
     setPrefetch(d.prefetch());
+    setDownsampleOnLoad(d.downsampleOnLoad());
     setDiagnostics(d.diagnostics());
     setInnerArchiveMaxMb(d.innerArchiveMaxMb());
     setFavoritesDir(d.favoritesDir());
@@ -787,6 +804,7 @@ void UiModel::resetSettingsToDefaults()
     setScanHidden(def.scanHidden());
     setRecurseDepth(def.recurseDepth());
     setPrefetch(def.prefetch());
+    setDownsampleOnLoad(def.downsampleOnLoad());
     setDiagnostics(def.diagnostics());
     setInnerArchiveMaxMb(def.innerArchiveMaxMb());
     setFavoritesDir(def.favoritesDir());
@@ -1627,7 +1645,8 @@ bool UiModel::openProgress(const QString &filePath)
     s.seq->applyRowPasswords();
     s.seq->markPasswordsSaved();      // 文件里已有 ⇒ 不再问"是否保存"
     s.seq->syncItemPasswords();
-    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_idle);
+    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
+                                  m_idle);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     m_path = QDir::cleanPath(d.meta.sourcePath);   // ★ 统一形态
     //   ★ 恢复 = **初始化时就落在进度位置**（位置 + 版面一起交给 `installViewer`），

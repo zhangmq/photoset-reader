@@ -142,6 +142,12 @@ struct AppSettings
     //     开着时按「翻页速度 × 单张耗时」自动算（`prefetchdepth.h` / slideshow-cache §15）。
     //     旧的数字键 `prefetchWindow`(0–8) 只作为**迁移来源**读一次（>0 ⇒ 开）。
     bool prefetch() const { return m_prefetch; }
+    //   ★ 2026-12-12（用户）：**载入时按屏幕降采样** —— 设置项，不是自动阈值。
+    //     "画质差别不大 ⇒ 先降采样提速"：解码输出按当前显示倍率取 1/2、1/4、1/8，
+    //     内存/显存/载入时间都降下来；代价是放大超过该档会软（P2 的 tiles 再补细节）。
+    //     默认开：适应窗口的画质实测无损（整页 PSNR 44.5 dB / SSIM 0.998），
+    //     关掉 = 只在"整解放不下"的超大图上降（安全兜底，永远在）。
+    bool downsampleOnLoad() const { return m_downsampleOnLoad; }
     //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
     //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），
     //   崩溃时同目录写 crash-*.log（含 backtrace）。不上传、不联网。
@@ -170,6 +176,7 @@ struct AppSettings
     void setLogLevel(const QString &v) { m_logLevel = v; m_dirty = true; }
     void setRecurseDepth(int v) { m_recurseDepth = qBound(1, v, 64); m_dirty = true; }
     void setPrefetch(bool on) { m_prefetch = on; m_dirty = true; }
+    void setDownsampleOnLoad(bool on) { m_downsampleOnLoad = on; m_dirty = true; }
     void setInnerArchiveMaxMb(int v) { m_innerArchiveMaxMb = qBound(64, v, 8192); m_dirty = true; }
     void setFavoritesDir(const QString &v) { m_favoritesDir = v; m_dirty = true; }
     void setLanguage(const QString &v) { m_language = v; m_dirty = true; }
@@ -191,6 +198,7 @@ private:
     //   ★ 默认**开**（用户 2026-12-09）：开着时手翻只多备下一张（≈ 旧默认档 1），
     //     连播时自动顶到核数 —— 不需要用户知道该填几。
     bool m_prefetch = true;
+    bool m_downsampleOnLoad = true;
     bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）

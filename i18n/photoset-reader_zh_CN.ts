@@ -1091,6 +1091,16 @@ Use “Save progress to favorites” in the right-click menu to remember the cur
         <source>Software rendering: Smooth (Qt) only; other options have no effect</source>
         <translation>软件渲染：固定 Smooth (Qt)，其余选项不生效</translation>
     </message>
+    <message>
+        <location filename="../src/ui/components/SettingsImagePage.qml" line="58"/>
+        <source>Downsample on load</source>
+        <translation>载入时降采样</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/components/SettingsImagePage.qml" line="59"/>
+        <source>Decode only as large as the screen needs: faster loads and much less memory, but zooming in is softer. Images that already fit are decoded in full, and formats without scaled decoding are decoded in full</source>
+        <translation>只解码到屏幕需要的尺寸：载入更快、内存省几倍；放大会变软。本来就放得下的图仍完整解码，不支持缩比解码的格式也仍完整解码</translation>
+    </message>
 </context>
 <context>
     <name>SettingsShortcutsPage</name>

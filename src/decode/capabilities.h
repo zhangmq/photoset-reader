@@ -44,7 +44,9 @@ public:
     QHash<QString, QStringList> owners() const;      // 后缀 → 认领它的 provider id
 
     //   解码：按 rank 升序逐个试，**首个解出非空图即停**（一个格式多个解码器是常态）
-    Result decode(const Source &src, int page = 0) const;
+    //   `target.valid()` ⇒ 先请求**原生按尺寸解码**（省内存，见 `Provider::decodeScaled`）；
+    //   没有 provider 接（如 PNG）⇒ 自动退回整解链。**空 ⇒ 直接整解**。
+    Result decode(const Source &src, int page = 0, const QSize &target = QSize()) const;
     QSize  querySize(const Source &src, int page = 0) const;
     QImage thumbnail(const Source &src, const QSize &target, int page = 0) const;
 

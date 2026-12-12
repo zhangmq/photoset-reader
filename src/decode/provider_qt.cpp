@@ -1,6 +1,7 @@
 #include "provider_qt.h"
 
 #include <QBuffer>
+#include <QImageIOHandler>
 #include <QImageReader>
 
 namespace decode {
@@ -68,6 +69,36 @@ public:
         r.setAutoTransform(true);
         r.setScaledSize(target);
         return r.read();
+    }
+
+    //   ★ 显示解码（超大图 P1）：同样用 `setScaledSize`，但 target 是**显示坐标系**
+    //     （EXIF 旋转之后），而 Qt 的 scaledSize 是**变换前**坐标系 —— 实测确认
+    //     （400×300 + Orientation=6 的 JPEG，autoTransform 后 300×400；target 传 200×150
+    //     得到 150×200）。所以 90°/270° 必须把 target 交换宽高再交给 Qt。
+    QImage decodeScaled(const Source &src, int page, const QSize &target,
+                        QSize *originalSize, QString *why) override
+    {
+        if (!target.isValid() || target.isEmpty()) return {};
+        QImageReader r;
+        QBuffer buf;
+        if (!open(src, r, buf, why)) return {};
+        //   ★ 只有 handler 真的支持 `ScaledSize` 才接这一单（JPEG 走 DCT；PNG 不支持）。
+        //     不支持 ⇒ 返回空，让 `Capabilities` 退回整解链 —— 不做"整解 + 缩放"的假降采样。
+        r.setAutoTransform(true);
+        if (!r.supportsOption(QImageIOHandler::ScaledSize)) return {};
+        if (page > 0) r.jumpToImage(page);
+        const QSize raw = r.size();               // 变换前的像素尺寸（只读头）
+        if (!raw.isValid() || raw.isEmpty()) return {};   // 报不出尺寸 ⇒ 交给整解链
+        const bool rotate = bool(r.transformation() & QImageIOHandler::TransformationRotate90);
+        if (originalSize) *originalSize = rotate ? raw.transposed() : raw;
+
+        QSize scaled = rotate ? target.transposed() : target;   // ← 变换前坐标系
+        scaled.setWidth(qBound(1, scaled.width(), raw.width())); // 解码只许缩，不许放大
+        scaled.setHeight(qBound(1, scaled.height(), raw.height()));
+        r.setScaledSize(scaled);
+        const QImage img = r.read();
+        if (img.isNull() && why) *why = r.errorString();
+        return img;
     }
 
 private:
