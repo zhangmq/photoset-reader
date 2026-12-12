@@ -36,6 +36,10 @@ Staging area for upcoming changes (merged into the matching version when releasi
   `Qt.BlankCursor` branch of the interaction layer's `cursorShape` (overlays hid, the pointer stayed)
   and `hoverEnabled` with it (after hiding, moving the mouse could not wake it back). Restored, with a
   regression assertion in `ib-test-ui`.
+- **The prefetch byte budget was pinned at its 128 MiB floor on Windows**:
+  `cputopology::totalRamBytes()` only had a Linux implementation, so it returned 0 and the
+  RAM-scaled budget (`ram/8`, clamped to [128 MiB, 1 GiB]) fell to the minimum, shrinking the
+  prefetch window for large images. Added the Windows `GlobalMemoryStatusEx` path.
 - **The `[ui] mem` diagnostic kept printing every second after playback stopped**: it now only logs
   when the numbers change (RSS ≥8 MB, system available ≥256 MB, or decode-image memory changed).
 - **Double-page mode did not treat the pair as one canvas**: each page sat in its own half-width box,

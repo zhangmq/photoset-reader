@@ -30,6 +30,9 @@
 - **播放中鼠标静止没有隐藏指针**：统一画布重构丢了交互层 `cursorShape` 的 `Qt.BlankCursor`
   分支（浮层收起、指针还在），`hoverEnabled` 也一起丢了（指针藏起来后摇鼠标唤不回来）。
   已补回，`ib-test-ui` 加了回归断言。
+- **Windows 上预取预算永远只有下限 128 MiB**：`cputopology::totalRamBytes()` 只有 Linux 实现，
+  Windows 返回 0 ⇒ 按物理内存缩放的字节预算（`ram/8`，夹 [128 MiB, 1 GiB]）直接落到下限，
+  大图窗口被压小。补上 Windows 的 `GlobalMemoryStatusEx`。
 - **`[ui] mem` 内存体检日志停播后仍每秒一行**：改成只在数值变化时打（rss ≥8 MB /
   系统可用 ≥256 MB / 解码图内存变化）。
 - **双幅没当成一张画布**：以前两页各自装在"半宽的盒子"里，缩放 / 拖拽时各页夹在自己的半幅内，
