@@ -485,6 +485,9 @@ int main(int argc, char *argv[])
     //   只能等场景图建好才问得准（`QQuickWindow::rendererInterface()`）；软件后端下
     //   `QQuickRhiItem` 什么都不画 ⇒ 没有这条，阅读屏在 llvmpipe / 强制 software 时是黑的。
     if (QQuickWindow *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0))) {
+        //   ★ 播放期间"别让屏幕睡"要窗口的 wl_surface（Wayland idle-inhibit）⇒ 窗口就位后
+        //     立刻交给 UiModel；其它平台（D-Bus / XScreenSaver / Win32）不需要它。
+        ui->setWindow(win);
         auto probeBackend = [win, ui]() {
             // ★ 本回调会被调两次（`sceneGraphInitialized` 与下面那次立即探测）⇒ 降级只报一次
             static bool fallbackReported = false;

@@ -166,7 +166,7 @@ int runViewerSelfTest(const QString &realDir)
 
         // ══ ① 双幅 / 0ms / 预取开（深度自动顶到核数）：旧实现卡死的那一条 ══
         {
-            fetch::ViewerModel vm(true);
+            fetch::ViewerModel vm(true, nullptr);
             vm.setSequence(&sq);
             vm.setDoublePage(true);
             vm.setIntervalMs(0);
@@ -195,7 +195,7 @@ int runViewerSelfTest(const QString &realDir)
 
         // ══ ② 单幅 / 0ms / 预取关：只备本屏也得照常播 ══
         {
-            fetch::ViewerModel vm(false);
+            fetch::ViewerModel vm(false, nullptr);
             vm.setSequence(&sq);
             vm.setIntervalMs(0);
             const PlayResult r = play(vm, 20000);
@@ -211,7 +211,7 @@ int runViewerSelfTest(const QString &realDir)
         // ══ ②b 最小停留：两屏之间的间隔 ≈ interval（锚点是**上屏时刻**）══
         //   不依赖显示器：这里扮演显示器（每帧 `framePresented`），闹钟走真实事件循环。
         {
-            fetch::ViewerModel vm(true);
+            fetch::ViewerModel vm(true, nullptr);
             vm.setSequence(&sq);
             vm.jump(0);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
@@ -247,7 +247,7 @@ int runViewerSelfTest(const QString &realDir)
             if (sqB.count() == 12) {
                 check(sqB.at(6).size.isValid() && !sqB.at(6).missing,
                       QStringLiteral("③ 夹具：截断图的尺寸仍读得到（否则测的是「缺」，不是残图）"));
-                fetch::ViewerModel vm(true);
+                fetch::ViewerModel vm(true, nullptr);
                 vm.setSequence(&sqB);
                 vm.setIntervalMs(0);
                 vm.jump(6);
@@ -280,7 +280,7 @@ int runViewerSelfTest(const QString &realDir)
             QFile::remove(QStringLiteral("%1/p005.png").arg(rootC));
             const int marked = sqC.markMissing();
             check(marked == 1, QStringLiteral("④ 夹具：markMissing 标出 1 条（实际 %1）").arg(marked));
-            fetch::ViewerModel vm(true);
+            fetch::ViewerModel vm(true, nullptr);
             vm.setSequence(&sqC);
             vm.setIntervalMs(0);
             vm.jump(5);
@@ -309,7 +309,7 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑦ 夹具：扫描到 8 条（实际 %1）").arg(sqD.count()));
             if (sqD.count() == 8) {
                 auto store = std::make_shared<PreviewStore>();
-                fetch::ViewerModel vm(true);
+                fetch::ViewerModel vm(true, nullptr);
                 vm.setPreviewStore(store);
                 vm.setSequence(&sqD);
                 int idle = 0;
@@ -381,7 +381,7 @@ int runViewerSelfTest(const QString &realDir)
         check(scanned && scannedCount == 3,
               QStringLiteral("⑧ 夹具：扫描到 3 条（实际 %1）").arg(scannedCount));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);            // 设备像素 200×200
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -439,7 +439,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑨ 夹具：扫描到 2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -482,7 +482,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 1, QStringLiteral("⑩ 夹具：扫描到 1 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -547,7 +547,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑪ 夹具：扫描到 2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setDoublePage(true);
         vm.setViewport(200, 200, 1.0);
@@ -590,7 +590,7 @@ int runViewerSelfTest(const QString &realDir)
             Sequence sq2;
             const bool ok2 = scanAll(sq2, root2);
             check(ok2 && sq2.count() == 2, QStringLiteral("⑪ 夹具：两页不同高（%1 条）").arg(sq2.count()));
-            fetch::ViewerModel vm2(true);
+            fetch::ViewerModel vm2(true, nullptr);
             vm2.setSequence(&sq2);
             vm2.setDoublePage(true);
             vm2.setViewport(2000, 1000, 1.0);
@@ -697,7 +697,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 3, QStringLiteral("⑫ 夹具：扫描到 3 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -975,7 +975,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑬ 夹具：2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -1016,7 +1016,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑭ 夹具：两个文件夹各一条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -1055,7 +1055,7 @@ int runViewerSelfTest(const QString &realDir)
                            .arg(sq.count()).arg(scanClock.elapsed()));
         if (scanned && sq.count() > 100) {
             for (int layout = 0; layout < 2; ++layout) {
-                fetch::ViewerModel vm(true);
+                fetch::ViewerModel vm(true, nullptr);
                 vm.setSequence(&sq);
                 vm.setDoublePage(layout == 1);
                 vm.setIntervalMs(0);
@@ -1292,7 +1292,7 @@ int runViewerSelfTest(const QString &realDir)
         check(okE && sqE.count() == 6,
               QStringLiteral("⑯ 夹具：扫描到 6 条（实际 %1）").arg(sqE.count()));
         if (okE && sqE.count() == 6) {
-            fetch::ViewerModel vm(true);
+            fetch::ViewerModel vm(true, nullptr);
             vm.setSequence(&sqE);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 10000),
                   QStringLiteral("⑯ 首屏上屏"));
@@ -1338,7 +1338,7 @@ int runViewerSelfTest(const QString &realDir)
         const bool scanned = scanAll(sq, rootH);
         check(scanned && sq.count() == 3, QStringLiteral("⑰ 夹具：扫描到 3 条（实际 %1）").arg(sq.count()));
 
-        fetch::ViewerModel vm(true);
+        fetch::ViewerModel vm(true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(201, 200, 1.0);          // 列宽 400 ⇒ globalScale 0.5025，框高 376.875
         vm.setWebtoon(true);

@@ -10,6 +10,7 @@
 #include "archivesource.h"                // ArchiveSource::isArchive（"是不是压缩包"的唯一实现）
 #include "natural.h"                // imageSuffixes()：图片扩展名的唯一列表
 #include "gpuscale.h"
+#include "idleinhibitor.h"
 #include "progressfile.h"
 #include "progresslistmodel.h"
 #include "sequence.h"
@@ -17,10 +18,6 @@
 
 #include <QDateTime>
 #include <QtConcurrent>
-#ifdef IB_HAVE_DBUS
-#  include <QDBusConnection>
-#  include <QDBusMessage>
-#endif
 #include <QDir>
 #include <QLocale>
 
@@ -106,6 +103,10 @@ UiModel::UiModel(QObject *parent)
 
     //   自动保存（用户 2026-11-01）：**只对"已关联进度文件"的来源**生效，固定间隔写一次；
     //   切来源 / 退出前再补一次（见 `dropSource` / `~UiModel`）
+    //   播放期间"别让屏幕睡"：平台通路都在 IdleInhibitor 里；**什么时候**申请/归还
+    //   由 ViewerModel 的播放出口决定（见 sessioninhibit.h）——本类只负责建它、
+    //   并把窗口交给它（Wayland 的 idle-inhibit 要 wl_surface）。
+    m_idle = new IdleInhibitor(this);
     m_autosave = new QTimer(this);
     m_autosave->setInterval(kAutosaveMs);
     connect(m_autosave, &QTimer::timeout, this, &UiModel::autosaveProgress);
@@ -235,7 +236,7 @@ UiModel::~UiModel()
             QThread::msleep(2);
         }
     }
-    if (m_inhibitCookie && m_src.vm) { m_src.vm->setPlaying(false); updateScreenSaverInhibit(); }
+    if (m_idle) m_idle->setActive(false);     // 兜底归还（正常路径由 playingChanged 归还）
     autosaveProgress();          // 退出前补一次（有变化且条件满足才写）
     flushProgressWrites();       // 它走的是异步路 ⇒ 必须等它落地再拆来源
     releaseNow(m_src);
@@ -376,9 +377,8 @@ void UiModel::buildViewer()
     s.seq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
                      Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
     // 本类只给 viewer **预取开关**（它不读设置；深度由 viewer 自己按速度/核数算）
-    s.vm = new fetch::ViewerModel(m_settings.prefetch(), nullptr);
+    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_idle);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
-    connect(s.vm, &fetch::ViewerModel::playingChanged, this, &UiModel::updateScreenSaverInhibit);
     // 打开 ⇒ 看第 0 条：初始位置默认 0，装序列时就已经判屏（扫描还在跑时由 `loading` 表达）
     installViewer(s);
 }
@@ -1144,37 +1144,9 @@ int UiModel::discoveredCount() const
     return m_src.seq ? m_src.seq->discoveredCount() : 0;
 }
 
-//   幻灯片 = 长时间无人操作地看图 ⇒ 别让屏幕在播放中途休眠。
-//   走桌面标准的 ScreenSaver 接口（KDE/GNOME 都实现）；没有会话总线就静默跳过。
-//   ★ 只有 Linux 有这套接口（QtDBus 模块在 Windows 上不存在）⇒ 其余平台不抑制，
-//     交给系统自己的电源策略。
-void UiModel::updateScreenSaverInhibit()
+void UiModel::setWindow(QWindow *window)
 {
-#ifdef IB_HAVE_DBUS
-    const bool want = m_src.vm && m_src.vm->playing();
-    if (!QDBusConnection::sessionBus().isConnected())
-        return;
-    if (want && m_inhibitCookie == 0) {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("/org/freedesktop/ScreenSaver"),
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("Inhibit"));
-        msg << QStringLiteral("photoset-reader") << tr("Slideshow playing");
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 500);
-        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty())
-            m_inhibitCookie = reply.arguments().first().toUInt();
-    } else if (!want && m_inhibitCookie != 0) {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("/org/freedesktop/ScreenSaver"),
-            QStringLiteral("org.freedesktop.ScreenSaver"),
-            QStringLiteral("UnInhibit"));
-        msg << m_inhibitCookie;
-        QDBusConnection::sessionBus().call(msg, QDBus::NoBlock);
-        m_inhibitCookie = 0;
-    }
-#endif
+    if (m_idle) m_idle->setWindow(window);
 }
 
 void UiModel::refreshScanning()
@@ -1655,7 +1627,7 @@ bool UiModel::openProgress(const QString &filePath)
     s.seq->applyRowPasswords();
     s.seq->markPasswordsSaved();      // 文件里已有 ⇒ 不再问"是否保存"
     s.seq->syncItemPasswords();
-    s.vm = new fetch::ViewerModel(m_settings.prefetch(), nullptr);
+    s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_idle);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     m_path = QDir::cleanPath(d.meta.sourcePath);   // ★ 统一形态
     //   ★ 恢复 = **初始化时就落在进度位置**（位置 + 版面一起交给 `installViewer`），

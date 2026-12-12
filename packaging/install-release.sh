@@ -30,6 +30,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
          "$PREFIX/share/mime/packages/$MIME_NAME"
   rm -rf "$PREFIX/share/doc/photoset-reader"
   rm -f  "$PREFIX/lib/libunrar.so"      # 随包那份（系统装的不动）
+  rm -f  "$PREFIX/lib/libib-idle-wayland.so"   # 播放期保屏模块
   for d in "$PREFIX"/share/icons/hicolor/*/apps; do rm -f "$d/photoset-reader.png"; done
   rm -f "$PREFIX/share/icons/hicolor/scalable/apps/photoset-reader.svg"
   command -v update-desktop-database >/dev/null && update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true

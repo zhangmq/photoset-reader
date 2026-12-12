@@ -79,6 +79,8 @@ class QTimer;
 #include "canvassource.h"
 #include "previewprovider.h"
 
+class SessionInhibit;
+
 namespace fetch {
 
 // ══ 条漫（Webtoon）模式的**渲染槽**（2026-12-08）══════════════════════════
@@ -224,7 +226,10 @@ class ViewerModel : public QObject, public app::CanvasSource
 
 
 public:
-    explicit ViewerModel(bool prefetchEnabled, QObject *parent = nullptr);
+    //   `inhibit` = 播放期间"别让屏幕睡"的出口（见 sessioninhibit.h）。
+    //   **构造参数**，不是事后接线：每条打开路径都必须在编译期给出它。
+    explicit ViewerModel(bool prefetchEnabled, SessionInhibit *inhibit,
+                         QObject *parent = nullptr);
     //   ★ 预取是**运行时开关**（设置里改它不该重建 reader，更不该重扫来源）：
     //     关掉 ⇒ 只备本屏；打开 ⇒ 深度按"翻页速度 × 单张耗时"自己算（`prefetchdepth.h`）。
     //     ★ 2026-12-09 用户定：不再有"预取窗口 0–8"这个数字档位。
@@ -702,6 +707,15 @@ private:
     qint64  nowMs() const { return m_now ? m_now() : 0; }
 
     bool     m_playing = false;               // ★ 只是一个状态（没有幻灯片对象）
+    SessionInhibit *m_inhibit = nullptr;      // 播放开始/停止 → 系统抑制（可为 nullptr）
+    //   内存体检的"上次打印值"：**只在变化时打**（停下以后每秒一行纯噪音）。
+    //   -1 = 还没打过。阈值见 onStatTick()：rss ≥8MB / avail ≥256MB / 解码图任何变化。
+    qint64 m_memLogRss = -1, m_memLogHwm = -1, m_memLogAvail = -1;
+    qint64 m_memLogWt = -1, m_memLogPage = -1;
+    int    m_memLogWtN = -1, m_memLogPageN = -1;
+    //   改 `m_playing` 的**唯一出口**：先同步申请/归还抑制，再发信号。
+    //   ★ 不许在别处 `emit playingChanged()` —— 否则抑制会和状态脱节。
+    void notifyPlayingChanged();
     int      m_statFrames = 0;                // 每秒体检：这一秒来了多少帧（区分"没帧"和"帧被门挡"）
     int      m_intervalMs = 300;              // 间隔（初值由上层从全局默认下发；UI 改动不回写）
 

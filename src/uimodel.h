@@ -49,6 +49,7 @@
 
 namespace fetch { class ViewerModel; }
 class ProgressListModel;
+class IdleInhibitor;
 class Sequence;
 class QTimer;
 class QTranslator;
@@ -282,6 +283,9 @@ public:
     //   窗口**不可见**（最小化 / 隐藏）⇒ 停止放映，**不自动恢复**（用户 2026-12-12 定）。
     //   ★ 只认"看不见"：失焦但仍可见（旁边 / 另一台显示器）继续播，那是正常用法。
     void setWindowHidden(bool hidden);
+    //   ★ 只给"播放中别让屏幕睡"用：Wayland 的 idle-inhibit 要窗口的 wl_surface
+    //     （其余平台的抑制不需要窗口）。所有权仍归调用方。
+    void setWindow(class QWindow *window);
 
     // ── 设置（读写；值都在本类持有的 `m_settings` 里）──
     int  themeMode() const;
@@ -411,8 +415,6 @@ private:
     void refreshFavorited();                // 值真变才 emit
     void setOpenedFromProgress(bool on);    // 禁用标志 + 星标状态一起改（唯一改动点）
     void refreshScanning();
-    //   幻灯片播放时抑制屏幕休眠（org.freedesktop.ScreenSaver），停下就解除。
-    void updateScreenSaverInhibit();                 // 扫描中 / 已发现数（值真变才 emit）
     void dropSource();                  // 释放当前来源（先停播，再拆组）
 
     // ★★ 运行期设置的**唯一实例**（没有单例、没有第二个副本）
@@ -458,7 +460,6 @@ private:
     bool m_scanning = false;
     //   扫描开始时刻（毫秒）——只用来判断"这次扫描够不够久，值得弹一条完成提示"
     qint64 m_scanStartedMs = 0;
-    uint   m_inhibitCookie = 0;        // ScreenSaver Inhibit 的 cookie（0 = 没抑制）
     bool m_scanIncomplete = false;
     bool m_canRescan = false;
     //   后台重扫（与当前序列并行；完成后替换）
@@ -474,6 +475,9 @@ private:
     QString m_progressFile;             // 当前来源关联的进度文件（空 = 不自动保存）
     std::shared_ptr<PreviewStore> m_previewStore = std::make_shared<PreviewStore>();
     QTimer *m_autosave = nullptr;       // 固定间隔的自动保存
+    //   播放期间"别让屏幕睡"：平台通路全在 `IdleInhibitor` 里（Wayland 协议 / D-Bus /
+    //   XScreenSaver / Win32），本类只决定**什么时候**申请与归还。
+    IdleInhibitor *m_idle = nullptr;
     bool    m_progressDirty = false;    // 位置 / 版面 / 行变过（没变就不重写）
     //   ── 异步写盘（只有自动保存走）─────────────────────────────────────────
     //    一条独立线程（QThreadPool 上限 1）⇒ 写盘串行、不跟解码抢线程池；

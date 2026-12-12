@@ -269,6 +269,34 @@ int main(int argc, char *argv[])
             }
         }
 
+        //   ── ⑬ 播放中「鼠标静止 ⇒ 隐藏指针」：**应用层**必须真的接上 ────────────
+        //   2026-12-12 用户报"播放时指针从不隐藏、浮层倒是收起了"。
+        //   状态层（`cursorHidden` / 2.5 s 空闲计时）一直是对的，坏的是应用层：
+        //   让指针消失 = 某个 `MouseArea` 的 `cursorShape` 绑到 `Qt.BlankCursor`。
+        //   统一画布重构（两块画布并成一块）时，那条绑定跟着旧覆盖层一起被删了。
+        //   这条直接读交互层的属性，不需要真指针、不截图：
+        //     · `hoverEnabled` —— 不按键的移动也要送到 `onPositionChanged`，
+        //       否则指针藏起来后摇鼠标唤不回来（同一个重构里一起丢的）；
+        //     · `cursorShape`  —— `cursorHidden` 为真 ⇒ BlankCursor，为假 ⇒ 开手（可拖）。
+        {
+            QQuickWindow *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+            QQuickItem *input = win ? win->findChild<QQuickItem *>(QStringLiteral("canvasInput")) : nullptr;
+            QQuickItem *fullscreen = win ? win->findChild<QQuickItem *>(QStringLiteral("fullscreenView")) : nullptr;
+            check(input && fullscreen, QStringLiteral("⑬ 找到画布交互层与全屏根项"));
+            if (input && fullscreen) {
+                check(input->property("hoverEnabled").toBool(),
+                      QStringLiteral("⑬ ★ 交互层 hoverEnabled（否则不按键的移动唤不醒指针）"));
+                fullscreen->setProperty("cursorHidden", true);
+                check(input->property("cursorShape").toInt() == int(Qt::BlankCursor),
+                      QStringLiteral("⑬ ★ cursorHidden ⇒ 指针 BlankCursor（实际 %1；Qt::BlankCursor=10）")
+                          .arg(input->property("cursorShape").toInt()));
+                fullscreen->setProperty("cursorHidden", false);
+                check(input->property("cursorShape").toInt() == int(Qt::OpenHandCursor),
+                      QStringLiteral("⑬ ★ 唤醒 ⇒ 指针立刻恢复（实际 %1）")
+                          .arg(input->property("cursorShape").toInt()));
+            }
+        }
+
         //   ── ⑥ 右键菜单二级菜单的键盘导航（用户 2026-11-07）──────────────────
         //   以前二级面板**只有鼠标**（`subColumn` 里没有任何 Keys）。契约：
         //     Enter/Right 在主列的"带二级"行上 ⇒ 展开**并进入**二级；

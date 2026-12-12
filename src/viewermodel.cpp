@@ -1,4 +1,6 @@
 #include "viewermodel.h"
+
+#include "sessioninhibit.h"
 #include "logging.h"
 
 #include "exifmeta.h"
@@ -55,9 +57,10 @@ static qint64 steadyNowMs()
 // ══ 构造 / 析构 ═════════════════════════════════════════════════════════════
 //   `prefetchEnabled` = 预取开关（关掉 = 只备本屏）。深度不是参数：它由
 //   「翻页速度 × 单张耗时」算出来（`prefetch::depthFor`，用户 2026-12-09 定）。
-ViewerModel::ViewerModel(bool prefetchEnabled, QObject *parent)
+ViewerModel::ViewerModel(bool prefetchEnabled, SessionInhibit *inhibit, QObject *parent)
     : QObject(parent),
       m_prefetchOn(prefetchEnabled),
+      m_inhibit(inhibit),
       m_poster(std::make_shared<Poster>())
 {
     //   ★ 接收者必须**在主线程创建**（worker 线程只投递）。在 worker 里 first-call
@@ -106,6 +109,9 @@ ViewerModel::ViewerModel(bool prefetchEnabled, QObject *parent)
 //     随查看建了又毁；长期存在的只有 `preload` 里那个接收者）。
 ViewerModel::~ViewerModel()
 {
+    //   兜底：viewer 在播放中被销毁（换来源时正常路径会先 setPlaying(false)）⇒ 必须归还抑制，
+    //   否则"别让屏幕睡"会一直挂着，直到进程退出。
+    if (m_playing && m_inhibit) m_inhibit->setActive(false);
     m_poster->valid  = false;
     m_poster->target = nullptr;
     //   不 join 工作线程：`Poster` 失效之后，在途结果回来时一律丢弃（正常路径）。
@@ -762,13 +768,26 @@ void ViewerModel::onStatTick()
             pageBytes += it->image.sizeInBytes();
             ++pageN;
         }
-        qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] mem: rss=%1MB hwm=%2MB avail=%3MB wt=%4MB/%5 page=%6MB/%7")
-                   .arg(memstats::processRssBytes() / (1024 * 1024))
-                   .arg(memstats::processPeakRssBytes() / (1024 * 1024))
-                   .arg(memstats::systemAvailableBytes() / (1024 * 1024))
-                   .arg(wtBytes / (1024 * 1024)).arg(wtN)
-                   .arg(pageBytes / (1024 * 1024)).arg(pageN);
+        const qint64 rssMb   = memstats::processRssBytes() / (1024 * 1024);
+        const qint64 hwmMb   = memstats::processPeakRssBytes() / (1024 * 1024);
+        const qint64 availMb = memstats::systemAvailableBytes() / (1024 * 1024);
+        const qint64 wtMb    = wtBytes / (1024 * 1024);
+        const qint64 pageMb  = pageBytes / (1024 * 1024);
+        //   ★ 只在**有变化**时打：播放停止后内存不再动，否则每秒一行纯噪音
+        //     （用户 2026-12-12："播放停止这个还一直在刷新"）。阈值取"人眼关心的量级"：
+        //     系统可用内存本来就会 ±几十 MB 抖动，8MB / 256MB 之下不值得记。
+        if (qAbs(rssMb - m_memLogRss) >= 8 || hwmMb != m_memLogHwm
+            || qAbs(availMb - m_memLogAvail) >= 256
+            || wtMb != m_memLogWt || wtN != m_memLogWtN
+            || pageMb != m_memLogPage || pageN != m_memLogPageN) {
+            m_memLogRss = rssMb; m_memLogHwm = hwmMb; m_memLogAvail = availMb;
+            m_memLogWt = wtMb; m_memLogWtN = wtN;
+            m_memLogPage = pageMb; m_memLogPageN = pageN;
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] mem: rss=%1MB hwm=%2MB avail=%3MB wt=%4MB/%5 page=%6MB/%7")
+                       .arg(rssMb).arg(hwmMb).arg(availMb)
+                       .arg(wtMb).arg(wtN).arg(pageMb).arg(pageN);
+        }
     }
 
     const int ready = m_statReady, screens = m_statScreens, started = m_statStarted;
@@ -942,6 +961,14 @@ void ViewerModel::requestScreen(int target, int stepDir)
     act(target, stepDir);               // 就位 ⇒ `evaluateScreen()`（上屏那一刻挂闹钟）
 }
 
+//   播放状态**唯一出口**：改完 `m_playing` 就调这里。
+//   先同步申请/归还系统抑制，再发信号（顺序固定：抑制不会晚于 QML 的状态）。
+void ViewerModel::notifyPlayingChanged()
+{
+    if (m_inhibit) m_inhibit->setActive(m_playing);
+    emit playingChanged();
+}
+
 void ViewerModel::stopPlaying(const QString &noticeText)
 {
     if (!m_playing) return;
@@ -949,7 +976,7 @@ void ViewerModel::stopPlaying(const QString &noticeText)
     cancelBeat();
     m_want = Want::None;
     m_wantArg = 0;
-    emit playingChanged();
+    notifyPlayingChanged();
     if (!noticeText.isEmpty()) emit notice(noticeText);
 }
 
@@ -976,7 +1003,7 @@ void ViewerModel::setPlaying(bool on)
         m_want = Want::None;
         m_wantArg = 0;
         m_wtLastMs = 0;
-        emit playingChanged();
+        notifyPlayingChanged();
         return;
     }
     //   已经在最后一屏（不循环 / 区间到头）⇒ **不回到开头**，只给"到头"的瞬时提示
@@ -994,7 +1021,7 @@ void ViewerModel::setPlaying(bool on)
         m_shownFrame = m_frameNo;
         armBeat();
     }
-    emit playingChanged();
+    notifyPlayingChanged();
 }
 
 void ViewerModel::togglePlaying()

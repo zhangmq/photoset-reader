@@ -63,6 +63,60 @@ else()
 endif()
 find_package(ZLIB REQUIRED)
 
+# ══ 可选模块：Wayland idle-inhibit（播放期间别让屏幕睡）════════════════════════
+#   为什么是独立 .so + 运行时 dlopen：见 src/platform/waylandidleinhibit.h 的头注释
+#   （QtWaylandClient 不能硬链进主程序 —— 没装 qt6-wayland 的机器会启动不了）。
+#   四件套缺一就不建：wayland-scanner + wayland-protocols(XML) + wayland-client
+#   + Qt6WaylandClient。不建时应用侧自动退回 D-Bus（功能降级，不影响构建与启动）。
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 QUIET COMPONENTS WaylandClient)
+    find_program(IB_WAYLAND_SCANNER wayland-scanner)
+    pkg_check_modules(IB_WAYLAND_CLIENT QUIET wayland-client)
+    pkg_check_modules(IB_WAYLAND_PROTOCOLS QUIET wayland-protocols)
+    if(IB_WAYLAND_SCANNER AND IB_WAYLAND_CLIENT_FOUND AND IB_WAYLAND_PROTOCOLS_FOUND
+       AND TARGET Qt6::WaylandClient)
+        execute_process(COMMAND ${PKG_CONFIG_EXECUTABLE} --variable=pkgdatadir wayland-protocols
+                        OUTPUT_VARIABLE IB_WAYLAND_PROTOCOLS_DIR
+                        OUTPUT_STRIP_TRAILING_WHITESPACE)
+        set(IB_IDLE_XML
+            "${IB_WAYLAND_PROTOCOLS_DIR}/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml")
+        if(EXISTS "${IB_IDLE_XML}")
+            #   协议代码是 **C**（wayland-scanner 产物）⇒ 这里才打开 C 语言；
+            #   本工程其余部分仍然只有 CXX。缺 C 编译器时整块跳过（降级 D-Bus）。
+            enable_language(C)
+            set(IB_IDLE_GEN "${CMAKE_CURRENT_BINARY_DIR}/wayland-idle-inhibit")
+            file(MAKE_DIRECTORY "${IB_IDLE_GEN}")
+            set(IB_IDLE_HDR "${IB_IDLE_GEN}/idle-inhibit-unstable-v1-client-protocol.h")
+            set(IB_IDLE_CODE "${IB_IDLE_GEN}/idle-inhibit-unstable-v1-protocol.c")
+            add_custom_command(OUTPUT "${IB_IDLE_HDR}"
+                COMMAND ${IB_WAYLAND_SCANNER} client-header "${IB_IDLE_XML}" "${IB_IDLE_HDR}"
+                DEPENDS "${IB_IDLE_XML}" VERBATIM)
+            add_custom_command(OUTPUT "${IB_IDLE_CODE}"
+                COMMAND ${IB_WAYLAND_SCANNER} private-code "${IB_IDLE_XML}" "${IB_IDLE_CODE}"
+                DEPENDS "${IB_IDLE_XML}" VERBATIM)
+            add_library(ib-idle-wayland MODULE
+                src/platform/waylandidleinhibit.cpp
+                src/platform/waylandidleinhibit.h
+                "${IB_IDLE_HDR}" "${IB_IDLE_CODE}")
+            target_link_libraries(ib-idle-wayland PRIVATE
+                Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::WaylandClient
+                ${IB_WAYLAND_CLIENT_LIBRARIES})
+            target_include_directories(ib-idle-wayland PRIVATE
+                "${IB_IDLE_GEN}" ${IB_WAYLAND_CLIENT_INCLUDE_DIRS})
+            # 模块被 dlopen ⇒ 调用方的 RUNPATH 不会传给它，自己带 $ORIGIN
+            # （随包 Qt 的布局里，Qt 库与它同在 <prefix>/lib）。
+            set_target_properties(ib-idle-wayland PROPERTIES
+                OUTPUT_NAME "ib-idle-wayland" INSTALL_RPATH "$ORIGIN")
+            message(STATUS "Wayland idle-inhibit module: enabled")
+        else()
+            message(STATUS "Wayland idle-inhibit module: disabled (protocol XML not found)")
+        endif()
+    else()
+        message(STATUS "Wayland idle-inhibit module: disabled "
+                       "(missing wayland-scanner / wayland-protocols / wayland-client / Qt6WaylandClient)")
+    endif()
+endif()
+
 # libunrar：只读 RAR 用途；无 pkg-config，手动找
 find_library(UNRAR_LIBRARY NAMES unrar REQUIRED)
 find_path(UNRAR_INCLUDE_DIR NAMES unrar/dll.hpp REQUIRED)
@@ -87,6 +141,11 @@ add_library(ibcore STATIC
     # ── 应用唯一的全局 VM（`ui`）：三屏状态 / 设置 / UI 形态 / 适配与手势态 ──
     src/uimodel.cpp
     src/uimodel.h
+    # 播放期间"别让屏幕睡"（调暗/关屏/屏保/锁屏）：三平台原生通路都在这一个类里
+    src/idleinhibitor.cpp
+    src/idleinhibitor.h
+    # 播放生命周期 → 系统抑制的唯一出口（接口；实现是 IdleInhibitor）
+    src/sessioninhibit.h
     # ── GPU 缩放渲染路径（产品路径）──
     src/gpuscale.cpp
     src/gpuscale.h
@@ -248,6 +307,10 @@ target_link_libraries(photoset-reader PRIVATE ibcore)
 #   ★ 翻译 `.qm` 已编进可执行（见下），**不需要**装 translations 目录。
 include(GNUInstallDirs)
 install(TARGETS photoset-reader RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+#   Wayland idle-inhibit 模块（有才装）：应用按 `bin/../lib/` 找它（见 IdleInhibitor）
+if(TARGET ib-idle-wayland)
+    install(TARGETS ib-idle-wayland LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 #   Linux 专属的桌面集成：`.desktop` / MIME / hicolor 图标。
 #   Windows 没有这套（分发形态是 exe + DLL 闭包，见 packaging/），装了只是垃圾。
 if(UNIX)

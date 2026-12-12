@@ -13,6 +13,7 @@ import AppUi
 //     （用户 2026-10-20：它只是"鼠标 hover 影响的行为"，不是业务状态）
 Item {
     id: root
+    objectName: "fullscreenView"      // 测试按名字拿根项（`appShortcuts` 同一套做法）
 
     // ★ 2026-10-31：只剩查看界面 + **右键菜单**；本视图不再对顶栏/底栏发动作信号
     //   （打开 / 保存 / 缩放算法 / 设置 全在菜单里，见文件末尾 `contextMenu`）。
@@ -144,12 +145,19 @@ Item {
 
         //   ★ 交互层：拖动 / 滚轮 / 右键菜单（原来两套画布各有一份，现在只剩一份）
         MouseArea {
+            objectName: "canvasInput"          // UI 契约测试按名字找它（指针可见性只能读属性，不能截图）
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
+            //   ★ `hoverEnabled` 是"鼠标静止 ⇒ 隐藏指针"的前提（用户 2026-11-02 定的行为）：
+            //     ① 指针**形状**要跟着 `cursorHidden` 走（这才是"指针消失"，浮层收起只是另一半）；
+            //     ② 不按任何键的移动也要到 `onPositionChanged`，否则指针藏起来后摇鼠标唤不回来。
+            //     统一画布重构时这一层是从页画布那层并过来的，`hoverEnabled` 与 Blank 分支丢了。
+            hoverEnabled: true
             property bool dragging: false
             property real lastX: 0
             property real lastY: 0
-            cursorShape: dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+            cursorShape: root.cursorHidden ? Qt.BlankCursor
+                                           : (dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
             onClicked: (m) => {
                 root.wakeUi()
                 if (m.button === Qt.RightButton) root.openContextMenu(canvas, m.x, m.y)

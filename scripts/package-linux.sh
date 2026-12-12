@@ -49,6 +49,13 @@ if [ "$MODE" = system-deps ]; then
            "$STAGE/share/icons/hicolor" "$STAGE/share/doc/photoset-reader"
   install -m755 build/photoset-reader "$STAGE/bin/photoset-reader"
   strip --strip-unneeded "$STAGE/bin/photoset-reader" 2>/dev/null || true
+  #   播放期保屏用的 Wayland idle-inhibit 模块（有才装；应用按 bin/../lib 找它，
+  #   缺了就退回 D-Bus —— 功能降级，不影响启动）。
+  if [ -f build/libib-idle-wayland.so ]; then
+    mkdir -p "$STAGE/lib"
+    install -m755 build/libib-idle-wayland.so "$STAGE/lib/libib-idle-wayland.so"
+    strip --strip-unneeded "$STAGE/lib/libib-idle-wayland.so" 2>/dev/null || true
+  fi
   install -m644 assets/photoset-reader.desktop "$STAGE/share/applications/photoset-reader.desktop"
   install -m644 assets/photoset-reader-mime.xml "$STAGE/share/mime/packages/photoset-reader.xml"
   #   图标：assets 下是平铺的 PNG，按 hicolor 结构摆放
@@ -81,8 +88,11 @@ fi
 rm -rf "$OUT"
 mkdir -p "$OUT/bin" "$OUT/lib/qt6/plugins/platforms" "$OUT/lib/qt6/plugins/imageformats" "$OUT/lib/qt6/qml"
 
-# ① 可执行文件
+# ① 可执行文件（+ 可选的 Wayland 保屏模块：应用按 bin/../lib 找它）
 cp "$BIN" "$OUT/bin/photoset-reader"
+if [ -f "$(dirname "$BIN")/libib-idle-wayland.so" ]; then
+  cp "$(dirname "$BIN")/libib-idle-wayland.so" "$OUT/lib/"
+fi
 
 # ② 插件白名单（只带用得到的）
 for p in libqxcb.so libqwayland-egl.so libqwayland-generic.so libqoffscreen.so; do
@@ -122,6 +132,9 @@ KEEP_SYSTEM = re.compile(r'^(libX11|libxcb|libXext|libXrender|libxkbcommon|libGL
 libdir = os.path.join(out, 'lib')
 
 targets = [os.path.join(out, 'bin', 'photoset-reader')]
+_idle = os.path.join(out, 'lib', 'libib-idle-wayland.so')
+if os.path.exists(_idle):
+    targets.append(_idle)
 for base, _, files in os.walk(os.path.join(out, 'lib', 'qt6')):
     targets += [os.path.join(base, f) for f in files if '.so' in f]
 
