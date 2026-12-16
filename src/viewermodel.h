@@ -637,8 +637,15 @@ private:
     double m_decodeMs      = 60.0;           // 单张耗时 EMA（读字节 + 解码；样本不足按 60）
     //   ★ 最近 256 张里**最慢的那一张**（2026-12-09）：跨卷第一张要 120–370 ms，
     //     是普通张（30–40 ms）的好几倍，用 EMA 算深度会把它平均掉 ⇒ 跨卷必然来不及。
+    //   ★ 这是**预取输入**，故意仍夹到 [5, 2000] ms（一次 6 s 的长解码不该把预取深度放大）。
     QVector<int> m_decodeRing;               // 最近 256 个样本（ms）
-    int    m_decodePeakMs  = 60;             // 上面那批里的最大值
+    int    m_decodePeakMs  = 60;             // 上面那批里的最大值（预取输入；夹过）
+    //   ★ 诊断日志用：原始 read+decode，不夹上限；按"降采样 / 整解"分列；
+    //     不参与预取深度（见上一条）。
+    //     仍然只留最近 256 个**成功出图**的样本；占位图 / 缺图不入这个窗口。
+    QVector<int> m_decodeRingDn, m_decodeRingFull;
+    int    m_decodePeakDnMs   = 0;
+    int    m_decodePeakFullMs = 0;
     qint64 m_advanceMs     = 0;              // 上一次换屏的时刻（0 = 没有样本）
     qint64 m_wtRateMs      = 0;              // 条漫速度采样窗口起点
     qreal  m_wtRateDy      = 0.0;            // 窗口内累计 |Δy|

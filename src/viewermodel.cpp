@@ -141,6 +141,32 @@ static QObject *postSink()
 
 namespace {
 
+//   解码结果的**实际分辨率口径**（日志与峰值统计用）：
+//   · 降采样：出图比扫描期源尺寸小；
+//   · 整解：出图 = 源尺寸（或源尺寸未知，不能证明降采样）；
+//   · 占位图 / 无图不算一次图片解码。
+enum class DecodeKind { Full, Downsample, Placeholder, None };
+
+DecodeKind decodeKindOf(const QImage &image, const QSize &sourceSize, bool placeholder)
+{
+    if (placeholder) return DecodeKind::Placeholder;
+    if (image.isNull()) return DecodeKind::None;
+    if (sourceSize.isValid() && !sourceSize.isEmpty() && image.size() != sourceSize)
+        return DecodeKind::Downsample;
+    return DecodeKind::Full;
+}
+
+const char *decodeKindName(DecodeKind kind)
+{
+    switch (kind) {
+    case DecodeKind::Downsample: return "downsample";
+    case DecodeKind::Full:       return "full";
+    case DecodeKind::Placeholder: return "placeholder";
+    case DecodeKind::None:       return "none";
+    }
+    return "none";
+}
+
 //   一条作业的**请求**（可拷贝，调用方按窗口顺序整份交进来）。
 //   `key` 由模式决定（页模式 = 条目下标；条漫 = contentId），同一时刻只有一族在跑。
 //   `priority` 0 = 最急（当前屏 / 基线），越大越靠后；同 priority 按入队顺序。
@@ -420,6 +446,8 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
     if (epoch != m_epoch) return;                        // 换来源 / 换代 ⇒ 丢
     //   先确认这条结果（管道据此把"已完成"的记录摘掉，避免重拍时重复建作业）。
     if (DecodePipe::created()) DecodePipe::instance().ack(quint64(item));
+    const QSize sourceSize = itemSourceSize(item);
+    const DecodeKind decodeKind = decodeKindOf(image, sourceSize, placeholder);
     //   预取自适应的输入（§15）：单张**有效耗时** = 取字节 + 解码，夹到 [5, 2000] ms 再取 EMA。
     {
         const double sample = qBound(5.0, double(readMs + decodeMs), 2000.0);
@@ -428,16 +456,27 @@ void ViewerModel::onLoaded(quint64 epoch, int item, const QImage &image, int pas
         if (m_decodeRing.size() > 256) m_decodeRing.remove(0, m_decodeRing.size() - 256);
         m_decodePeakMs = *std::max_element(m_decodeRing.cbegin(), m_decodeRing.cend());
     }
+    //   ★ 诊断窗口（只写日志，不参与预取深度）：原始耗时、不夹上限，按实际出图口径分列。
+    if (decodeKind == DecodeKind::Downsample || decodeKind == DecodeKind::Full) {
+        QVector<int> &ring = (decodeKind == DecodeKind::Downsample) ? m_decodeRingDn
+                                                                   : m_decodeRingFull;
+        ring.push_back(qMax(0, int(readMs + decodeMs)));
+        if (ring.size() > 256) ring.remove(0, ring.size() - 256);
+        const int peak = *std::max_element(ring.cbegin(), ring.cend());
+        if (decodeKind == DecodeKind::Downsample) m_decodePeakDnMs = peak;
+        else                                      m_decodePeakFullMs = peak;
+    }
     //   ★ 诊断（debug）：从**派活到就绪**多久、读 / 解各多久；窗口外的结果也打（看得出"白干"）。
     if (lcUi().isDebugEnabled() && m_seq && item >= 0 && item < m_seq->count()) {
         const qint64 total = (submittedAtMs > 0) ? nowMs() - submittedAtMs : 0;
         if (total >= 60)
             qCDebug(lcUi).noquote()
-                << QStringLiteral("[ui] decode ready item=%1 %2ms (pinned=%3 inflight=%4 read=%5 decode=%6)")
+                << QStringLiteral("[ui] decode ready item=%1 %2ms (pinned=%3 inflight=%4 "
+                                  "read=%5 decode=%6 kind=%7)")
                        .arg(item).arg(total)
                        .arg(screenItems(screenStart(m_pos)).contains(item) ? 1 : 0)
                        .arg(DecodePipe::instance().unfinishedJobCount())
-                       .arg(readMs).arg(decodeMs);
+                       .arg(readMs).arg(decodeMs).arg(decodeKindName(decodeKind));
     }
     //   窗口已经不要了 ⇒ 直接丢（不写表、不上屏；管道下一拍会把这条作业摘掉）。
     if (!m_window.contains(item)) {
@@ -883,10 +922,13 @@ void ViewerModel::onStatTick()
 
     qCInfo(lcUi).noquote()
         << QStringLiteral("[ui] viewer: 1s ready=%1 screens=%2 fps=%3 started=%4 inflight=%5 "
-                          "win=%6 pending=%7 Lmax=%8 rate=%9/s D=%10ms peak=%11ms")
+                          "win=%6 pending=%7 Lmax=%8 rate=%9/s D=%10ms peak=%11ms "
+                          "peakDn=%12ms peakFull=%13ms")
                .arg(ready).arg(screens).arg(frames).arg(started).arg(inflight).arg(win)
                .arg(pending).arg(m_depth).arg(demandRateItemsPerS(), 0, 'f', 2)
-               .arg(m_decodeMs, 0, 'f', 1).arg(m_decodePeakMs);
+               .arg(m_decodeMs, 0, 'f', 1)
+               .arg(qMax(m_decodePeakDnMs, m_decodePeakFullMs))
+               .arg(m_decodePeakDnMs).arg(m_decodePeakFullMs);
 }
 
 //   闹钟到点 = **最小停留满足**。只调唯一的推进者。
@@ -1872,11 +1914,12 @@ void ViewerModel::onWtLoaded(quint64 contentId, int index, const QImage &image, 
     if (!m_seq || index < 0 || index >= m_seq->count()) return;
     if (m_wtContentIds.value(index) != contentId) return;
     if (DecodePipe::created()) DecodePipe::instance().ack(contentId);   // 先确认（见 ack 的说明）
+    const DecodeKind wtKind = decodeKindOf(image, itemSourceSize(index), false);
     //   诊断（debug）：读 / 解分开计时 —— 单读线程 + N 解码是不是真的把读慢分出来了
     if (lcUi().isDebugEnabled() && readMs + decodeMs >= 60)
         qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] wt decode item=%1 read=%2ms decode=%3ms")
-                   .arg(index).arg(readMs).arg(decodeMs);
+            << QStringLiteral("[ui] wt decode item=%1 read=%2ms decode=%3ms kind=%4")
+                   .arg(index).arg(readMs).arg(decodeMs).arg(decodeKindName(wtKind));
 
     if (!image.isNull()) {
         WtEntry e;
