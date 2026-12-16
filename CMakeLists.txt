@@ -136,6 +136,8 @@ add_library(ibcore STATIC
     src/memstats.h
     src/sevenzcheck.cpp
     src/sevenzcheck.h
+    src/decodepipeline.cpp
+    src/decodepipeline.h
     src/viewermodel.cpp
     src/viewermodel.h
     # ── 应用唯一的全局 VM（`ui`）：三屏状态 / 设置 / UI 形态 / 适配与手势态 ──

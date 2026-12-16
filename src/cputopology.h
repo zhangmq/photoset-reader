@@ -10,7 +10,8 @@
 //   判据（Linux）：`/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq` 把所有 CPU
 //   按最高频分簇，**最高频那一簇**就是性能核；再用 `topology/thread_siblings_list`
 //   去重，得到**物理核数**（超线程的两个线程算一个核）。
-//   · 非混合架构 / 读不到 sysfs（VM、无 cpufreq、非 Linux）⇒ 回落逻辑核数；
+//   · 非混合架构 ⇒ 没有 P/E 之分，回落**物理核数**（`thread_siblings_list` 去重）；
+//   · 读不到 sysfs（VM、非 Linux 等）⇒ 再回落逻辑核数；
 //   · 结果进程内缓存（sysfs 不会变）。
 namespace cputopology {
 

@@ -401,7 +401,7 @@ void UiModel::installViewer(Source s, int startIndex, int layout)
     connect(s.vm, &fetch::ViewerModel::webtoonScrollYChanged, this, [this] { markProgressDirty(); });
     //   ★ 加密压缩包（设计 22 §5.3）：解码失败原因是"要密码" ⇒ 弹框（浏览进度文件那条路）
     connect(s.vm, &fetch::ViewerModel::passwordRequired, this,
-            [this](int item, int level) { onPasswordRequired(item, level); });
+            [this](quint64 id, bool retry) { onPasswordRequired(id, retry); });
     // ★ 本类与 viewer 之间只剩"**给序列 + 序列变了通知**"：位置 / 预取 / 上屏 / loading
     //   全归 viewer 自己。
     const Source old = m_src;
@@ -878,7 +878,8 @@ void UiModel::checkPasswordNeeded()
     }
     if (!owner || key == m_pendingPasswordKey) return;
 
-    m_pendingPasswordItem = -1;          // 扫描期
+    m_pendingPasswordDecode = false;     // 扫描期
+    m_pendingPasswordRequestId = 0;
     m_pendingPasswordKey = key;
     m_passwordOwner = owner;
     m_passwordPromptCanSave = false;      // 扫描期还没有关联进度文件 ⇒ 没地方存
@@ -909,7 +910,8 @@ void UiModel::submitPassword(const QString &pw, bool reuseForSubsequent, bool sa
     if (owner && owner == m_rescanSeq) {
         owner->notePasswordEntered(key, pw);
         if (reuseForSubsequent) owner->setPasswordDefault(pw);
-        m_pendingPasswordItem = -1;
+        m_pendingPasswordDecode = false;
+        m_pendingPasswordRequestId = 0;
         m_pendingPasswordKey.clear();
         m_passwordPromptPath.clear();
         m_passwordPromptError.clear();
@@ -932,19 +934,21 @@ void UiModel::submitPassword(const QString &pw, bool reuseForSubsequent, bool sa
         m_rescanSeq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
                                Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
     }
-    const int item = m_pendingPasswordItem;
-    m_pendingPasswordItem = -1;
+    const bool decodeTime = m_pendingPasswordDecode;
+    const quint64 requestId = m_pendingPasswordRequestId;
+    m_pendingPasswordDecode = false;
+    m_pendingPasswordRequestId = 0;
     m_pendingPasswordKey.clear();
     m_passwordPromptPath.clear();
     m_passwordPromptError.clear();
     m_passwordPromptCanSave = false;
     m_passwordPromptSaveDefault = false;
     emit passwordPromptChanged();
-    if (item >= 0 && m_src.seq && m_src.vm) {
+    if (decodeTime && requestId != 0 && m_src.seq && m_src.vm) {
         //   ★ 解码期（浏览进度文件）：只重填密码 + **重取这一条**（不重扫、不关来源）
         m_src.seq->syncItemPasswords();
-        //   ★ 同一个包可能有多条都在等密码 ⇒ 全部重取（只重取一条会留下空白屏）
-        m_src.vm->retryNeedingPassword();
+        //   ★ 同一个容器作用域里等待中的活跃请求由模块一起恢复。
+        m_src.vm->supplyPassword(requestId, pw);
         //   ★ 勾了"保存密码" ⇒ **立刻写进关联的进度文件**（这条路没有别的保存入口）
         if (saveToFile && !m_progressFile.isEmpty()) {
             const bool ok = writeProgress(m_progressFile, /*quiet=*/true, /*savePasswords=*/true);
@@ -976,10 +980,12 @@ void UiModel::cancelPassword()
 {
     if (m_pendingPasswordKey.isEmpty()) return;
     const QString key = m_pendingPasswordKey;
-    const bool decodeTime = m_pendingPasswordItem >= 0;
+    const bool decodeTime = m_pendingPasswordDecode;
+    const quint64 requestId = m_pendingPasswordRequestId;
     Sequence *owner = m_passwordOwner;
     m_passwordOwner = nullptr;
-    m_pendingPasswordItem = -1;
+    m_pendingPasswordDecode = false;
+    m_pendingPasswordRequestId = 0;
     m_pendingPasswordKey.clear();
     m_passwordPromptPath.clear();
     m_passwordPromptError.clear();
@@ -998,9 +1004,8 @@ void UiModel::cancelPassword()
     if (decodeTime) {
         //   ★ 浏览进度文件时取消 ⇒ 只记"别再问"，**不关来源**（用户还在看图）
         if (m_src.seq) m_src.seq->declinePassword(key);
-        //   ★ 回通知 viewer 重判一次：这一格从"等密码"降级成"缺"，
-        //     前端才可能跳屏 / 挂节拍（否则幻灯片会停在那一页不动）。见 `passwordStateChanged()`。
-        if (m_src.vm) m_src.vm->passwordStateChanged();
+        //   模块把该作用域里等待中的活跃请求降级成"缺"并由状态事件重判。
+        if (m_src.vm && requestId != 0) m_src.vm->declinePassword(requestId);
         qCInfo(lcUi).noquote() << QStringLiteral("[ui] password cancelled (item stays unreadable)");
         return;
     }
@@ -1008,40 +1013,35 @@ void UiModel::cancelPassword()
     dropSource();                       // 扫描期取消 ⇒ 中止本次打开（不留残缺序列）
 }
 
-//   ★ 解码期检测（设计 22 §5.3）：浏览进度文件时，光标进入某个需要密码的容器 ⇒ 弹框。
-void UiModel::onPasswordRequired(int item, int level)
+//   ★ 解码期挑战：浏览进度文件时，模块按容器作用域发一次密码挑战。
+void UiModel::onPasswordRequired(quint64 requestId, bool retry)
 {
-    if (item < 0 || !m_src.seq) return;
-    //   ★ 延迟一拍：打开进度文件时窗口会先落 0、再跳到链位置（瞬态那屏也可能"空着等密码"），
-    //     而同一批解码会有好几条同时撞墙（并发 4）⇒ 只留最后一次 token，一个容器只问一次。
+    if (requestId == 0 || !m_src.seq) return;
+    //   延迟一拍：打开进度文件时窗口会先落 0、再跳到链位置（瞬态那屏也可能"空着等密码"），
+    //   而同一批解码可能同时撞墙 ⇒ 只留最后一次 token，一个容器只问一次。
     const int token = ++m_passwordAskToken;
-    m_passwordAskItem = item;
-    m_passwordAskLevel = level;
+    m_passwordAskRequestId = requestId;
+    m_passwordAskRetry = retry;
     QTimer::singleShot(300, this, [this, token] {
         if (token != m_passwordAskToken) return;
         if (!m_src.vm || !m_src.seq) return;
-        //   ★★ 判据只有一条：**本屏还有没解决的"等密码"格**（已排除用户取消过的）。
-        //     以前这里还多一条 `if (!imageA().isNull()) return;`（"已经看到图了 ⇒ 不需要密码"）——
-        //     那是**只看左半**的不对称 bug（2026-11-05 用户指出）：双幅里"左半有图、右半等密码"
-        //     时 imageA 非空 ⇒ 弹框被吞 ⇒ 那半页永远空着也没人问；反过来却能弹。
         if (!m_src.vm->screenNeedsPassword()) return;
-        askPasswordNow(m_passwordAskItem, m_passwordAskLevel);
+        askPasswordNow(m_passwordAskRequestId, m_passwordAskRetry);
     });
 }
 
 //   真正弹框（延迟复核通过之后）
-void UiModel::askPasswordNow(int item, int level)
+void UiModel::askPasswordNow(quint64 requestId, bool retry)
 {
-    if (item < 0 || !m_src.seq) return;
-    if (item >= m_src.seq->count()) return;
-    const Sequence::Item &it = m_src.seq->at(item);
-    //   key = 容器绝对路径；`level` = 0 是外层盘上容器，i = 第 i 层嵌套
-    const QString key = Sequence::containerKey(it.loc.diskPath,
-                                               it.loc.members.mid(0, level));
+    if (requestId == 0 || !m_src.seq || !m_src.vm) return;
+    const QString key = m_src.vm->passwordScopeKey(requestId);
+    if (key.isEmpty()) return;
     if (m_src.seq->isPasswordDeclined(key)) return;  // 本次会话取消过 ⇒ 不再问
     if (key == m_pendingPasswordKey) return;         // 已经在问同一个包
 
-    m_pendingPasswordItem = item;
+    m_passwordOwner = nullptr;
+    m_pendingPasswordDecode = true;
+    m_pendingPasswordRequestId = requestId;
     m_pendingPasswordKey = key;
     //   ★ 打开进度文件 / 收藏这条路**没有"保存进度"入口**（用户 2026-11-03）⇒ 在密码框里给一个
     //     "保存密码"勾选：能写文件（有关联的进度文件）才给。
@@ -1052,10 +1052,10 @@ void UiModel::askPasswordNow(int item, int level)
     m_passwordPromptSaveDefault = m_passwordPromptCanSave && m_src.seq->isPasswordSaved(key);
     const QString shown = passwordPromptLabel(key);
     m_passwordPromptPath = shown;
-    //   ★ 判据只有一条：**这个容器表里已经有密码、却还被追问** ⇒ 那个密码是错的。
-    //     第一次问（表里没密码 / 只剩 sticky 候选）不吓人。
-    m_passwordPromptError = m_src.seq->passwordToTry(key).isEmpty() ? QString()
-                                                                    : tr("Wrong password");
+    //   ★ 模块的 retry = 上次提交的密码没解开；第一次问且表里没有可用密码时不吓人。
+    m_passwordPromptError = retry ? tr("Wrong password")
+                                  : (m_src.seq->passwordToTry(key).isEmpty()
+                                         ? QString() : tr("Wrong password"));
     qCInfo(lcUi).noquote() << QStringLiteral("[ui] password required (while browsing): %1").arg(shown);
     emit passwordPromptChanged();
 }

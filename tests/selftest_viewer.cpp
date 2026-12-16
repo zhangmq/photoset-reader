@@ -107,6 +107,13 @@ bool scanAll(Sequence &sq, const QString &root)
     return done;
 }
 
+//   扮演显示器：给 viewer 一帧呈现回调。页模式下这一帧就是"当前屏已呈现过一帧"
+//   的回执（人工翻页 / 幻灯片挂钟都以它为准）；不使用 QML 的测试要主动喂。
+void presentFrame(fetch::ViewerModel &vm)
+{
+    vm.framePresented();
+}
+
 //   播一次的统计
 struct PlayResult {
     int    advanced = 0;      // `cursor` 变了几次（= 真翻了几屏）
@@ -133,9 +140,10 @@ PlayResult play(fetch::ViewerModel &vm, int timeoutMs)
     QElapsedTimer t;
     t.start();
     vm.setPlaying(true);
-    //   页模式幻灯片由单发停留闹钟驱动；这里只泵事件循环。
+    //   页模式幻灯片由单发停留闹钟驱动，且要等呈现回执；这里扮演显示器，每拍喂一帧。
     while (t.elapsed() < timeoutMs && !r.stopped) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        presentFrame(vm);
         QThread::msleep(0);
     }
     r.ms = t.elapsed();
@@ -221,6 +229,7 @@ int runViewerSelfTest(const QString &realDir)
             vm.setPlaying(true);
             while (t.elapsed() < 800 && vm.playing()) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                presentFrame(vm);
                 QThread::msleep(0);
             }
             vm.setPlaying(false);
@@ -383,6 +392,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.setViewport(200, 200, 1.0);            // 设备像素 200×200
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑧ 第一屏上屏"));
+        presentFrame(vm);                           // 第一屏的呈现回执
         vm.setFitMode(2);                          // 适应宽度
         check(qAbs(vm.zoom() - 0.5) < 1e-6 && qAbs(vm.panY()) < 1e-6,
               QStringLiteral("⑧ 适应宽度：zoom=0.5、位置在顶部（zoom %1，panY %2）")
@@ -394,6 +404,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.stepPage(+1);
         check(waitUntil([&] { return vm.cursor() == 1; }, 30000),
               QStringLiteral("⑧ 锁定 + 向前：翻到第 2 屏"));
+        presentFrame(vm);
         check(qAbs(vm.zoom() - 0.5) < 1e-6,
               QStringLiteral("⑧ 锁定保住 zoom（期望 0.5，实际 %1）").arg(vm.zoom()));
         check(qAbs(vm.panY()) < 1e-6,
@@ -403,6 +414,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.stepPage(-1);
         check(waitUntil([&] { return vm.cursor() == 0; }, 30000),
               QStringLiteral("⑧ 锁定 + 向后：退回第 1 屏"));
+        presentFrame(vm);
         check(qAbs(vm.panY() - 200) < 1.0,
               QStringLiteral("⑧ 锁定 + 向后：位置到页底（期望 200，实际 %1）").arg(vm.panY()));
 
@@ -441,6 +453,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑨ 第一屏上屏"));
+        presentFrame(vm);
         vm.setFitMode(3);                          // 适应高度：800×400 ⇒ zoom 0.5
         check(qAbs(vm.zoom() - 0.5) < 1e-6 && qAbs(vm.panX()) < 1e-6,
               QStringLiteral("⑨ 适应高度：zoom=0.5、位置在左端（zoom %1，panX %2）")
@@ -452,6 +465,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.stepPage(+1);
         check(waitUntil([&] { return vm.cursor() == 1; }, 30000),
               QStringLiteral("⑨ 锁定 + 向前：翻到第 2 屏"));
+        presentFrame(vm);
         check(qAbs(vm.panX()) < 1e-6,
               QStringLiteral("⑨ 锁定 + 向前：横向回到左端（panX %1）").arg(vm.panX()));
 
@@ -1018,6 +1032,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑭ 第一屏上屏"));
+        presentFrame(vm);
 
         vm.setZoom(0.4);                        // 页模式倍率 ≠ 1（正是"进度会跳"的那个条件）
         vm.jump(1);                             // ★ 从**第 1 条**进条漫：第 0 条的 y 恒为 0，测不出跳
@@ -1084,8 +1099,8 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑯ 补原图不改变倍率/几何（实际 %1）").arg(vm.zoom()));
     }
 
-    // ══ ⑲ 等待期不接受事件堆积：当前屏未就绪时，推进 / 跳转 / 切文件夹一律丢弃 ══
-    //   ★ 不做折叠器、不排队、不存待切目标；当前屏交给画面之后才接受下一次推进。
+    // ══ ⑲ 等待期不接受事件堆积：当前屏未就绪 / 未呈现时，推进 / 跳转 / 切文件夹一律丢弃 ══
+    //   ★ 不做折叠器、不排队、不存待切目标；当前屏拿到呈现回执之后才接受下一次推进。
     {
         const QString rootG = tmp.filePath(QStringLiteral("gate"));
         check(makeImages(rootG, 4), QStringLiteral("⑲ 夹具：4 张 PNG 写入成功"));
@@ -1106,12 +1121,13 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑲ 等待期的按键 / 跳转被丢弃（cursor=%1，期望 0）")
                       .arg(vm.cursor()));
 
-            //   当前屏交给画面之后：接受一次推进；新当前位置未就绪时的后续事件仍丢弃
+            //   当前屏呈现之后：接受一次推进；新当前位置未就绪时的后续事件仍丢弃
+            presentFrame(vm);
             vm.stepPage(+1);
             vm.jump(3);
             const bool accepted = waitUntil([&] { return vm.cursor() == 1; }, 5000);
             check(accepted,
-                  QStringLiteral("⑲ 上屏后接受推进（cursor=%1，期望 1）").arg(vm.cursor()));
+                  QStringLiteral("⑲ 回执后接受推进（cursor=%1，期望 1）").arg(vm.cursor()));
             check(vm.cursor() == 1,
                   QStringLiteral("⑲ 新屏未就绪时的后续跳转被丢弃（cursor=%1，期望 1）")
                       .arg(vm.cursor()));
@@ -1157,6 +1173,64 @@ int runViewerSelfTest(const QString &realDir)
         }
     }
 
+    // ══ ⑲b 呈现回执门：人工翻页 / 幻灯片都要等这一屏真正呈现过一帧 ══
+    //   ★ 图交给 QML 不等于已经上屏；没有回执时：
+    //     · 人工翻页 / 跳转 / 切文件夹一律不接受（不排队、不折叠）；
+    //     · 幻灯片不挂停留闹钟（interval = 0 也不会自动推进）。
+    {
+        const QString rootI = tmp.filePath(QStringLiteral("receipt"));
+        check(makeImages(rootI, 4), QStringLiteral("⑲b 夹具：4 张 PNG 写入成功"));
+        Sequence sqI;
+        const bool okI = scanAll(sqI, rootI);
+        check(okI && sqI.count() == 4,
+              QStringLiteral("⑲b 夹具：扫描到 4 条（实际 %1）").arg(sqI.count()));
+
+        //   人工翻页：回执前丢、回执后接受一次、下一屏再等它的回执
+        {
+            fetch::ViewerModel vm(false, true, nullptr);   // 预取关：一次只等一屏
+            vm.setSequence(&sqI);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲b 人工：第一屏交给画面"));
+            vm.stepPage(+1);
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲b 人工：没有呈现回执时翻页被丢弃（cursor=%1）")
+                      .arg(vm.cursor()));
+            presentFrame(vm);
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲b 人工：回执后接受一次翻页"));
+            vm.stepPage(+1);
+            vm.jump(3);
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲b 人工：新屏还没回执时再翻 / 跳转被丢弃（cursor=%1）")
+                      .arg(vm.cursor()));
+            presentFrame(vm);
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 2; }, 5000),
+                  QStringLiteral("⑲b 人工：新屏回执后再次翻页"));
+        }
+
+        //   幻灯片：回执前不挂钟；回执后 0ms 才会推一屏，再等下一屏的回执
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqI);
+            vm.setIntervalMs(0);
+            vm.setPlaying(true);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲b 幻灯片：第一屏交给画面"));
+            waitUntil([] { return false; }, 300);
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲b 幻灯片：回执前不挂闹钟（cursor=%1）").arg(vm.cursor()));
+            presentFrame(vm);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲b 幻灯片：回执后才推一屏"));
+            waitUntil([] { return false; }, 300);
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲b 幻灯片：下一屏回执前不再推进（cursor=%1）").arg(vm.cursor()));
+            vm.setPlaying(false);
+        }
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
@@ -1189,12 +1263,14 @@ int runViewerSelfTest(const QString &realDir)
                 pump.start();
                 while (pump.elapsed() < half) {             // 前一半
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                    presentFrame(vm);
                     QThread::msleep(0);
                 }
                 const int firstHalf = r.advanced;
                 pump.restart();
                 while (pump.elapsed() < half) {             // 后一半
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                    presentFrame(vm);
                     QThread::msleep(0);
                 }
                 r.ms = t.elapsed();
@@ -1340,9 +1416,8 @@ int runViewerSelfTest(const QString &realDir)
         QFile::remove(settingsPath);
     }
 
-    // ══ ⑮ 预取深度：纯函数边界（`prefetchdepth.h`，设计 §15.3）══
-    //   ★ 规则本身不依赖事件循环 / 素材 ⇒ 在这里直接把边界钉死；行为（谁被派活）
-    //     由 ①②③④ 的播放用例与真机日志覆盖。
+    // ══ ⑮ CPU 拓扑 / 共享内存预算（旧预取深度已内收到解码模块）══
+    //   旧的 `depthFor / withinBudget` 测试随深层窗口算法一起删除；性能核与预算仍要自检。
     {
         check(cputopology::performanceCores() >= 1
                   && cputopology::performanceCores() <= cputopology::logicalCores(),
@@ -1350,47 +1425,6 @@ int runViewerSelfTest(const QString &realDir)
                   .arg(cputopology::performanceCores()).arg(cputopology::logicalCores())
                   .arg(cputopology::decodeThreads())
                   .arg(prefetch::budgetBytes() / (1024 * 1024)));
-        using prefetch::depthFor;
-        using prefetch::withinBudget;
-        check(depthFor(20, 0.0, 66.0) == 1,
-              QStringLiteral("⑮ 闲下来（速度 0）⇒ 1"));
-        check(depthFor(20, 2.0, 66.0) == 3,
-              QStringLiteral("⑮ 手翻 2 张/s ⇒ 1 + 2 张兜底 = 3"));
-        check(depthFor(20, 125.0, 66.0) == 11,
-              QStringLiteral("⑮ 0ms 双幅（125 张/s、66ms）= ceil(8.25)+2 ⇒ 11"));
-        check(depthFor(2, 125.0, 66.0) == 11,
-              QStringLiteral("⑮ 核数**不再夹深度**（并发由 inFlightLimit 管）"));
-        check(depthFor(1, 125.0, 66.0) == 2,
-              QStringLiteral("⑮ 单核兜底 ⇒ 2 张"));
-        check(depthFor(20, 62.5, 35.0) == 5,
-              QStringLiteral("⑮ 收藏库普通张（62.5 张/s、35ms）= ceil(2.19)+2 ⇒ 5"));
-        check(depthFor(20, 125.0, 2000.0) == 252,
-              QStringLiteral("⑮ 慢解码按公式给 252，实际由**字节预算**截"));
-        check(depthFor(20, 125.0, 0.0) == 1,
-              QStringLiteral("⑮ 没有耗时样本 ⇒ 1"));
-        check(depthFor(20, 2.0, 50.0) == 3,
-              QStringLiteral("⑮ 手翻很慢也留 2 张余量（原 1 张）"));
-
-        //   ★★ 窗口洪水（2026-12-09）：预算按**这批要派的条目**累计，不是"当前屏平均"。
-        const qint64 mb25 = 25LL * 1024 * 1024;
-        const qint64 mb160 = 160LL * 1024 * 1024;
-        const qint64 mb256 = 256LL * 1024 * 1024;
-        check(withinBudget(0, mb160, 0),
-              QStringLiteral("⑮ 第一张永远放行（单张再大也要能解）"));
-        check(withinBudget(0, mb160, 1, mb256),
-              QStringLiteral("⑮ 160MB 单张在 256MB 窗口里放得下"));
-        check(!withinBudget(mb160, mb160, 1, mb256),
-              QStringLiteral("⑮ 已有一张 160MB ⇒ 第二张放不进 256MB 窗口（洪水修复点）"));
-        //   ★ 显式给 1 GiB：预算本身按物理内存缩放（ram/8，夹 [128 MiB, 1 GiB]），
-        //     这里验的是"1 GiB 窗口放得下两张 160MB"，不该被跑测试的机器内存影响。
-        check(withinBudget(mb160, mb160, 1, 1024LL * 1024 * 1024),
-              QStringLiteral("⑮ 1GiB 预算 ⇒ 两张 160MB 放得下（播放时拉满）"));
-        check(withinBudget(0, mb25, 1, mb256),
-              QStringLiteral("⑮ 25MB 的图可以放到第二张"));
-        check(!withinBudget(240 * 1024 * 1024, mb25, 1, mb256),
-              QStringLiteral("⑮ 已用 240MB ⇒ 再放 25MB 超预算"));
-        check(withinBudget(240 * 1024 * 1024, 8 * 1024 * 1024, 1, mb256),
-              QStringLiteral("⑮ 已用 240MB ⇒ 8MB 仍放得下"));
     }
 
     // ══ ⑯ OSD：probe/EXIF 在**工作线程**读（GUI 线程 0 I/O）；快翻时降级 ══

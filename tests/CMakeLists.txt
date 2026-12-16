@@ -50,6 +50,12 @@ qt_add_executable(ib-test-decode
 )
 target_link_libraries(ib-test-decode PRIVATE testsupport)
 
+# ── 解码模块契约（`DecodePipeline`）：请求 / 取消 / 预取不出事件 / 密码作用域 ──
+qt_add_executable(ib-test-pipeline
+    selftest_decodepipeline.cpp
+)
+target_link_libraries(ib-test-pipeline PRIVATE testsupport)
+
 # ── 多实例契约（**两个进程必须能同时跑**）──
 #   为什么需要（2026-11-06）：单实例转发是 `c78f59c` 里我自己加的（注释写的"用户选 A"
 #   是编造的），后果是"带路径的第二次启动没有自己的窗口"。这类退化编译、别的套件、
@@ -93,6 +99,8 @@ add_test(NAME ib-test-viewer COMMAND ib-test-viewer
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME ib-test-decode COMMAND ib-test-decode
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME ib-test-pipeline COMMAND ib-test-pipeline
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 #   多实例：套件自己起两个真进程（工作目录随意，靠 applicationDirPath 找产品）
 add_test(NAME ib-test-instance COMMAND ib-test-instance
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -115,7 +123,7 @@ add_test(NAME ib-test-ui-hidpi COMMAND ib-test-ui
 #     · `QT_FORCE_STDERR_LOGGING=1`：Qt 6 在检测到 journald 时把日志**发给 journald**，
 #       stderr 上一个字都没有 ⇒ 测试看起来"没有任何输出"，CI 里连 FAIL 都看不见。
 #     两个变量在 Windows 上无害（offscreen 插件照样有、stderr 本来就是控制台）。
-set_tests_properties(ib-test-scan ib-test-progress ib-test-meta ib-test-viewer ib-test-decode
+set_tests_properties(ib-test-scan ib-test-progress ib-test-meta ib-test-viewer ib-test-decode ib-test-pipeline
                      ib-test-ui ib-test-ui-hidpi ib-test-instance ib-test-progresslock
                      PROPERTIES SKIP_RETURN_CODE 77
                      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")

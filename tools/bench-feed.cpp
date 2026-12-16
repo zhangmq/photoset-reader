@@ -105,9 +105,11 @@ Row runOne(const Sequence &seq, int L, bool doublePage, int wanted, int interval
     });
 
     vm.setPlaying(true);
-    //   页模式幻灯片由单发停留闹钟驱动；这里只泵事件循环，不再模拟显示器喂帧。
+    //   页模式幻灯片由单发停留闹钟驱动，但推进要等当前屏的呈现回执；
+    //   这里没有 QML 窗口，用 `framePresented()` 扮演显示器喂帧。
     while (clock.elapsed() < timeoutMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        vm.framePresented();
         if (gaps.size() >= wanted) break;
         if (!vm.playing()) break;              // 到头
         QThread::msleep(0);

@@ -103,11 +103,14 @@ Item {
         id: aboutDialog
     }
 
-    // ── 条漫自动滚动的帧回调：每呈现一帧叫一次 viewer ──
-    //   ★ 页模式幻灯片由单发停留闹钟推进，不依赖帧回调；只有条漫自动滚动需要每帧推进。
-    //   ★ 暂停时 running=false，不让渲染循环空转（省电）。
+    // ── 呈现回执：每呈现一帧叫一次 viewer ──
+    //   · 条漫播放：每帧都要推进自动滚动；
+    //   · 页模式：只在"屏幕已交出去、还没收到这一屏的呈现回执"时开一帧
+    //     （人工翻页 / 幻灯片挂钟都等这个回执），回执到后立即停，不让渲染循环空转。
     FrameAnimation {
-        running: ui.viewer !== null && ui.viewer.playing && ui.viewer.webtoon
+        running: ui.viewer !== null
+                 && ((ui.viewer.playing && ui.viewer.webtoon)
+                     || ui.viewer.presentationPending)
         onTriggered: ui.viewer.framePresented()
     }
     Rectangle {
