@@ -103,12 +103,11 @@ Item {
         id: aboutDialog
     }
 
-    // ── 显示时钟（2026-11-06 用户定）：每**呈现一帧**叫一次 viewer ──
-    //   ★ 幻灯片的换屏**只在这里发生**，且每帧最多换一屏 ⇒ 每一屏都至少被画出一帧，
-    //     0 ms 也不会"一帧跳两三页"。节奏 = 刷新率 × 间隔（`ViewerModel::framePresented()`）。
-    //   ★ 只在播放时 running：暂停时不让渲染循环空转（省电）。
+    // ── 条漫自动滚动的帧回调：每呈现一帧叫一次 viewer ──
+    //   ★ 页模式幻灯片由单发停留闹钟推进，不依赖帧回调；只有条漫自动滚动需要每帧推进。
+    //   ★ 暂停时 running=false，不让渲染循环空转（省电）。
     FrameAnimation {
-        running: ui.viewer !== null && ui.viewer.playing
+        running: ui.viewer !== null && ui.viewer.playing && ui.viewer.webtoon
         onTriggered: ui.viewer.framePresented()
     }
     Rectangle {

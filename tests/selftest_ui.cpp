@@ -389,7 +389,7 @@ int main(int argc, char *argv[])
                 [&] { return vm10() != nullptr && vm10()->totalPages() >= 3; }, 20000);
             check(ready, QStringLiteral("⑩ 夹具：来源就绪"));
             if (ready) {
-                vm10()->jump(1);
+                vm10()->jumpNow(1);
                 testsupport::waitFor([]{ return false; }, 400);
                 const QString fav = ui.effectiveFavoritesDir() + QLatin1Char('/')
                                     + progressfile::fileNameFor(progressfile::titleOf(dir), dir);
@@ -427,7 +427,7 @@ int main(int argc, char *argv[])
             const bool ready = testsupport::waitFor(
                 [&] { return vm11() != nullptr && vm11()->totalPages() >= 3; }, 20000);
             if (ready) {
-                vm11()->jump(1);                       // 收藏夹里那份记在"第 2 页"
+                vm11()->jumpNow(1);                     // 收藏夹里那份记在"第 2 页"
                 testsupport::waitFor([]{ return false; }, 400);
                 ui.saveProgressToFavorites(false);
 
@@ -565,7 +565,7 @@ int main(int argc, char *argv[])
             check(opened, QStringLiteral("⑧ 夹具：三张图打开成功"));
 
             if (opened) {
-                vm()->jump(2);                       // 走到第 3 页
+                vm()->jumpNow(2);                     // 走到第 3 页
                 testsupport::waitFor([&] { return vm()->currentPage() == 2; }, 3000);
                 const bool saved = ui.saveProgressToFavorites(false);
                 check(saved, QStringLiteral("⑧ 存进收藏夹"));

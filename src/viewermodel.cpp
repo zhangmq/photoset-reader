@@ -84,7 +84,7 @@ ViewerModel::ViewerModel(bool prefetchEnabled, bool downsampleOnLoad, SessionInh
                                    .arg(m_downsampleOnLoad ? QStringLiteral("on")
                                                            : QStringLiteral("off"));
     //   ★ 单发闹钟：只负责"到点叫醒"。**不是节拍器** —— 节奏由单调时钟算
-    //     （`到期 = 请求时刻 + 间隔`），所以默认精度够用（Qt 定时器只会晚到、不会早到）。
+    //     （`到期 = 图交给画面的时刻 + 间隔`），所以默认精度够用（Qt 定时器只会晚到、不会早到）。
     m_beat = new QTimer(this);
     m_beat->setSingleShot(true);
     m_beat->setTimerType(Qt::CoarseTimer);
@@ -557,11 +557,11 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_skipped  = 0;
     m_osdDetail.clear();             // OSD 的 probe/EXIF 结论按条目缓存，换来源必须清
     m_osdFast = false;
-    //   新来源 ⇒ 画面上还没有任何一屏：上屏数归零、回执不成立（屏由下面的 evaluateScreen 重新上）
+    //   新来源 ⇒ 画面上还没有任何一屏：旧屏的停留闹钟作废（屏由下面的 evaluateScreen 重新上）
+    cancelBeat();
     m_keyCount   = 0;
     m_shownItemA = -1;
     m_shownItemB = -1;
-    m_shownFrame = m_frameNo;
     m_shownAtMs  = nowMs();
     //   ★ 初始位置由上层在**装序列之前**给（`setStartPosition`）：恢复进度/从第 N 条开始
     //     都是"初始化时就在那儿"，不是装载完再跳一次（用户 2026-11-04）。
@@ -750,7 +750,8 @@ void ViewerModel::stepFolder(int delta)
 {
     if (!m_seq || m_seq->count() <= 0) { evaluateScreen(); return; }
     if (m_loop == Loop::Folder) { evaluateScreen(); return; }   // ★ 文件夹内循环：不许切文件夹
-    if (m_playing && !m_webtoon) return foldOrRun(Want::Folder, (delta > 0) ? +1 : -1);
+    //   当前屏还没结论 / 还没交给画面 ⇒ 这次推进丢掉（不折叠、不排队）
+    if (!m_webtoon && !screenSettled()) { evaluateScreen(); return; }
     int node = adjacentFolderNode(delta);
     if (node < 0) {
         if (m_loop == Loop::All) node = edgeFolderNode(delta);
@@ -776,20 +777,13 @@ void ViewerModel::setLoopMode(int mode)
     reconcile();
 }
 
-// ══ 幻灯片（规则见设计 13 §九·补·二）═══════════════════════════════════════
+// ══ 幻灯片 ════════════════════════════════════════════════════════════════
 //
-//   两种等待**必须分开**：
-//     · **等闹钟**：本屏已就位，停留计时中 —— 能响应；
-//     · **等缓存**：本屏还没上屏 —— 不能响应（进折叠器）。
-//   节奏：**最小停留从"上屏时刻"起算**（`m_shownAtMs`），闹钟按剩余时间单发一次；
-//     到点时若能力不够（下一屏没结论 / 还没有帧回执）⇒ 位置不动，等能力到位。
-//   折叠器 = **一个槽**：等缓存期间的进度事件按类型覆盖成一条最终意图，上屏那一刻执行一次。
-
-bool ViewerModel::waitingForCache() const
-{
-    if (!m_seq || m_seq->count() <= 0) return true;
-    return !screenSettled();            // 本屏还没结论（既没备好、也不是缺 / 等密码）
-}
+//   只有一个 `playing` 状态和一个单发停留闹钟：
+//     · 当前屏的图交给画面（updateDisplay 换屏）时才挂闹钟，到点推一屏；
+//     · 当前屏未就绪时压根没有闹钟；用户推进事件在等待期一律丢弃（不折叠、不排队、不存目标）；
+//     · 推进后下一屏图没就绪 ⇒ 画面保持上一屏，等它交给画面时再挂闹钟；
+//     · 不等待 Qt 渲染完成：图交给画面即算完成。
 
 void ViewerModel::cancelBeat()
 {
@@ -797,14 +791,15 @@ void ViewerModel::cancelBeat()
 }
 
 //   挂单发闹钟：**剩余 = 最小停留 − 这一屏已经停留的时间**。
-//   ★ 锚点是"上屏时刻"（`m_shownAtMs`）：慢页不吃停留、快页不早退；改间隔时只补差额。
-//   ★ `interval == 0`（无最小停留，纯设备速度）⇒ 不挂：0ms 定时器循环触发没有进度收益。
+//   ★ 锚点是"图交给画面的时刻"（`m_shownAtMs`）：慢页不吃停留、快页不早退；改间隔时只补差额。
+//   ★ 画面未就绪（当前屏还没交给画面）时压根不挂；`interval == 0` 时挂 0ms 单发。
 //   ★ 只在上屏那一刻 / 开播 / 改间隔三处调。刷新显示或每条解码结果调进来都会把停留后推
 //     （`updateDisplay()` 会被"已上屏同屏"的补图反复调到）——所以挂载点必须唯一。
 void ViewerModel::armBeat()
 {
     if (!m_beat) return;
-    if (!m_playing || m_intervalMs <= 0) { m_beat->stop(); return; }
+    const int cur = screenStart(m_pos);
+    if (!m_playing || m_cursor != cur || m_keyCount == 0) { m_beat->stop(); return; }
     const qint64 remain = qint64(m_intervalMs) - (nowMs() - m_shownAtMs);
     m_beat->start(remain > 0 ? int(remain) : 0);
 }
@@ -894,17 +889,15 @@ void ViewerModel::onStatTick()
                .arg(m_decodeMs, 0, 'f', 1).arg(m_decodePeakMs);
 }
 
-//   闹钟到点 = **最小停留满足**。这里不做判断，交给唯一的推进者。
-//   ★ 闹钟只负责"准时投递这个时刻"：帧回调属于显示层节奏（vsync / 合成器 / 渲染循环），
-//     拿它采样截止时刻会让停留时间依赖渲染节奏。
+//   闹钟到点 = **最小停留满足**。只调唯一的推进者。
 void ViewerModel::onBeat()
 {
     if (!m_playing) return;
     advanceSlideshow();
 }
 
-//   ★★ **显示时钟**：每呈现一帧调一次（QML 的 `FrameAnimation`）。
-//   帧号在这里 +1（唯一写点），推进交给 `advanceSlideshow()`（唯一推进者，与闹钟共用）。
+//   ★ **条漫自动滚动的帧回调**：QML 每呈现一帧调一次（`FrameAnimation`，只在条漫播放时运行）。
+//     页模式幻灯片的推进由单发停留闹钟驱动，不依赖这个回调。
 void ViewerModel::framePresented()
 {
     if (!m_playing) return;
@@ -943,85 +936,24 @@ void ViewerModel::framePresented()
             stopPlaying(tr("End reached · auto-scroll stopped"));
         return;
     }
-    ++m_frameNo;                        // 唯一帧号写点："已呈现过一帧"由它比较得出
-    advanceSlideshow();
 }
 
-//   幻灯片推进一屏：**唯一**位置推进者（帧回调与闹钟共用）。四条里任一成立就不动：
-//   ① 画面还没到目标屏 ⇒ 先让它上屏（就绪就画；整屏缺就跳屏）——本拍不动位置；
-//   ② 这一屏本帧才交给画布 ⇒ 还没被画过（`interval == 0` 的节拍就是这一条：每帧最多一屏）；
-//   ③ 最小停留未满足（锚点是**上屏时刻**：慢页不吃停留、快页不早退）。
-//   ★ **不检查下一屏有没有结论**：页模式是阻塞式 —— 位置可以先走、画面等图。
-//     "不跳图"由两条保证：只有**已上屏且呈现过一帧**的屏才会被离开；画面永远只画有结论的屏。
-//     加一道"下一屏必须有结论"会把手翻/幻灯片变成"先备好再走"，与阻塞语义相反。
+//   幻灯片推进一屏：单发停留闹钟到点后走这里。闹钟只在当前屏交给画面时挂，
+//   所以正常情况下这里看到的当前屏就是画面上那一屏；没就绪时不挂钟、也就到不了这里。
+//   推进后下一屏交给画面时，`evaluateScreen()` 会重新挂停留闹钟。
 void ViewerModel::advanceSlideshow()
 {
     if (!m_playing || m_webtoon) return;
     const int cur = screenStart(m_pos);
-    if (m_cursor != cur || m_keyCount == 0) { evaluateScreen(); return; }
-    if (m_shownFrame >= m_frameNo) return;
-    if (m_intervalMs > 0 && nowMs() - m_shownAtMs < qint64(m_intervalMs)) return;
+    if (m_cursor != cur || m_keyCount == 0) return;   // 兜底：没有已上屏的当前屏
     const int next = nextScreen(cur, +1);
     if (next < 0) { stopPlaying(tr("End reached · slideshow stopped")); return; }
-    requestScreen(next, +1);
-}
-
-//   上屏那一刻（**唯一调用点 = `evaluateScreen()` 里 `updateDisplay()` 返回"换了一屏"时**）：
-//   执行折叠器里那条最终意图（如果有）。闹钟由调用点按新屏挂好，这里不再挂。
-void ViewerModel::onScreenUp()
-{
-    if (!m_playing) return;
-    if (m_want == Want::None) return;   // 没有折叠的意图：闹钟已由调用点按新屏挂好
-    const Want w = m_want;
-    const int arg = m_wantArg;
-    m_want = Want::None;
-    m_wantArg = 0;
-    runWanted(w, arg, /*folded=*/true);
-}
-
-//   进度事件的统一入口（只在播放态调用）。
-void ViewerModel::foldOrRun(Want w, int arg)
-{
-    if (waitingForCache()) {            // 等缓存 ⇒ 折叠器（一个槽，后到覆盖先到）
-        m_want = w;
-        m_wantArg = arg;
-        return;
+    act(next, +1);
+    //   循环到同一屏（只有一屏时）没有换屏 ⇒ 重新起一段停留。
+    if (m_playing && next == cur && m_cursor == cur && m_keyCount > 0) {
+        m_shownAtMs = nowMs();
+        armBeat();
     }
-    //   等闹钟 ⇒ 立刻执行。换屏时由 `evaluateScreen()` 按新屏重挂闹钟；
-    //   没换屏（例如到头）⇒ 当前这一屏的停留计时不受影响（它量的是"这一屏显示了多久"）。
-    runWanted(w, arg, /*folded=*/false);
-}
-
-void ViewerModel::runWanted(Want w, int arg, bool folded)
-{
-    if (!m_seq || m_seq->count() <= 0) return;
-    switch (w) {
-    case Want::Step: {
-        const int next = nextScreen(screenStart(m_pos), arg);
-        if (next < 0) {                 // 到头：折起来的那一次给个瞬时提示
-            if (folded) emit notice(tr("End of list"));
-            return;
-        }
-        return requestScreen(next, arg);
-    }
-    case Want::Jump:
-        return requestScreen(qBound(0, arg, m_seq->count() - 1), 0);
-    case Want::Folder: {
-        const int node = adjacentFolderNode(arg);
-        if (node < 0) return;
-        const int target = m_seq->subtreeFirst(node);
-        if (target < 0) return;
-        return requestScreen(target, 0);
-    }
-    case Want::None:
-        return;
-    }
-}
-
-//   换屏 + 记下**请求时刻**（计时起点 = 这次"成为当前屏"的动作被请求的时刻）。
-void ViewerModel::requestScreen(int target, int stepDir)
-{
-    act(target, stepDir);               // 就位 ⇒ `evaluateScreen()`（上屏那一刻挂闹钟）
 }
 
 //   播放状态**唯一出口**：改完 `m_playing` 就调这里。
@@ -1037,8 +969,6 @@ void ViewerModel::stopPlaying(const QString &noticeText)
     if (!m_playing) return;
     m_playing = false;
     cancelBeat();
-    m_want = Want::None;
-    m_wantArg = 0;
     notifyPlayingChanged();
     if (!noticeText.isEmpty()) emit notice(noticeText);
 }
@@ -1063,8 +993,6 @@ void ViewerModel::setPlaying(bool on)
             return;
         }
         m_playing = true;
-        m_want = Want::None;
-        m_wantArg = 0;
         m_wtLastMs = 0;
         notifyPlayingChanged();
         return;
@@ -1075,13 +1003,9 @@ void ViewerModel::setPlaying(bool on)
         return;
     }
     m_playing = true;
-    m_want = Want::None;
-    m_wantArg = 0;
-    //   屏幕上这一屏算"已经呈现过一帧"，停留从开播这一刻起算。
-    //   若目标屏还没上屏（刚换过来 / 刚开播），上屏那一刻会重设时刻并重挂闹钟。
+    //   屏幕上这一屏已经有图（交给画面）⇒ 停留从开播这一刻起算；还没上屏则等上屏那一刻挂钟。
     if (m_cursor == screenStart(m_pos) && m_keyCount > 0) {
-        m_shownAtMs  = nowMs();
-        m_shownFrame = m_frameNo;
+        m_shownAtMs = nowMs();
         armBeat();
     }
     notifyPlayingChanged();
@@ -1092,7 +1016,7 @@ void ViewerModel::togglePlaying()
     setPlaying(!m_playing);
 }
 
-//   改间隔：**立即生效** —— 取消旧闹钟，按当时请求时刻用新间隔重算。
+//   改间隔：**立即生效** —— 按这一屏已经停留的时间用新间隔重算剩余。
 void ViewerModel::setIntervalMs(int ms)
 {
     const int want = qMax(app::kMinSlideshowIntervalMs, ms);
@@ -2307,8 +2231,9 @@ void ViewerModel::zoomToRatio(qreal ratio)
 // ══ 每个动作（stepPage / jump / 换版面）═════════════════════════════════════
 //   就三件：改位置 → 当场判 → 就位就上屏、没就位就派活再等。
 //   不做排队：一切走主线程正常的 Qt 事件逻辑，一次按键事件处理一次。
-//   翻页多这一条判断：**本屏还有位置没结论（既没备好、也不是坏）** ⇒ 这次按键作废——
-//   丢弃（不换屏、不算一次操作），不在之后补上屏。**坏算"有结论"** ⇒ 那时放行。
+//   翻页 / 跳转 / 切换文件夹都过这一条：**当前屏还有位置没结论（既没备好、也不是坏）**
+//   ⇒ 这次推进作废——丢弃（不换屏、不算一次操作），不在之后补上屏，
+//   播放态也不折叠、不排队。**坏算"有结论"** ⇒ 那时放行。
 //   ★ 这一条**当场算**，不看 `loading`：`loading` 只管界面浮层（等图片缓存时是假），
 //     拿它来挡按键会让等待期间全放行 ⇒ 一路跳着上屏（跳过一整串）。
 void ViewerModel::stepPage(int delta)
@@ -2323,11 +2248,8 @@ void ViewerModel::stepPage(int delta)
     }
     const int dir = (delta > 0) ? +1 : -1;
 
-    //   ★ 幻灯片：走"等闹钟 ⇒ 立刻执行 / 等缓存 ⇒ 进折叠器"（设计 13 §九·补·二 21–24）。
-    if (m_playing) return foldOrRun(Want::Step, dir);
-
-    //   ── 不播放：维持现状（本屏还没结论 ⇒ 这次按键丢掉）──
-    if (!screenSettled()) { evaluateScreen(); return; }   // 还没结论 ⇒ 这次按键丢掉
+    //   当前屏还没结论 / 还没交给画面 ⇒ 这次推进丢掉（播放态也一样：不折叠、不排队）
+    if (!screenSettled()) { evaluateScreen(); return; }
 
     const int start = screenStart(m_pos);
     const int next = nextScreen(start, dir);      // 到头 ⇒ -1（位置不动）
@@ -2342,11 +2264,19 @@ void ViewerModel::setStartPosition(int imageIndex)
 
 void ViewerModel::jump(int imageIndex)
 {
+    //   用户在当前屏还没结论 / 还没交给画面期间的跳转直接丢掉（不折叠、不排队）；
+    //   条漫没有"屏"，走自己的滚动路径。
+    if (!m_webtoon && !screenSettled()) { evaluateScreen(); return; }
+    jumpNow(imageIndex);
+}
+
+//   程序性跳转（打开指定条目 / 重扫恢复位置）：不是用户事件，不受等待期的丢弃门限制。
+void ViewerModel::jumpNow(int imageIndex)
+{
     if (!m_seq) { evaluateScreen(); return; }
-    if (m_webtoon) { webtoonSeek(imageIndex); return; }     // 条漫：滚到那一条的顶部
+    if (m_webtoon) { webtoonSeek(imageIndex); return; }
     const int n = m_seq->count();
     if (n <= 0) { evaluateScreen(); return; }
-    if (m_playing) return foldOrRun(Want::Jump, qBound(0, imageIndex, n - 1));
     act(qBound(0, imageIndex, n - 1), 0);     // 跳转 ⇒ 方向回前向
 }
 
@@ -2364,7 +2294,6 @@ void ViewerModel::setDoublePage(bool on)
     m_keyCount   = 0;
     m_shownItemA = -1;
     m_shownItemB = -1;
-    m_shownFrame = m_frameNo;
     evaluateScreen();
     reconcile();
 }
@@ -2372,7 +2301,10 @@ void ViewerModel::setDoublePage(bool on)
 //   `stepDir` = 这次是"换一屏"（±1）；0 = 跳转 / 换版面。
 void ViewerModel::act(int target, int stepDir)
 {
-    if (target != m_pos) {
+    const bool moved = (target != m_pos);
+    if (moved) {
+        //   离开当前屏 ⇒ 旧屏的停留闹钟作废；下一屏图交给画面时会重新挂。
+        cancelBeat();
         //   ★ 方向只看这一次动作：换屏取那一次的方向；跳转 / 换版面（`stepDir == 0`）回前向。
         if (stepDir != 0) {               // ★ 跳转 / 换版面（0）**不改方向**（用户 2026-12-11）
             m_dir = (stepDir > 0) ? +1 : -1;
@@ -2391,6 +2323,9 @@ void ViewerModel::act(int target, int stepDir)
     }
     evaluateScreen();
     reconcile();
+    //   用户动作（手动翻页 / 跳转 / 换文件夹）可能把位置落在当前已上屏的那一屏内，
+    //   也可能目标还没就绪；armBeat() 自己判断"当前屏是否已交给画面"。
+    if (m_playing && moved) armBeat();
 }
 
 // ══ 后台线：预取（`reconcile`）══════════════════════════════════════════════
@@ -3133,10 +3068,9 @@ void ViewerModel::evaluateScreen()
             return;
         }
         if (ready > 0) {                  // 全屏稳定且有图 ⇒ **一次**上屏
-            if (updateDisplay(start, items)) {   // 只有"换了一屏"才做这两件事
+            if (updateDisplay(start, items)) {   // 只有"换了一屏"才挂停留闹钟
                 ++m_statScreens;                 // 每秒体检：这一秒上新屏的屏数
                 armBeat();                       // 新屏的停留从这里起算
-                onScreenUp();                    // 折叠的用户意图（上屏那一刻执行一次）
             }
             return;
         }
@@ -3291,10 +3225,8 @@ bool ViewerModel::updateDisplay(int start, const QVector<int> &items)
     //   ★ 判据用 `screenChanged`（真的换了一屏），不用 `imageChanged`：同一屏里图晚到、
     //     或密码重试后换了图，不该把用户已经滚到的位置打回顶部（旧实现会）。
     if (screenChanged) {
-        //   画面上那一屏换了：记下**上屏时刻**与**帧号**（唯一写点）。
-        //   "每屏至少呈现过一帧"由 `m_shownFrame < m_frameNo` 比较得出，不需要回执字段。
-        m_shownAtMs  = nowMs();
-        m_shownFrame = m_frameNo;
+        //   画面上那一屏换了：记下**交给画面的时刻**（唯一写点；单发停留闹钟据此算剩余）。
+        m_shownAtMs = nowMs();
         if (!m_zoomLocked) applyFit();
         placePanForNewScreen();
         recalcTiles();

@@ -352,7 +352,7 @@ void UiModel::openPath(const QString &path, int index)
     //   ⇒ 先记下来，等条目够了再跳（见 onSequenceChanged）
     m_pendingJump = index;
     if (m_pendingJump >= 0 && m_src.vm && m_src.seq && m_src.seq->count() > m_pendingJump) {
-        m_src.vm->jump(m_pendingJump);
+        m_src.vm->jumpNow(m_pendingJump);
         m_pendingJump = -1;
     }
 }
@@ -432,7 +432,7 @@ void UiModel::onSequenceChanged()
     //   显式起始位置的延迟跳转：条目够了就跳一次；扫完了还没到 N 就放弃
     if (m_pendingJump >= 0 && m_src.vm && m_src.seq) {
         if (m_src.seq->count() > m_pendingJump) {
-            m_src.vm->jump(m_pendingJump);
+            m_src.vm->jumpNow(m_pendingJump);
             m_pendingJump = -1;
         } else if (m_src.seq->scanFinished()) {
             m_pendingJump = -1;
@@ -1294,7 +1294,7 @@ void UiModel::applyRescan()
     const int idx = m_rescanChain.isEmpty()
                         ? -1
                         : fresh->indexOfChain(m_rescanChain, m_rescanPage);
-    m_src.vm->jump(idx >= 0 ? idx : 0);
+    m_src.vm->jumpNow(idx >= 0 ? idx : 0);
     delete old;                            // 旧序列已不被 viewer 引用
     qCInfo(lcUi).noquote() << QStringLiteral("[ui] rescan finished, sequence replaced: %1 items, cursor %2")
                              .arg(fresh->count()).arg(qMax(0, idx));

@@ -133,11 +133,9 @@ PlayResult play(fetch::ViewerModel &vm, int timeoutMs)
     QElapsedTimer t;
     t.start();
     vm.setPlaying(true);
-    //   ★ 显示时钟：换屏只发生在 `framePresented()` 里（每帧最多一屏）⇒ 这里扮演显示器，
-    //     每转一轮喂一帧。不喂的话播放永远停在第一屏（这正是"每张都看到"的保证）。
+    //   页模式幻灯片由单发停留闹钟驱动；这里只泵事件循环。
     while (t.elapsed() < timeoutMs && !r.stopped) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-        vm.framePresented();
         QThread::msleep(0);
     }
     r.ms = t.elapsed();
@@ -209,11 +207,11 @@ int runViewerSelfTest(const QString &realDir)
         }
 
         // ══ ②b 最小停留：两屏之间的间隔 ≈ interval（锚点是**上屏时刻**）══
-        //   不依赖显示器：这里扮演显示器（每帧 `framePresented`），闹钟走真实事件循环。
+        //   闹钟走真实事件循环。
         {
             fetch::ViewerModel vm(true, true, nullptr);
             vm.setSequence(&sq);
-            vm.jump(0);
+            vm.jumpNow(0);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
                   QStringLiteral("②b 先等第一屏上屏"));
             vm.setIntervalMs(120);
@@ -223,7 +221,6 @@ int runViewerSelfTest(const QString &realDir)
             vm.setPlaying(true);
             while (t.elapsed() < 800 && vm.playing()) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-                vm.framePresented();
                 QThread::msleep(0);
             }
             vm.setPlaying(false);
@@ -250,7 +247,7 @@ int runViewerSelfTest(const QString &realDir)
                 fetch::ViewerModel vm(true, true, nullptr);
                 vm.setSequence(&sqB);
                 vm.setIntervalMs(0);
-                vm.jump(6);
+                vm.jumpNow(6);
                 const bool gotImage = waitUntil([&] { return !vm.imageA().isNull(); }, 5000);
                 check(gotImage, QStringLiteral("③ 截断图：显示出一张图（残图或占位图）"));
                 check(vm.cursor() == 6,
@@ -283,7 +280,7 @@ int runViewerSelfTest(const QString &realDir)
             fetch::ViewerModel vm(true, true, nullptr);
             vm.setSequence(&sqC);
             vm.setIntervalMs(0);
-            vm.jump(5);
+            vm.jumpNow(5);
             const bool moved = waitUntil([&] { return vm.cursor() == 6; }, 5000);
             check(moved, QStringLiteral("④ 缺：该屏自动跳过、落到下一屏（cursor=%1，期望 6）")
                              .arg(vm.cursor()));
@@ -1087,6 +1084,79 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑯ 补原图不改变倍率/几何（实际 %1）").arg(vm.zoom()));
     }
 
+    // ══ ⑲ 等待期不接受事件堆积：当前屏未就绪时，推进 / 跳转 / 切文件夹一律丢弃 ══
+    //   ★ 不做折叠器、不排队、不存待切目标；当前屏交给画面之后才接受下一次推进。
+    {
+        const QString rootG = tmp.filePath(QStringLiteral("gate"));
+        check(makeImages(rootG, 4), QStringLiteral("⑲ 夹具：4 张 PNG 写入成功"));
+        Sequence sqG;
+        const bool okG = scanAll(sqG, rootG);
+        check(okG && sqG.count() == 4,
+              QStringLiteral("⑲ 夹具：扫描到 4 条（实际 %1）").arg(sqG.count()));
+
+        //   不播放：当前屏还在解码时按键 / 跳转直接丢
+        {
+            fetch::ViewerModel vm(false, true, nullptr);   // 预取关：下一屏不会提前就绪
+            vm.setSequence(&sqG);
+            vm.stepPage(+1);
+            vm.jump(2);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲ 第一屏上屏"));
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲ 等待期的按键 / 跳转被丢弃（cursor=%1，期望 0）")
+                      .arg(vm.cursor()));
+
+            //   当前屏交给画面之后：接受一次推进；新当前位置未就绪时的后续事件仍丢弃
+            vm.stepPage(+1);
+            vm.jump(3);
+            const bool accepted = waitUntil([&] { return vm.cursor() == 1; }, 5000);
+            check(accepted,
+                  QStringLiteral("⑲ 上屏后接受推进（cursor=%1，期望 1）").arg(vm.cursor()));
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲ 新屏未就绪时的后续跳转被丢弃（cursor=%1，期望 1）")
+                      .arg(vm.cursor()));
+        }
+
+        //   播放态：等待期事件也不折叠（旧实现在上屏那一刻会执行一条最终意图）
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqG);
+            vm.setIntervalMs(100000);
+            vm.setPlaying(true);
+            vm.stepPage(+1);
+            vm.jump(2);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲ 播放态：第一屏上屏"));
+            waitUntil([] { return false; }, 100);        // 给旧折叠语义留出执行机会
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲ 播放态等待期不折叠（cursor=%1，期望 0）").arg(vm.cursor()));
+            vm.setPlaying(false);
+        }
+
+        //   切换文件夹同样在等待期丢弃
+        {
+            const QString rootH = tmp.filePath(QStringLiteral("gate-folder"));
+            QDir().mkpath(rootH + QStringLiteral("/a"));
+            QDir().mkpath(rootH + QStringLiteral("/b"));
+            for (const QString &sub : { QStringLiteral("a"), QStringLiteral("b") }) {
+                QImage img(QSize(300, 450), QImage::Format_RGB32);
+                img.fill(Qt::darkCyan);
+                img.save(QStringLiteral("%1/%2/p.png").arg(rootH, sub), "PNG");
+            }
+            Sequence sqH;
+            const bool okH = scanAll(sqH, rootH);
+            check(okH && sqH.count() == 2,
+                  QStringLiteral("⑲ 夹具：两个文件夹各一条（实际 %1）").arg(sqH.count()));
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqH);
+            vm.stepFolder(+1);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲ 文件夹夹具：第一屏上屏"));
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲ 等待期的切文件夹被丢弃（cursor=%1，期望 0）").arg(vm.cursor()));
+        }
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
@@ -1117,16 +1187,14 @@ int runViewerSelfTest(const QString &realDir)
                 const int half = 5000;
                 QElapsedTimer pump;
                 pump.start();
-                while (pump.elapsed() < half) {             // 前一半（每轮喂一帧）
+                while (pump.elapsed() < half) {             // 前一半
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-                    vm.framePresented();
                     QThread::msleep(0);
                 }
                 const int firstHalf = r.advanced;
                 pump.restart();
                 while (pump.elapsed() < half) {             // 后一半
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-                    vm.framePresented();
                     QThread::msleep(0);
                 }
                 r.ms = t.elapsed();
