@@ -391,6 +391,24 @@ Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const Imag
     return out;
 }
 
+ImagePlacement placementForTexture(const ImagePlacement &sourcePlacement,
+                                   const QSize &sourceSize, const QSize &textureSize)
+{
+    ImagePlacement out = sourcePlacement;
+    if (sourceSize.isEmpty() || textureSize.isEmpty() || sourceSize == textureSize)
+        return out;
+    const qreal rx = qreal(textureSize.width()) / qreal(sourceSize.width());
+    const qreal ry = qreal(textureSize.height()) / qreal(sourceSize.height());
+    out.srcRect = QRect(qRound(sourcePlacement.srcRect.x() * rx),
+                        qRound(sourcePlacement.srcRect.y() * ry),
+                        qMax(1, qRound(sourcePlacement.srcRect.width() * rx)),
+                        qMax(1, qRound(sourcePlacement.srcRect.height() * ry)))
+                      .intersected(QRect(QPoint(0, 0), textureSize));
+    //   源→设备 → 纹理→设备：除以"纹理/源"，不是乘。
+    out.scale = sourcePlacement.scale * qreal(sourceSize.width()) / qreal(textureSize.width());
+    return out;
+}
+
 // ── 条带计划（滚动缓冲的补边，见 gpuscale.h）────────────────────────────
 void sourceRowsForOutput(const QSize &src, const QSize &full, int j0, int j1,
                          int *bandY, int *bandH)

@@ -202,6 +202,14 @@ struct ImagePlacement {
 Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const ImagePlacement &im,
                    const Params &p);
 
+//   把"源几何口径"的 placement 换成"纹理口径"。
+//   纹理可能是降采样图：只改 srcRect / scale；
+//   full / off / dstRect 是模型算好的设备几何，保持不动。
+//   ★ scale 必须从"设备/源"换成"设备/纹理"（源→纹理会缩小），
+//     否则渲染侧的 srcPerDst 按源像素步进 ⇒ 采样越出纹理（黑）。
+ImagePlacement placementForTexture(const ImagePlacement &sourcePlacement,
+                                   const QSize &sourceSize, const QSize &textureSize);
+
 
 // ── 每趟的 uniform（**单一事实源**：产品管线与离屏自检都用这一个）──────────
 //   与 shader 的 std140 块一致：p0=(filter,axis,outN,inN) p1=(fscale,radius,encode,lobes)

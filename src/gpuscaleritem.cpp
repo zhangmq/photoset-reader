@@ -1345,15 +1345,7 @@ void GpuScalerItem::updatePlan()
             const QSize tex  = s.image.size();
             im.srcRect = s.srcRect;
             im.scale = s.scale;
-            if (!geom.isEmpty() && tex != geom) {
-                const qreal rx = qreal(tex.width()) / qreal(geom.width());
-                const qreal ry = qreal(tex.height()) / qreal(geom.height());
-                im.srcRect = QRect(qRound(s.srcRect.x() * rx), qRound(s.srcRect.y() * ry),
-                                   qMax(1, qRound(s.srcRect.width() * rx)),
-                                   qMax(1, qRound(s.srcRect.height() * ry)))
-                                 .intersected(QRect(QPoint(0, 0), tex));
-                im.scale = s.scale * rx;
-            }
+            im = gpuscale::placementForTexture(im, geom, tex);
             pl = gpuscale::makePlacementPlan(tex, vpPx, im, m_params);
         }
         m_surf << s;

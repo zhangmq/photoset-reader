@@ -1508,6 +1508,35 @@ int runViewerSelfTest(const QString &realDir)
                   .arg(seen.size()));
     }
 
+    // ══ ⑳ 降采样纹理 placement：scale 必须按"设备/纹理"换算 ══
+    //   4× 降采样时，旧换算会把 srcPerDst 放大 16×（采样越出纹理 ⇒ 黑）。
+    {
+        gpuscale::Params p;
+        const QSize sourceSize(2000, 1500);
+        const QSize textureSize(500, 375);
+        gpuscale::ImagePlacement base;
+        base.srcRect = QRect(0, 0, 2000, 1500);
+        base.dstRect = QRect(0, 0, 800, 600);
+        base.scale = 0.4;                    // 设备像素 / 源像素
+        base.full = QSize(800, 600);
+        base.off = QPoint(0, 0);
+        const gpuscale::ImagePlacement tex =
+            gpuscale::placementForTexture(base, sourceSize, textureSize);
+        check(tex.srcRect == QRect(0, 0, 500, 375),
+              QStringLiteral("⑳ srcRect 换算到纹理坐标（实际 %1x%2）")
+                  .arg(tex.srcRect.width()).arg(tex.srcRect.height()));
+        check(qAbs(tex.scale - 1.6) < 1e-9,
+              QStringLiteral("⑳ scale = 设备/纹理 = 1.6（实际 %1）").arg(tex.scale));
+        const gpuscale::ImagePlacement same =
+            gpuscale::placementForTexture(base, sourceSize, sourceSize);
+        check(qAbs(same.scale - 0.4) < 1e-9,
+              QStringLiteral("⑳ 纹理=源时 scale 不变（实际 %1）").arg(same.scale));
+        const gpuscale::Plan pl = gpuscale::makePlacementPlan(textureSize, QSize(800, 600), tex, p);
+        check(qAbs(double(pl.srcPerDstX) - 0.625) < 1e-5,
+              QStringLiteral("⑳ srcPerDst = 纹理/设备 = 0.625（实际 %1）")
+                  .arg(double(pl.srcPerDstX)));
+    }
+
     return check.finish();
 }
 
