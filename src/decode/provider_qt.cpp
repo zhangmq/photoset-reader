@@ -1,11 +1,248 @@
 #include "provider_qt.h"
 
 #include <QBuffer>
+#include <QFile>
 #include <QImageIOHandler>
 #include <QImageReader>
 
+#include <csetjmp>
+#include <cstdio>
+#include <cstring>
+
+#ifdef IB_HAVE_LIBJPEG
+#include <jpeglib.h>
+#endif
+#ifdef IB_HAVE_LIBPNG
+#include <png.h>
+#endif
+
 namespace decode {
 namespace {
+
+#ifdef IB_HAVE_LIBJPEG
+struct JpegErrorMgr {
+    jpeg_error_mgr pub;
+    jmp_buf jb;
+    char msg[JMSG_LENGTH_MAX];
+};
+
+void jpegErrorExit(j_common_ptr cinfo)
+{
+    auto *e = reinterpret_cast<JpegErrorMgr *>(cinfo->err);
+    (*cinfo->err->format_message)(cinfo, e->msg);
+    longjmp(e->jb, 1);
+}
+
+//   只收基线（单 scan）JPEG，且要求无 EXIF 方向、无 ICC（避免颜色/方向与整解路径
+//   不一致）。逐行交给 sink；不整图分配。
+bool streamJpeg(const QString &path, const QSize &expectedSize,
+                const Provider::StreamSink &sink, QString *why)
+{
+    const QByteArray encoded = QFile::encodeName(path);
+    FILE *fp = std::fopen(encoded.constData(), "rb");
+    if (!fp) {
+        if (why) *why = QStringLiteral("cannot open");
+        return false;
+    }
+    jpeg_decompress_struct cinfo{};
+    JpegErrorMgr jerr{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpegErrorExit;
+    bool created = false;
+    bool ok = false;
+    if (setjmp(jerr.jb)) {
+        //   libjpeg 长跳到这里；下面只做不抛异常的清理。
+        if (why) *why = QString::fromLocal8Bit(jerr.msg);
+        goto done;
+    }
+    jpeg_create_decompress(&cinfo);
+    created = true;
+    jpeg_stdio_src(&cinfo, fp);
+    jpeg_save_markers(&cinfo, JPEG_APP0 + 2, 0xFFFF);
+    jpeg_read_header(&cinfo, TRUE);
+    if (cinfo.image_width == 0 || cinfo.image_height == 0
+        || expectedSize.width() != int(cinfo.image_width)
+        || expectedSize.height() != int(cinfo.image_height)) {
+        if (why) *why = QStringLiteral("size mismatch");
+        goto done;
+    }
+    if (jpeg_has_multiple_scans(&cinfo)) {
+        if (why) *why = QStringLiteral("progressive/multi-scan unsupported");
+        goto done;
+    }
+    for (jpeg_saved_marker_ptr m = cinfo.marker_list; m; m = m->next) {
+        if (m->marker == JPEG_APP0 + 2 && m->data_length >= 12
+            && std::memcmp(m->data, "ICC_PROFILE\0", 12) == 0) {
+            if (why) *why = QStringLiteral("ICC profile needs color conversion");
+            goto done;
+        }
+    }
+    if (cinfo.jpeg_color_space != JCS_YCbCr && cinfo.jpeg_color_space != JCS_RGB
+        && cinfo.jpeg_color_space != JCS_GRAYSCALE) {
+        if (why) *why = QStringLiteral("unsupported JPEG color space");
+        goto done;
+    }
+    cinfo.out_color_space = JCS_RGB;
+    cinfo.scale_num = 1;
+    cinfo.scale_denom = 1;
+    jpeg_start_decompress(&cinfo);
+    {
+        const int w = int(cinfo.output_width);
+        const int h = int(cinfo.output_height);
+        constexpr int bandH = 64;
+        JSAMPARRAY rows = (*cinfo.mem->alloc_sarray)(
+            reinterpret_cast<j_common_ptr>(&cinfo), JPOOL_IMAGE,
+            JDIMENSION(w * 3), JDIMENSION(bandH));
+        while (cinfo.output_scanline < cinfo.output_height) {
+            const int y = int(cinfo.output_scanline);
+            const int want = qMin(bandH, h - y);
+            int got = 0;
+            //   部分 libjpeg 构建一次只吐 1 行（rec_outbuf_height=1），这里自己攒满一条带。
+            while (got < want) {
+                const JDIMENSION n =
+                    jpeg_read_scanlines(&cinfo, rows + got, JDIMENSION(want - got));
+                if (n == 0) break;
+                got += int(n);
+            }
+            if (got == 0) {
+                if (why) *why = QStringLiteral("truncated JPEG");
+                goto done;
+            }
+            QImage band(w, got, QImage::Format_RGBA8888);
+            for (int r = 0; r < got; ++r) {
+                const JSAMPLE *src = rows[r];
+                uchar *dst = band.scanLine(r);
+                for (int x = 0; x < w; ++x) {
+                    dst[x * 4 + 0] = src[x * 3 + 0];
+                    dst[x * 4 + 1] = src[x * 3 + 1];
+                    dst[x * 4 + 2] = src[x * 3 + 2];
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            if (!sink(y, got, band)) {
+                if (why) *why = QStringLiteral("sink stopped");
+                goto done;
+            }
+        }
+    }
+    ok = true;
+done:
+    if (created) jpeg_destroy_decompress(&cinfo);
+    std::fclose(fp);
+    return ok;
+}
+#endif
+
+#ifdef IB_HAVE_LIBPNG
+void pngErrorFn(png_structp png, png_const_charp)
+{
+    longjmp(png_jmpbuf(png), 1);
+}
+void pngWarnFn(png_structp, png_const_charp) {}
+
+//   非隔行、8-bit PNG；调色板/灰阶/透明由 libpng 展开成 RGBA8。带 iCCP 的图
+//   回退整解（不在这里做 ICC 变换）。
+bool streamPng(const QString &path, const QSize &expectedSize,
+               const Provider::StreamSink &sink, QString *why)
+{
+    const QByteArray encoded = QFile::encodeName(path);
+    FILE *fp = std::fopen(encoded.constData(), "rb");
+    if (!fp) {
+        if (why) *why = QStringLiteral("cannot open");
+        return false;
+    }
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr,
+                                             pngErrorFn, pngWarnFn);
+    png_infop info = nullptr;
+    bool ok = false;
+    if (!png) {
+        std::fclose(fp);
+        if (why) *why = QStringLiteral("png init failed");
+        return false;
+    }
+    info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, nullptr, nullptr);
+        std::fclose(fp);
+        if (why) *why = QStringLiteral("png info failed");
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        if (why) *why = QStringLiteral("PNG decode error");
+        goto done;
+    }
+    png_init_io(png, fp);
+    png_read_info(png, info);
+    {
+        const png_uint_32 w = png_get_image_width(png, info);
+        const png_uint_32 h = png_get_image_height(png, info);
+        const int bitDepth = png_get_bit_depth(png, info);
+        const int colorType = png_get_color_type(png, info);
+        if (w != png_uint_32(expectedSize.width()) || h != png_uint_32(expectedSize.height())) {
+            if (why) *why = QStringLiteral("size mismatch");
+            goto done;
+        }
+        if (png_get_interlace_type(png, info) != PNG_INTERLACE_NONE) {
+            if (why) *why = QStringLiteral("interlaced PNG unsupported");
+            goto done;
+        }
+        if (bitDepth != 8) {
+            if (why) *why = QStringLiteral("non-8-bit PNG unsupported");
+            goto done;
+        }
+        if (colorType != PNG_COLOR_TYPE_GRAY && colorType != PNG_COLOR_TYPE_RGB
+            && colorType != PNG_COLOR_TYPE_PALETTE && colorType != PNG_COLOR_TYPE_GRAY_ALPHA
+            && colorType != PNG_COLOR_TYPE_RGB_ALPHA) {
+            if (why) *why = QStringLiteral("unsupported PNG color type");
+            goto done;
+        }
+        png_charp iccName = nullptr;
+        int iccCompression = 0;
+        png_bytep iccProfile = nullptr;
+        png_uint_32 iccLen = 0;
+        if (png_get_iCCP(png, info, &iccName, &iccCompression, &iccProfile, &iccLen)) {
+            if (why) *why = QStringLiteral("iCCP needs color conversion");
+            goto done;
+        }
+        if (colorType == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+        if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+        if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA)
+            png_set_gray_to_rgb(png);
+        if (colorType == PNG_COLOR_TYPE_RGB || colorType == PNG_COLOR_TYPE_GRAY) {
+            if (!png_get_valid(png, info, PNG_INFO_tRNS))
+                png_set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
+        }
+        png_read_update_info(png, info);
+        if (png_get_channels(png, info) != 4 || png_get_bit_depth(png, info) != 8) {
+            if (why) *why = QStringLiteral("PNG did not expand to RGBA8");
+            goto done;
+        }
+        const int rowBytes = int(png_get_rowbytes(png, info));
+        if (rowBytes != int(w) * 4) {
+            if (why) *why = QStringLiteral("PNG row layout mismatch");
+            goto done;
+        }
+        constexpr int bandH = 64;
+        int y = 0;
+        while (y < int(h)) {
+            const int rows = qMin(bandH, int(h) - y);
+            QImage band(int(w), rows, QImage::Format_RGBA8888);
+            for (int r = 0; r < rows; ++r)
+                png_read_row(png, band.scanLine(r), nullptr);
+            if (!sink(y, rows, band)) {
+                if (why) *why = QStringLiteral("sink stopped");
+                goto done;
+            }
+            y += rows;
+        }
+    }
+    ok = true;
+done:
+    png_destroy_read_struct(&png, &info, nullptr);
+    std::fclose(fp);
+    return ok;
+}
+#endif
 
 class QtProvider final : public Provider
 {
@@ -99,6 +336,41 @@ public:
         const QImage img = r.read();
         if (img.isNull() && why) *why = r.errorString();
         return img;
+    }
+
+    //   ★ 超大图顺序流（P2）：只接磁盘路径上的基线 JPEG / 非隔行 8-bit PNG；
+    //     多页、EXIF 方向、渐进 JPEG、带 ICC 的图都返回 false，让调用方回退。
+    bool decodeStream(const Source &src, int page, const QSize &expectedSize,
+                      const StreamSink &sink, QString *why) override
+    {
+        if (!src.isDisk || page != 0) {
+            if (why) *why = QStringLiteral("stream needs disk page 0");
+            return false;
+        }
+        if (!expectedSize.isValid() || expectedSize.isEmpty()) {
+            if (why) *why = QStringLiteral("stream needs expected size");
+            return false;
+        }
+        QImageReader r(src.path);
+        if (!r.canRead()) {
+            if (why) *why = r.errorString();
+            return false;
+        }
+        if (r.transformation() != QImageIOHandler::TransformationNone) {
+            if (why) *why = QStringLiteral("EXIF orientation unsupported");
+            return false;
+        }
+        const QByteArray fmt = r.format().toLower();
+#ifdef IB_HAVE_LIBJPEG
+        if (fmt == "jpeg" || fmt == "jpg")
+            return streamJpeg(src.path, expectedSize, sink, why);
+#endif
+#ifdef IB_HAVE_LIBPNG
+        if (fmt == "png")
+            return streamPng(src.path, expectedSize, sink, why);
+#endif
+        if (why) *why = QStringLiteral("format has no sequential decoder");
+        return false;
     }
 
 private:

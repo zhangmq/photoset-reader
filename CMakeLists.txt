@@ -62,6 +62,10 @@ else()
     #   没装也照常编、照常看图 —— 顺带 Windows 包里可以彻底去掉 heif.dll（1.4 MB）。
 endif()
 find_package(ZLIB REQUIRED)
+#   超大图顺序流（P2）：基线 JPEG / PNG 逐行解码。缺开发库时只是流式不可用，
+#   现有 Qt 整解/降采样路径照常（不假装流式）。
+find_package(JPEG QUIET)
+find_package(PNG QUIET)
 
 # ══ 可选模块：Wayland idle-inhibit（播放期间别让屏幕睡）════════════════════════
 #   为什么是独立 .so + 运行时 dlopen：见 src/platform/waylandidleinhibit.h 的头注释
@@ -138,6 +142,9 @@ add_library(ibcore STATIC
     src/sevenzcheck.h
     src/decodepipeline.cpp
     src/decodepipeline.h
+    # ── 超大图 P2：顺序解码行带 → 进程内匿名临时行存储（随机矩形读）──
+    src/hugeimage_stream.cpp
+    src/hugeimage_stream.h
     src/viewermodel.cpp
     src/viewermodel.h
     # ── 应用唯一的全局 VM（`ui`）：三屏状态 / 设置 / UI 形态 / 适配与手势态 ──
@@ -246,6 +253,8 @@ target_link_libraries(ibcore PUBLIC
     ${LIBARCHIVE_LIBRARIES}
     ${LIBEXIF_LIBRARIES}
     ZLIB::ZLIB
+    ${JPEG_LIBRARIES}
+    ${PNG_LIBRARIES}
     LibLZMA::LibLZMA
     ${UNRAR_LIBRARY}
     #   WIC（Windows 系统编解码器）：windowscodecs = WIC 实现，ole32 = COM
@@ -256,9 +265,13 @@ target_link_libraries(ibcore PUBLIC
     #   gdk-pixbuf 的符号全部 dlopen（见 provider_gdk.cpp）⇒ 只需要 dl
     $<$<BOOL:${UNIX}>:${CMAKE_DL_LIBS}>)
 target_include_directories(ibcore PUBLIC ${LIBARCHIVE_INCLUDE_DIRS} ${LIBEXIF_INCLUDE_DIRS}
-                                        ${UNRAR_INCLUDE_DIR})
+                                        ${UNRAR_INCLUDE_DIR}
+                                        ${JPEG_INCLUDE_DIRS} ${PNG_INCLUDE_DIRS})
 #   `IB_HAVE_DBUS`：`uimodel.cpp` 的屏幕抑制只在有 QtDBus 的平台编译（Windows 没有）
 target_compile_definitions(ibcore PUBLIC $<$<BOOL:${UNIX}>:IB_HAVE_DBUS>)
+target_compile_definitions(ibcore PUBLIC
+    $<$<BOOL:${JPEG_FOUND}>:IB_HAVE_LIBJPEG>
+    $<$<BOOL:${PNG_FOUND}>:IB_HAVE_LIBPNG>)
 
 # ══ testsupport：测试脚手架**独立成库**（设计 14 §11）════════════════════════
 #   `check` / `waitFor` / `TempFixture` / `pipetest` / 套件入口 —— 只有**测试**该碰它，

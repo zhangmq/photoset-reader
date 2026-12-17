@@ -200,6 +200,33 @@ Result Capabilities::decode(const Source &src, int page, const QSize &target) co
     return out;
 }
 
+bool Capabilities::decodeStream(const Source &src, int page, const QSize &expectedSize,
+                                const Provider::StreamSink &sink, QString *why) const
+{
+    warnIfNotProbed();
+    QStringList errs;
+    bool started = false;
+    //   某个 provider 一旦开始产出行，失败后不能再让下一个 provider 接着写同一个 sink
+    //   （否则调用方会收到重复/乱序行）。只有"还没开始就说不支持"才允许链式回退。
+    const Provider::StreamSink guarded = [&](int y, int rows, const QImage &band) {
+        started = true;
+        return sink(y, rows, band);
+    };
+    for (Provider *p : m_providers) {
+        if (!p->available()) continue;
+        QString err;
+        if (p->decodeStream(src, page, expectedSize, guarded, &err))
+            return true;
+        if (!err.isEmpty()) errs << QStringLiteral("%1: %2").arg(p->name(), err);
+        if (started) {
+            if (why) *why = errs.join(QStringLiteral("; "));
+            return false;
+        }
+    }
+    if (why) *why = errs.join(QStringLiteral("; "));
+    return false;
+}
+
 //   不解码问尺寸：**第一个给出有效尺寸的就用**（与 decode 同一条链，只是问题不同）。
 //   ★ 扫描期要对每个文件调一次，所以这里必须便宜：provider 的实现只读头，不解像素。
 QSize Capabilities::querySize(const Source &src, int page) const

@@ -47,6 +47,10 @@ public:
     //   `target.valid()` ⇒ 先请求**原生按尺寸解码**（省内存，见 `Provider::decodeScaled`）；
     //   没有 provider 接（如 PNG）⇒ 自动退回整解链。**空 ⇒ 直接整解**。
     Result decode(const Source &src, int page = 0, const QSize &target = QSize()) const;
+    //   ★ 顺序整图流（见 Provider::decodeStream）。首个真正流式成功的 provider 即停；
+    //     都不支持/失败 ⇒ false，调用方回退现有路径。`expectedSize` 用显示坐标系。
+    bool decodeStream(const Source &src, int page, const QSize &expectedSize,
+                      const Provider::StreamSink &sink, QString *why) const;
     QSize  querySize(const Source &src, int page = 0) const;
     QImage thumbnail(const Source &src, const QSize &target, int page = 0) const;
 

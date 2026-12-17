@@ -6,6 +6,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
+
 // ══ 解码能力的统一接口（设计 `docs/design/decode-capability.md`）══════════════
 //   ★★ **本目录的文件里不出现任何格式名**。「谁能解什么」全部由 provider 在
 //      `probe()` 里**运行时问出来**：Qt 插件列表 / 系统编解码器枚举 / 外部程序探测。
@@ -46,6 +48,16 @@ struct Result {
 class Provider
 {
 public:
+    //   ★ 顺序整图流（2026-12-17，超大图 P2）：**不是区域解码**。
+    //     只对能真正逐行输出的格式实现（目前基线 JPEG / 非隔行 PNG）；
+    //     渐进 JPEG、带 EXIF 方向、带 ICC（需要色彩变换）等一律返回 false，
+    //     由调用方回退到现有整解/降采样路径。`expectedSize` 是**显示坐标系**
+    //     的完整尺寸（调用方已从 querySize/序列拿到）；provider 必须核对头部尺寸。
+    //     sink 收到的是一整条全宽 RGBA8888（straight alpha）band：y = 顶行，
+    //     band 只在回调期间有效；回调返回 false = 调用方要求停止。provider 在调用
+    //     sink 之前必须已确认几何/格式/内存可承受，不能把整图读入再假装流式。
+    using StreamSink = std::function<bool(int y, int rows, const QImage &band)>;
+
     virtual ~Provider() = default;
 
     virtual QString     name() const = 0;               // 稳定 id（进缓存键）
@@ -81,6 +93,10 @@ public:
     //     handler 支持 `ScaledSize`；JPEG 会走 libjpeg 的 DCT 缩放）。
     virtual QImage decodeScaled(const Source &src, int page, const QSize &target,
                                 QSize *originalSize, QString *why);
+
+    //   ★ 顺序整图流：见上。默认不支持；不返回半张图。
+    virtual bool decodeStream(const Source &src, int page, const QSize &expectedSize,
+                              const StreamSink &sink, QString *why);
 };
 
 }  // namespace decode

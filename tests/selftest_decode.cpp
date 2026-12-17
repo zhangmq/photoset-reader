@@ -4,6 +4,7 @@
 //     占位图的几何规则。三条都是"错了会直接看见（黑屏 / 列表说假话 / 占位大小离谱）"的东西。
 #include "decode/capabilities.h"
 #include "hugeimage.h"
+#include "hugeimage_stream.h"
 #include "imageread.h"
 #include "placeholder.h"
 
@@ -12,6 +13,10 @@
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
+#include <QImageWriter>
+
+#include <cstdlib>
+#include <cstring>
 
 namespace {
 
@@ -358,6 +363,228 @@ void testScaledDecode(testsupport::Check &check, const QString &dir)
     }
 }
 
+//   ⑧ 超大图顺序流（P2 provider）：只收能真正逐行输出的磁盘基线 JPEG / 8-bit PNG；
+//      band 连续覆盖整幅、格式/尺寸正确、与正常解码像素一致；sink 停止能中止；
+//      渐进 JPEG / 带方向 JPEG 必须返回 false（由调用方回退整解）。
+void testStreamDecode(testsupport::Check &check, const QString &dir)
+{
+    decode::Capabilities &caps = decode::Capabilities::instance();
+    const QSize sz(137, 180);
+    QImage src(sz, QImage::Format_RGBA8888);
+    for (int y = 0; y < sz.height(); ++y) {
+        for (int x = 0; x < sz.width(); ++x) {
+            src.setPixelColor(x, y, QColor((x * 7 + y * 3) % 256, (x * 13 + 17) % 256,
+                                           (y * 5 + 9) % 256, (x + y) % 256));
+        }
+    }
+    auto compare = [](const QImage &a, const QImage &b, double *meanAbs, int *maxAbs) {
+        if (a.size() != b.size()) { *meanAbs = 1e9; *maxAbs = 999; return; }
+        double sum = 0;
+        int mx = 0;
+        const int n = a.width() * a.height() * 4;
+        for (int y = 0; y < a.height(); ++y) {
+            const uchar *pa = a.constScanLine(y);
+            const uchar *pb = b.constScanLine(y);
+            for (int i = 0; i < a.width() * 4; ++i) {
+                const int d = abs(int(pa[i]) - int(pb[i]));
+                sum += d;
+                mx = qMax(mx, d);
+            }
+        }
+        *meanAbs = sum / qMax(1, n);
+        *maxAbs = mx;
+    };
+    auto run = [&](const QString &path, bool expectOk, const char *label,
+                   double meanTol, int maxTol) {
+        decode::Source s;
+        s.isDisk = true;
+        s.path = path;
+        const QSize expected = caps.querySize(s);
+        if (expectOk)
+            check(expected == sz, QStringLiteral("⑧ %1：querySize = 137x180（实际 %2x%3）")
+                                      .arg(QString::fromLatin1(label))
+                                      .arg(expected.width()).arg(expected.height()));
+        int last = 0, bands = 0;
+        bool shape = true;
+        QImage streamed(sz, QImage::Format_RGBA8888);
+        streamed.fill(Qt::transparent);
+        QString why;
+        const bool ok = caps.decodeStream(
+            s, 0, expected,
+            [&](int y, int rows, const QImage &band) {
+                if (y != last || rows <= 0 || y + rows > sz.height()
+                    || band.format() != QImage::Format_RGBA8888
+                    || band.size() != QSize(sz.width(), rows))
+                    shape = false;
+                if (!shape) return false;
+                for (int r = 0; r < rows; ++r)
+                    std::memcpy(streamed.scanLine(y + r), band.constScanLine(r),
+                                size_t(sz.width()) * 4);
+                last = y + rows;
+                ++bands;
+                return true;
+            },
+            &why);
+        if (!expectOk) {
+            check(!ok, QStringLiteral("⑧ %1：应回退（%2）")
+                           .arg(QString::fromLatin1(label))
+                           .arg(why.isEmpty() ? QStringLiteral("unsupported")
+                                              : why));
+            return;
+        }
+        if (!ok) {
+            qInfo().noquote() << QStringLiteral("[decodetest] 跳过⑧ %1：provider 不支持（%2）")
+                                     .arg(QString::fromLatin1(label)).arg(why);
+            return;
+        }
+        decode::Result normal = caps.decode(s, 0);
+        const QImage want = normal.image.convertToFormat(QImage::Format_RGBA8888);
+        double meanAbs = 0;
+        int maxAbs = 0;
+        compare(streamed, want, &meanAbs, &maxAbs);
+        check(last == sz.height() && bands >= 2,
+              QStringLiteral("⑧ %1：band 连续覆盖且至少 2 条（bands=%2, end=%3）")
+                  .arg(QString::fromLatin1(label)).arg(bands).arg(last));
+        check(shape, QStringLiteral("⑧ %1：每条 band 是全宽 RGBA8").arg(QString::fromLatin1(label)));
+        check(meanAbs <= meanTol && maxAbs <= maxTol,
+              QStringLiteral("⑧ %1：与正常解码一致（mean=%2, max=%3）")
+                  .arg(QString::fromLatin1(label))
+                  .arg(meanAbs, 0, 'f', 3).arg(maxAbs));
+
+        //   sink 要求停止 ⇒ provider 必须中止。
+        int calls = 0;
+        bool stopped = false;
+        const bool aborted = caps.decodeStream(
+            s, 0, expected,
+            [&](int, int, const QImage &) {
+                ++calls;
+                if (calls == 1) return true;
+                stopped = true;
+                return false;
+            },
+            nullptr);
+        check(!aborted && stopped,
+              QStringLiteral("⑧ %1：sink 返回 false 能中止流（calls=%2）")
+                  .arg(QString::fromLatin1(label)).arg(calls));
+    };
+
+#if defined(IB_HAVE_LIBJPEG)
+    {
+        const QString p = dir + QStringLiteral("/stream.jpg");
+        QImage rgb = src.convertToFormat(QImage::Format_RGB32);
+        check(rgb.save(p, "JPEG", 92), QStringLiteral("⑧ 夹具：基线 JPEG"));
+        run(p, true, "JPEG", 2.5, 24);
+    }
+    {
+        //   渐进 JPEG：不能真流式 ⇒ 必须回退。
+        const QString p = dir + QStringLiteral("/stream_progressive.jpg");
+        QImageWriter w(p, "jpeg");
+        w.setQuality(92);
+        w.setProgressiveScanWrite(true);
+        if (w.write(src.convertToFormat(QImage::Format_RGB32)))
+            run(p, false, "progressive JPEG", 0, 0);
+    }
+#endif
+#if defined(IB_HAVE_LIBPNG)
+    {
+        const QString p = dir + QStringLiteral("/stream.png");
+        check(src.save(p, "PNG"), QStringLiteral("⑧ 夹具：8-bit RGBA PNG"));
+        run(p, true, "PNG", 1.0, 8);
+    }
+#endif
+    {
+        //   带 EXIF 方向的 JPEG（测试里别处已经生成过）：流式不支持方向、必须回退。
+        const QString p = dir + QStringLiteral("/rotated.jpg");
+        if (QFile::exists(p)) run(p, false, "rotated JPEG", 0, 0);
+    }
+    if (!caps.suffixes().isEmpty()) {
+        //   明确不支持的格式：不能声称能流式。
+        const QString p = dir + QStringLiteral("/stream.bmp");
+        if (src.convertToFormat(QImage::Format_RGB32).save(p, "BMP")) {
+            decode::Source s;
+            s.isDisk = true;
+            s.path = p;
+            check(!caps.decodeStream(s, 0, sz, [](int, int, const QImage &) { return true; },
+                                     nullptr),
+                  QStringLiteral("⑧ BMP 不假装流式"));
+        }
+    }
+}
+
+//   ⑨ 超大图临时行存储：顺序 append、随机矩形读、未写行拒绝、销毁即删除。
+void testTempRowStore(testsupport::Check &check, const QString &dir)
+{
+    const QSize sz(37, 70);
+    QImage src(sz, QImage::Format_RGBA8888);
+    for (int y = 0; y < sz.height(); ++y) {
+        for (int x = 0; x < sz.width(); ++x) {
+            const int a = (x * 9 + y * 5) % 256;
+            src.setPixelColor(x, y, QColor((x * 3) % 256, (y * 7) % 256, (x + y) % 256, a));
+        }
+    }
+    QString why;
+    std::unique_ptr<hugeimage::TempRowStore> store =
+        hugeimage::TempRowStore::create(sz, &why, dir + QStringLiteral("/huge-store"));
+    if (!store) {
+        qInfo().noquote() << QStringLiteral("[decodetest] 跳过⑨：临时存储不可用（%1）").arg(why);
+        return;
+    }
+    check(store->size() == sz, QStringLiteral("⑨ 临时存储尺寸 37x70"));
+    check(store->totalBytes() == qint64(sz.width()) * sz.height() * 4,
+          QStringLiteral("⑨ totalBytes = 37×70×4"));
+    QImage tmp;
+    check(!store->readRect(QRect(0, 0, 4, 4), &tmp),
+          QStringLiteral("⑨ 还没写的行不能读"));
+
+    const int chunks[] = { 7, 20, 43 };
+    int y = 0;
+    bool appended = true;
+    for (int h : chunks) {
+        QImage band = src.copy(0, y, sz.width(), h);
+        if (band.format() != QImage::Format_RGBA8888) band = band.convertToFormat(QImage::Format_RGBA8888);
+        if (!store->appendRows(y, band, &why)) {
+            appended = false;
+            qInfo().noquote() << QStringLiteral("[decodetest] ⑨ append 失败：%1").arg(why);
+            break;
+        }
+        y += h;
+    }
+    check(appended && store->writtenRows() == sz.height() && store->complete(),
+          QStringLiteral("⑨ 顺序行带写满（written=%1, complete=%2）")
+              .arg(store->writtenRows()).arg(store->complete() ? 1 : 0));
+    check(!store->appendRows(0, src.copy(0, 0, sz.width(), 1), &why),
+          QStringLiteral("⑨ 写完后再从中间追加被拒绝"));
+
+    bool same = true;
+    const QRect rects[] = {
+        QRect(0, 0, sz.width(), sz.height()),
+        QRect(5, 10, 11, 13),
+        QRect(36, 69, 1, 1),
+        QRect(0, 35, sz.width(), 35),
+    };
+    for (const QRect &r : rects) {
+        QImage got;
+        if (!store->readRect(r, &got, &why)) {
+            same = false;
+            qInfo().noquote() << QStringLiteral("[decodetest] ⑨ readRect 失败：%1").arg(why);
+            continue;
+        }
+        if (got.size() != r.size() || got.format() != QImage::Format_RGBA8888) {
+            same = false;
+            continue;
+        }
+        for (int row = 0; row < r.height(); ++row) {
+            const uchar *a = src.constScanLine(r.y() + row) + r.x() * 4;
+            const uchar *b = got.constScanLine(row);
+            if (std::memcmp(a, b, size_t(r.width()) * 4) != 0) {
+                same = false;
+                break;
+            }
+        }
+    }
+    check(same, QStringLiteral("⑨ 随机矩形读与源 RGBA 逐字节一致"));
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -378,6 +605,8 @@ int main(int argc, char *argv[])
         testThreeStates(check, tmp.path());
         testHugeImagePlan(check);
         testScaledDecode(check, tmp.path());
+        testStreamDecode(check, tmp.path());
+        testTempRowStore(check, tmp.path());
 
         return check.finish();
     });

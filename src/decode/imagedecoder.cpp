@@ -40,4 +40,15 @@ QImage Provider::decodeScaled(const Source &src, int page, const QSize &target,
     return {};
 }
 
+bool Provider::decodeStream(const Source &src, int page, const QSize &expectedSize,
+                            const StreamSink &sink, QString *why)
+{
+    Q_UNUSED(src);
+    Q_UNUSED(page);
+    Q_UNUSED(expectedSize);
+    Q_UNUSED(sink);
+    if (why) *why = QStringLiteral("sequential stream unsupported");
+    return false;
+}
+
 }  // namespace decode
