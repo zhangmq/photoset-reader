@@ -64,11 +64,11 @@ Item {
         }
 
         //   ★ 2026-12-17（方案定稿）：分块渲染是用户可见开关，不做隐藏像素阈值。
-        //     首版只接管页模式；条漫仍走原 ring/条带路径。默认关，开 = 可见区域
-        //     按 tile 从整图解码结果裁出并上传（不改变解码结果/清晰度）。
+        //     页模式按 2D tile、条漫按"整列宽 × 源行"水平条带，共用源区域缓存/几何。
+        //     默认关，开 = 可见区域从整图解码结果裁出并上传（不改变解码结果/清晰度）。
         SettingsRow {
             label: qsTr("Tile rendering")
-            description: qsTr("Page mode: draw a page as visible tiles instead of one whole GPU texture, so no single texture exceeds the GPU limit. Quality is unchanged; off-screen tiles are evicted from a bounded cache")
+            description: qsTr("Draw a page as visible tiles, or a webtoon as visible column-width strips, instead of one whole GPU texture. No single texture exceeds the GPU limit, quality is unchanged, and off-screen tiles are evicted from a bounded cache")
             Switch {
                 checked: ui.settingsDraft.tileRender
                 onToggled: ui.settingsDraft.tileRender = !ui.settingsDraft.tileRender

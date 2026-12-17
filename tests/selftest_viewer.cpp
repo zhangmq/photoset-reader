@@ -1673,6 +1673,79 @@ int runViewerSelfTest(const QString &realDir)
         }
     }
 
+    // ══ ㉒ 条漫水平源条带：断行/覆盖/共享源块与整条 Plan 同采样 ══
+    {
+        gpuscale::Params p;                       // 默认 Lanczos 3
+        const QSize src(800, 1200), full(600, 6000);
+        const QSize target(800, 1800);            // ring：rows = 1800
+        const int itemDocTop = 200, colX = 100;
+        const gpuscale::Plan base = gpuscale::makeItemPlan(
+            src, full, colX, float(src.width()) / float(full.width()), target.height(), p);
+        const qint64 docA = 250, docB = 5500;
+        const QVector<gpuscale::WtStripGeom> specs = gpuscale::makeWtStripPlans(
+            base, target, itemDocTop, docA, docB, 512, 4096);
+        check(!specs.isEmpty(), QStringLiteral("㉒ 条带几何非空"));
+        qint64 cur = docA;
+        bool contiguous = true, shapeOk = true, centersOk = true, capOk = true;
+        const int rows = target.height();
+        for (const gpuscale::WtStripGeom &g : specs) {
+            if (g.docA != cur || g.docB <= g.docA) contiguous = false;
+            cur = g.docB;
+            const gpuscale::Plan &pl = g.plan;
+            const int slot = int(g.docA % rows);
+            const int len = int(g.docB - g.docA);
+            if (!pl.crop || pl.tile || pl.src != g.srcRect.size()
+                || pl.full != base.full || pl.dst != target
+                || pl.dstRect != QRect(-base.offX, slot, base.full.width(), len)
+                || g.srcRect.x() != 0 || g.srcRect.width() != src.width()
+                || !QRect(QPoint(0, 0), src).contains(g.srcRect)
+                || g.srcRect.height() > 512
+                || pl.offY != int(g.docA - itemDocTop) - slot
+                || g.slotA != slot)
+                shapeOk = false;
+            if (g.srcRect.height() > 512) capOk = false;
+            //   源条带必须覆盖这一块在整图 bounds 里会用到的全部抽头：
+            //   用整图 Plan 的边界公式取整段，再平移到 K 内；超出 K = 采样黑边。
+            const gpuscale::Plan ref = gpuscale::makeStripPlan(base, target, itemDocTop,
+                                                              g.docA, g.docB, g.slotA);
+            if (!ref.valid()) shapeOk = false;
+            const int samples[3] = {
+                slot,
+                slot + len / 2,
+                slot + len - 1,
+            };
+            for (int ty : samples) {
+                const double i = double(ty) + double(pl.offY);
+                const double cropC = (i + 0.5) * double(pl.srcPerDstY) - 0.5
+                                     + double(pl.srcShiftY) + double(pl.tileTexOrigin.y());
+                const double refC = (double(ty) + double(ref.offY) + 0.5)
+                                        * (ref.useAR ? double(src.height()) / double(full.height())
+                                                     : double(ref.srcPerDstY))
+                                    - 0.5;
+                if (qAbs(refC - cropC) > 2e-3)
+                    centersOk = false;
+            }
+            //   整图抽头边界（按 ref 的整图几何算）平移后必须全部落在源条带 K 内。
+            const QByteArray vb = gpuscale::tapBoundsBytes(
+                src.height(), full.height(), ref.offY, ref.dst.height(), p, !ref.useLinearize);
+            if (vb.size() != ref.dst.height() * 16)
+                shapeOk = false;
+            else {
+                const float *f = reinterpret_cast<const float *>(vb.constData());
+                for (int ty = slot; ty < slot + len; ++ty) {
+                    const int lo = int(f[ty * 4 + 0] + 0.5f);
+                    const int hi = int(f[ty * 4 + 1] + 0.5f);
+                    if (lo < g.srcRect.top() || hi > g.srcRect.bottom())
+                        shapeOk = false;
+                }
+            }
+        }
+        check(contiguous && cur == docB, QStringLiteral("㉒ 断行覆盖 [docA,docB) 无缺口/重叠"));
+        check(shapeOk, QStringLiteral("㉒ 每段是 crop Plan，dstRect/源条带/槽行一致"));
+        check(capOk, QStringLiteral("㉒ 源条带高度不超过 maxSourceRows"));
+        check(centersOk, QStringLiteral("㉒ 采样中心 = 整图 makeStripPlan 的中心"));
+    }
+
     return check.finish();
 }
 

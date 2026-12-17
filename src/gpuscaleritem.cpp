@@ -193,6 +193,7 @@ public:
     {
         //   先解除管线对 tile 源纹理的引用（外部纹理不归管线销毁）。
         for (gpuscale::Pipeline *p : m_pipes) p->clearSourceTexture();
+        for (gpuscale::Pipeline *p : m_wtPipes) p->clearSourceTexture();
         for (TileSrc &t : m_tilePool) {
             if (t.tex) { t.tex->destroy(); delete t.tex; t.tex = nullptr; }
         }
@@ -556,6 +557,11 @@ public:
         bool    placeholder = false;
         gpuscale::Plan plan;
         quint64 key = 0;
+        //   分块条带（m_tileRender）：源条带已经上传到共享 m_tilePool，下面三个
+        //   字段直接把那一块的纹理交给本条的 Pipeline。非分块路径为 0/空。
+        QRhiTexture *srcTex = nullptr;
+        QSize   srcSize;
+        quint64 srcKey = 0;
         bool    produced = false;
     };
 
@@ -934,6 +940,17 @@ public:
         m_wtWinH = winH;
         //   这一帧**实际用到**的条带管线（帧末据此释放没用到的；见函数尾）
         m_wtDrawPipes.clear();
+        //   分块开关对条漫也生效：条带源纹理走共享 tile 池。
+        //   切到分块时整条目源纹理不再需要；切回整条目时共享 tile 池不再需要。
+        if (m_tileRender) {
+            if (!m_wtTex.isEmpty()) {
+                for (gpuscale::Pipeline *p : m_wtPipes) p->clearSourceTexture();
+                for (WtTex &t : m_wtTex) releaseWtTex(t);
+                m_wtTex.clear();
+            }
+        } else if (!m_tilePool.isEmpty()) {
+            releaseTilePool();
+        }
 
         const app::WtSnapshot &snap = m_wtSnap;
         if (!snap.sequence || snap.sequence->items.isEmpty() || snap.colW <= 0) {
@@ -943,6 +960,8 @@ public:
             return;
         }
         const app::WtSequence &seq = *snap.sequence;
+        QSet<quint64> usedTileKeys;
+        const int maxTex = qMax(1, rhi()->resourceLimit(QRhi::TextureSizeMax));
         const int colW = qMax(1, snap.colW);
         const qreal G = qreal(colW) / qreal(qMax(1, seq.colWidth));
         const int colX = qRound((winW - colW) / 2.0);
@@ -1064,6 +1083,45 @@ public:
                         if (diag) dNoImg += b - a;
                         continue;
                     }
+                    const QSize full(colW, qMax(1, int(std::ceil(double(item.itemHeight) * G))));
+                    //   ★ 采样/条带按**纹理**像素：降采样图只是纹理小，条目几何不变。
+                    const QSize tex = px->image.size();
+                    const float srcPerDst = float(tex.width()) / float(colW);
+                    const gpuscale::Plan base = gpuscale::makeItemPlan(
+                        tex, full, colX, srcPerDst, winH, m_params);
+                    if (m_tileRender) {
+                        //   共享区域缓存：源行按固定块切（整列宽 × 源行），
+                        //   每块带核余量；几何/输出行换算仍在 gpuscale 一处。
+                        const QVector<gpuscale::WtStripGeom> geoms =
+                            gpuscale::makeWtStripPlans(base, ringSize, top, a, b,
+                                                       1024, maxTex);
+                        if (geoms.isEmpty()) {
+                            if (diag) dNoTex += b - a;
+                            continue;
+                        }
+                        for (const gpuscale::WtStripGeom &g : geoms) {
+                            bool created = false;
+                            TileSrc *ts = ensureTileSrc(px->image, px->image.cacheKey(),
+                                                        g.srcRect, rub, &created);
+                            if (!ts) {
+                                if (diag) dNoTex += g.docB - g.docA;
+                                continue;
+                            }
+                            usedTileKeys.insert(ts->key);
+                            WtStrip st;
+                            st.id = item.contentId;
+                            st.docA = g.docA;
+                            st.docB = g.docB;
+                            st.slotA = g.slotA;
+                            st.placeholder = false;
+                            st.plan = g.plan;
+                            st.srcTex = ts->tex;
+                            st.srcSize = g.srcRect.size();
+                            st.srcKey = ts->key;
+                            strips << st;
+                        }
+                        continue;
+                    }
                     bool created = false;
                     //   ★ 纹理按**解码图尺寸**分配/上传；几何（full/colX）仍是源坐标。
                     WtTex *t = ensureWtTex(item.contentId, px->image, px->image.size(), &created);
@@ -1071,12 +1129,6 @@ public:
                         if (diag) dNoTex += b - a;
                         continue;
                     }
-                    const QSize full(colW, qMax(1, int(std::ceil(double(item.itemHeight) * G))));
-                    //   ★ 采样/条带按**纹理**像素：降采样图只是纹理小，条目几何不变。
-                    const QSize tex = px->image.size();
-                    const float srcPerDst = float(tex.width()) / float(colW);
-                    const gpuscale::Plan base = gpuscale::makeItemPlan(
-                        tex, full, colX, srcPerDst, winH, m_params);
                     while (a < b) {
                         const int slotA = int(a % rows);
                         const int len = int(qMin<qint64>(b - a, rows - slotA));
@@ -1114,6 +1166,8 @@ public:
                     }
                 }
             }
+
+            if (m_tileRender) evictTilePool(usedTileKeys);
 
             //   清缺口（整宽透明）+ 占位 UBO 先进 rub（pass 外）
             if (!m_blit->prepareClear(cb, rub, m_wtRing.rp, m_wtRing.size, clearRects)) {
@@ -1159,9 +1213,23 @@ public:
             for (int i = 0; i < strips.size(); ++i) {
                 WtStrip &st = strips[i];
                 if (st.placeholder) continue;
-                WtTex *t = findWtTex(st.id);
-                if (!t || !t->tex) continue;
-                m_wtPipes[i]->setSourceTexture(t->tex, t->size, st.key);
+                QRhiTexture *srcTex = nullptr;
+                QSize srcSize;
+                quint64 srcKey = 0;
+                if (m_tileRender) {
+                    srcTex = st.srcTex;
+                    srcSize = st.srcSize;
+                    srcKey = st.srcKey;
+                } else {
+                    WtTex *t = findWtTex(st.id);
+                    if (t && t->tex) {
+                        srcTex = t->tex;
+                        srcSize = t->size;
+                        srcKey = st.key;
+                    }
+                }
+                if (!srcTex) continue;
+                m_wtPipes[i]->setSourceTexture(srcTex, srcSize, srcKey);
                 if (m_wtPipes[i]->prepare(cb, prepared == 0 ? pend : nullptr, st.plan,
                                           m_wtRing.rp)) {
                     if (prepared == 0) pend = nullptr;
@@ -1249,7 +1317,7 @@ public:
     //   ── 诊断（2026-12-11）：VRAM 账。只算**本进程创建的 QRhi 纹理**；
     //      不含驱动/合成器/QML 场景图。gpu= 有 GL_NVX 时是设备级 used/total（全 GPU）。
     struct VramUse {
-        qint64 src = 0, ring = 0, wtPipes = 0, pagePool = 0, pagePipes = 0, main = 0;
+        qint64 src = 0, ring = 0, wtPipes = 0, pagePool = 0, pagePipes = 0, tile = 0, main = 0;
     };
     VramUse vramUse() const
     {
@@ -1264,6 +1332,8 @@ public:
         for (const SrcEntry &e : m_srcPool)
             if (e.tex)
                 v.pagePool += qint64(e.size.width()) * e.size.height() * 4;
+        for (const TileSrc &t : m_tilePool)
+            if (t.tex) v.tile += t.bytes;
         for (const gpuscale::Pipeline *p : m_pipes)
             v.pagePipes += p->textureBytes();
         if (m_pipe)
@@ -1317,17 +1387,18 @@ public:
             const VramUse v = vramUse();
             const qint64 frameBytes = qint64(target.width()) * qint64(target.height()) * 4;
             const qint64 total = v.src + v.ring + v.wtPipes + v.pagePool + v.pagePipes
-                                 + v.main + frameBytes;
+                                 + v.tile + v.main + frameBytes;
             int gu = -1, gt = -1;
             const bool nv = nvXGpuMemoryMb(&gu, &gt);
             qCDebug(lcGpu).noquote()
                 << QStringLiteral("[gpu] mem: rss=%1MB vram≈%2MB (src=%3 ring=%4 wtPipes=%5 "
-                                  "pagePool=%6 pagePipes=%7 main=%8 frame=%9) gpu=%10")
+                                  "pagePool=%6 pagePipes=%7 tile=%8 main=%9 frame=%10) gpu=%11")
                        .arg(memstats::processRssBytes() / (1024 * 1024))
                        .arg(total / (1024 * 1024))
                        .arg(v.src / (1024 * 1024)).arg(v.ring / (1024 * 1024))
                        .arg(v.wtPipes / (1024 * 1024)).arg(v.pagePool / (1024 * 1024))
-                       .arg(v.pagePipes / (1024 * 1024)).arg(v.main / (1024 * 1024))
+                       .arg(v.pagePipes / (1024 * 1024)).arg(v.tile / (1024 * 1024))
+                       .arg(v.main / (1024 * 1024))
                        .arg(frameBytes / (1024 * 1024))
                        .arg(nv ? QStringLiteral("%1/%2MB").arg(gu).arg(gt)
                                : QStringLiteral("n/a"));

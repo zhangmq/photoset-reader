@@ -58,7 +58,8 @@ public:
 
     // ── 算法（**唯一**的画质参数；键串与 `gpuscale::algorithmKey()` 同源）──
     Q_PROPERTY(QString algorithm READ algorithm WRITE setAlgorithm NOTIFY paramsChanged)
-    //   分块渲染（2026-12-17）：页模式按可见 tile 上传/绘制；用户设置项。
+    //   分块渲染（2026-12-17）：页模式按 tile、条漫按水平源条带上传/绘制；
+    //   用户设置项（两模式都走共享源区域缓存）。
     Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY tileRenderChanged)
 
 public:

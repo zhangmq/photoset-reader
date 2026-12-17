@@ -82,7 +82,8 @@ void main()
     float axisSize = p3.y;
     //   p3.w = 2 × tile 目标原点行 + (是否 tile)；p4.w = 源采样平移
     const float targetFlags = p3.w;
-    const float originY = (axis == 1) ? floor(targetFlags * 0.5) : 0.0;
+    //   p3.w = 4 × 目标原点行 + crop(2) + tile(1)
+    const float originY = (axis == 1) ? floor(targetFlags * 0.25) : 0.0;
 
     // 沿轴的输出索引（+ 可见窗口起点 off）。
     //   ★ GL（isYUpInFramebuffer）上 QQuickRhiItem 合成时会镜像 UV，所以垂直趟要把索引翻过来，

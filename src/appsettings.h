@@ -148,8 +148,8 @@ struct AppSettings
     //     默认开：适应窗口的画质实测无损（整页 PSNR 44.5 dB / SSIM 0.998），
     //     关掉 = 只在"整解放不下"的超大图上降（安全兜底，永远在）。
     bool downsampleOnLoad() const { return m_downsampleOnLoad; }
-    //   ★ 2026-12-17：页模式分块渲染（可见 tile 上传/绘制）。用户可见开关，
-    //     默认关；不设隐藏像素阈值。后续阶段接入条漫与超预算临时分块。
+    //   ★ 2026-12-17：分块渲染（页模式 2D tile + 条漫整列宽水平条带）。
+    //     用户可见开关，默认关；不设隐藏像素阈值。超预算超大图临时分块还未接入。
     bool tileRender() const { return m_tileRender; }
     //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
     //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），

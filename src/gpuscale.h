@@ -144,8 +144,14 @@ struct Plan {
     //   `tileBaseSrc / tileBaseFull / tileOutOrigin / tileTexOrigin` 只用于
     //   CPU 抽头边界：按**整图**的 `(src/full)` 在整图输出坐标里算，再减去
     //   tile 的源原点。采样坐标由 `srcShift` 平移到 tile 纹理内。
-    //   非 tile 计划这些字段保持空/零，行为与以前逐字一致。
+    //   非 tile/crop 计划这些字段保持空/零，行为与以前逐字一致。
     bool  tile = false;
+    //   ── 源裁剪（crop，2026-12-17；条漫水平源条带）──────────────────────
+    //   与 tile 用同一套 `tileBaseSrc/Full`、`tileOutOrigin`、`tileTexOrigin`、
+    //   `srcShift` 和抽头边界/采样平移，但**不**改变目标坐标/翻转原点：
+    //   条漫仍以整个 ring 为目标、按 `dstRect` 画到环里自己的行带。
+    //   `src` 是裁剪后的源条带；`full/dst/offX/offY` 保持整条目的几何。
+    bool  crop = false;
     QSize tileBaseSrc;
     QSize tileBaseFull;
     QPoint tileOutOrigin;            // 本 tile 的 (0,0) 在整图输出里的坐标
@@ -245,6 +251,22 @@ struct TileSpec {
 QVector<TileSpec> makeTilePlans(const Plan &whole, const QSize &targetSize,
                                 int maxTextureSize);
 
+//   ── 条漫水平源条带（2026-12-17）────────────────────────────────────────
+//   输入 `base` = makeItemPlan(整图纹理, 整幅, 列左边界, exact 比例, …)。
+//   按**列宽 × 源行**切源纹理（每块 ≤1024 源行、宽度 = 整列宽），输出仍映射到
+//   `targetSize`（ring）里 `dstRect` 指定的环行。每条的输出行/环行/源行换算与
+//   `makeStripPlan` 同口径；调用方只需上传 `srcRect`、按 `plan` 画。
+//   `docA..docB` 是文档行；返回的每段都落在同一个 ring 行区间内。
+struct WtStripGeom {
+    Plan   plan;
+    QRect  srcRect;                  // 源条带（x = 0, 宽 = 整图纹理宽；y 为源行）
+    qint64 docA = 0, docB = 0;       // 文档行（供 drawn 记账）
+    int    slotA = 0;                // docA 在 ring 里的槽行
+};
+QVector<WtStripGeom> makeWtStripPlans(const Plan &base, const QSize &targetSize,
+                                      qint64 itemDocTop, qint64 docA, qint64 docB,
+                                      int maxSourceRows, int maxTextureSize);
+
 //   把"源几何口径"的 placement 换成"纹理口径"。
 //   纹理可能是降采样图：只改 srcRect / scale；
 //   full / off / dstRect 是模型算好的设备几何，保持不动。
@@ -279,8 +301,8 @@ struct PassUniforms {
     //   像素完美通路（不线性化）直接采样源纹理 ⇒ `rowOff = bandY, texN = 源高`。
     float ratio = 0;                 // 源像素/输出像素（精确值；0 = 退回 inN/outN）
     //   ★ 分块扩展（2026-12-17）：复用 p3.w / p4.w，旧值本来就是 0。
-    //     p3.w = 2×目标原点行 + (是否 tile)；p4.w = 源采样平移（当前轴）。
-    //     非 tile 时为 0 ⇒ 旧行为逐字不变。
+    //     p3.w = 4×目标原点行 + 2×(是否 crop) + (是否 tile)；p4.w = 源采样平移（当前轴）。
+    //     非 tile/crop 时为 0 ⇒ 旧行为逐字不变。
     float targetFlags = 0, srcShift = 0;
     float rowOff = 0, rowSpan = 1, texN = 1;
     //   ★ p5 = **目标矩形**（归一化到渲染目标：x0,y0,x1,y1）。顶点 shader 用它把四边形
@@ -475,13 +497,15 @@ private:
         int filterIdx = 0, lobes = 3;
         bool nearest = false;
         bool tile = false;
+        bool crop = false;
         QSize baseSrc, baseFull;
         QPoint outOrigin, texOrigin;
         bool operator==(const BoundsKey &o) const
         {
             return src == o.src && full == o.full && dst == o.dst && offX == o.offX && offY == o.offY
                    && filterIdx == o.filterIdx && lobes == o.lobes && nearest == o.nearest
-                   && tile == o.tile && baseSrc == o.baseSrc && baseFull == o.baseFull
+                   && tile == o.tile && crop == o.crop
+                   && baseSrc == o.baseSrc && baseFull == o.baseFull
                    && outOrigin == o.outOrigin && texOrigin == o.texOrigin;
         }
     };
@@ -507,6 +531,7 @@ private:
         float mB = 0, mC = 0, antiring = 0;
         bool ar = false, lin = true;
         bool tile = false;
+        bool crop = false;
         QSize baseSrc, baseFull;
         QPoint outOrigin, texOrigin;
         float srcPerDstX = 0, srcShiftX = 0;
@@ -517,7 +542,8 @@ private:
                    && bandY == o.bandY && bandH == o.bandH
                    && offX == o.offX && filterIdx == o.filterIdx && lobes == o.lobes
                    && mB == o.mB && mC == o.mC && antiring == o.antiring && ar == o.ar
-                   && lin == o.lin && tile == o.tile && baseSrc == o.baseSrc
+                   && lin == o.lin && tile == o.tile && crop == o.crop
+                   && baseSrc == o.baseSrc
                    && baseFull == o.baseFull && outOrigin == o.outOrigin
                    && texOrigin == o.texOrigin && srcPerDstX == o.srcPerDstX
                    && srcShiftX == o.srcShiftX;
