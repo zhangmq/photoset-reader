@@ -105,7 +105,7 @@ public:
         spawnWorkerLocked();
     }
 
-    //   基准 / 实验用：允许预取额外占 1 个 worker（默认关；不进设置/QML）。
+    //   允许预取额外占 1 个 worker（默认开；不进设置/QML）。
     void setExtraPrefetchWorker(bool on)
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -402,7 +402,7 @@ private:
     //   ★ 需求下降只降低这个上限，不销毁 worker：线程退出后 glibc 为它分配的
     //     malloc arena 不会还回系统；反复建/退会把 RSS 推到 GB 级（2026-12-17 实测
     //     91 个 64MiB 对齐 arena ≈4.5GiB）。预取不单独增线程，上限里的 1 允许
-    //     没有活跃请求时仍有一个 worker 跑预取。
+    //     没有活跃请求时仍有一个 worker 跑预取；预取可额外多占 1 个（2026-12-17）。
     int workLimitLocked() const
     {
         const int active = activeJobCountLocked();
@@ -411,8 +411,8 @@ private:
         return limit;
     }
 
-    //   默认只有活跃请求能增 worker；实验开关打开后，预取也能在活跃请求之外
-    //   多占 1 个 worker（上限仍由 workLimit / m_maxWorkers 管）。
+    //   预取也能在活跃请求之外多占 1 个 worker（上限仍由 workLimit / m_maxWorkers 管）；
+    //   setExtraPrefetchWorker(false) 可退回「只有活跃请求能增 worker」。
     bool maySpawnForLocked(const Work &job) const
     {
         return (m_extraPrefetchWorker || !job.prefetch)
@@ -573,7 +573,7 @@ private:
     quint64 m_nextWorkId = 0;
     quint64 m_nextSeq = 0;
     int m_maxWorkers = 1;
-    bool m_extraPrefetchWorker = false;
+    bool m_extraPrefetchWorker = true;
     std::function<void(Completion)> m_deliver;
 };
 
@@ -1383,7 +1383,7 @@ struct DecodePipeline::Impl {
         rebuildPrefetchPlan();
     }
 
-    void setExtraPrefetchWorkerForBenchmark(bool on)
+    void setExtraPrefetchWorker(bool on)
     {
         if (core) core->setExtraPrefetchWorker(on);
     }
@@ -1460,9 +1460,9 @@ void DecodePipeline::setPrefetchTargetResolver(std::function<QSize(int)> resolve
     m_impl->setPrefetchTargetResolver(std::move(resolve));
 }
 
-void DecodePipeline::setExtraPrefetchWorkerForBenchmark(bool on)
+void DecodePipeline::setExtraPrefetchWorker(bool on)
 {
-    m_impl->setExtraPrefetchWorkerForBenchmark(on);
+    m_impl->setExtraPrefetchWorker(on);
 }
 
 QString DecodePipeline::passwordScopeKey(quint64 passwordRequestId) const

@@ -3,8 +3,8 @@
 //   对两个场景的吞吐影响：
 //     · heavy：8 张 8K 级 JPEG（横/竖交替，目标 1/2 或 1/4，模拟 8K 图集自动播放）
 //     · light：40 张 6.4MP 级 JPEG（整解，模拟轻图集 0ms 高速切换）
-//   同一批合成素材、同一视口、同一 60Hz 回执节拍；每轮用 fresh setSequence 清缓存，
-//   两种策略 ABBA 交错。不改产品默认开关，仅调用 ViewerModel 的基准开关。
+//   同一批素材、同一视口、同一 60Hz 回执节拍；每轮用 fresh setSequence 清缓存，
+//   两种策略 ABBA 交错。产品默认已开预取额外 worker；本工具显式按 policy 开关。
 //   用法：ib-bench-workers --fixtures <cache-dir> [--rounds 4] [--fps 60]
 //         ib-bench-workers --fixtures <cache-dir> --generate-only
 //   素材放在 --fixtures 指定目录（不进 /tmp；测试完自行删）。
@@ -159,7 +159,7 @@ RoundResult runRound(fetch::ViewerModel &vm, const Sequence &seq, int policy, in
     RoundResult r;
     r.policy = policy;
     vm.setPlaying(false);
-    vm.setExtraPrefetchWorkerForBenchmark(policy == 2);
+    vm.setExtraPrefetchWorker(policy == 2);
     vm.setSequence(&seq);
     vm.setIntervalMs(0);
 

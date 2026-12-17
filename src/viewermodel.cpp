@@ -1830,9 +1830,9 @@ int ViewerModel::inFlightCount() const
     return m_pipe ? m_pipe->inFlightCount() : 0;
 }
 
-void ViewerModel::setExtraPrefetchWorkerForBenchmark(bool on)
+void ViewerModel::setExtraPrefetchWorker(bool on)
 {
-    if (m_pipe) m_pipe->setExtraPrefetchWorkerForBenchmark(on);
+    if (m_pipe) m_pipe->setExtraPrefetchWorker(on);
 }
 
 // ══ 时间轴悬停预览（用户 2026-11-03 / 2026-11-06 定稿）══════════════════════════

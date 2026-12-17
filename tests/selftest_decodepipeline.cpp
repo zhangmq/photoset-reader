@@ -30,6 +30,31 @@ bool makeSet(const QString &dir, const QSize &size = QSize(40, 60))
     return true;
 }
 
+//   噪声内容：避免纯色 JPEG 解码太快，用于需要稳定占住 worker 的测试。
+bool makeNoiseSet(const QString &dir, int count, const QSize &size)
+{
+    if (!QDir().mkpath(dir)) return false;
+    for (int i = 0; i < count; ++i) {
+        QImage img(size, QImage::Format_RGB32);
+        if (img.isNull()) return false;
+        for (int y = 0; y < size.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            quint32 rng = quint32(0x13579bdfu + i * 7919u + y * 104729u);
+            for (int x = 0; x < size.width(); ++x) {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                line[x] = qRgb(int(rng & 255u),
+                               int((rng >> 8) & 255u),
+                               int((rng >> 16) & 255u));
+            }
+        }
+        if (!img.save(QStringLiteral("%1/n%2.jpg").arg(dir).arg(i), "JPEG", 90))
+            return false;
+    }
+    return true;
+}
+
 bool scanAll(Sequence &sq, const QString &root)
 {
     sq.startScan(root, 5, false);
@@ -391,6 +416,7 @@ int runPipelineSelfTest()
 
         {
             fetch::DecodePipeline pipe;
+            pipe.setExtraPrefetchWorker(false);
             pipe.setPrefetchTargetResolver([](int) { return QSize(320, 240); });
             Recorder rec;
             connectRecorder(pipe, rec);
@@ -400,22 +426,31 @@ int runPipelineSelfTest()
                 return rec.states.value(0).size() > 0 && pipe.inFlightCount() == 0;
             }, 20000);
             check(done && pipe.workerCount() == 1,
-                  QStringLiteral("③ 只有当前请求与预取时 worker 仍为 1（实际 %1）")
+                  QStringLiteral("③ 关掉预取额外 worker 时仍只有 1 个（实际 %1）")
                       .arg(pipe.workerCount()));
         }
 
         if (maxWorkers > 1) {
-            fetch::DecodePipeline pipe;
+            //   用两张 4000x3000 的噪声 JPEG 把 worker1 的全尺寸解码占住，
+            //   避免「图太小、活跃请求先完成，于是预取落到空闲 worker」的时序
+            //   把测试变 flaky。
+            const QString bigRoot = tmp.filePath(QStringLiteral("extra-worker"));
+            check(makeNoiseSet(bigRoot, 2, QSize(4000, 3000)),
+                  QStringLiteral("③b 夹具：2 张 4000x3000 噪声 JPEG"));
+            Sequence bigSq;
+            const bool scanned = scanAll(bigSq, bigRoot);
+            check(scanned && bigSq.count() == 2,
+                  QStringLiteral("③b 扫描到 2 条（实际 %1）").arg(bigSq.count()));
+            fetch::DecodePipeline pipe;         // 默认开：预取可额外占 1 个 worker
             pipe.setPrefetchTargetResolver([](int) { return QSize(320, 240); });
             Recorder rec;
             connectRecorder(pipe, rec);
-            pipe.setSequence(&sq);
-            pipe.setExtraPrefetchWorkerForBenchmark(true);
-            pipe.request(0, QSize(1600, 1200));
+            pipe.setSequence(&bigSq);
+            pipe.request(0, QSize(4000, 3000));
             const bool grew = testsupport::waitFor([&] {
                 return pipe.workerCount() >= 2;
             }, 10000);
-            check(grew, QStringLiteral("③b 实验开关：预取可额外增 1 个 worker（实际 %1）")
+            check(grew, QStringLiteral("③b 默认允许预取额外增 1 个 worker（实际 %1）")
                              .arg(pipe.workerCount()));
             testsupport::waitFor([&] {
                 return rec.states.value(0).size() > 0 && pipe.inFlightCount() == 0;
