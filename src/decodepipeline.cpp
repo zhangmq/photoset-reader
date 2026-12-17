@@ -41,6 +41,19 @@ constexpr double kDemandIdleResetMs = 1500.0;
 constexpr int kMaxDemandRatePerS = 100;
 constexpr int kJumpItemThreshold = 8;
 
+//   worker 预算反馈控制（2026-12-17）：每 250ms 看一次实测吞吐/延迟/预取队列；
+//   只在“所有已允许 worker 都忙、还有预取排队、延迟需求也顶到当前并发”时
+//   试探性加 1 个，观察 1.5s 吞吐增益后保留或退回；队列空/无需求持续一段时间
+//   再慢慢回收。硬上限仍由性能核数与预取窗口给出，不按机器型号写死。
+constexpr int kWorkerBudgetTickMs = 250;
+constexpr qint64 kWorkerBudgetWindowMs = 1500;
+constexpr qint64 kWorkerBudgetWarmupMs = kWorkerBudgetWindowMs;
+constexpr qint64 kWorkerBudgetProbeMs = kWorkerBudgetWindowMs;
+constexpr qint64 kWorkerBudgetShrinkMs = 1800;
+constexpr double kWorkerBudgetGainFrac = 0.05;
+constexpr double kWorkerBudgetGainAbs = 0.05;      // 张/秒；很小也要求有点绝对增益
+constexpr double kWorkerBudgetCeilingRateFactor = 1.5;
+
 struct Work {
     enum class State { Unread, Reading, ReadReady, Decoding, Done };
 
@@ -79,6 +92,15 @@ struct PrefetchSpec {
     int priority = 1000;
 };
 
+struct PoolStats {
+    int workers = 0;
+    int maxWorkers = 1;
+    int busyWorkers = 0;
+    int activeJobs = 0;
+    int prefetchQueued = 0;
+    int prefetchDecoding = 0;
+};
+
 bool sameLocation(const imageread::Location &a, const imageread::Location &b)
 {
     return a.diskPath == b.diskPath && a.members == b.members && a.page == b.page
@@ -91,10 +113,10 @@ class Core : public std::enable_shared_from_this<Core>
 public:
     Core(std::function<void(Completion)> deliver, int maxWorkers)
         : m_deliver(std::move(deliver)), m_maxWorkers(qMax(1, maxWorkers)),
-          m_extraPrefetchWorkers(cputopology::extraPrefetchWorkersForCores(qMax(1, maxWorkers)))
+          m_extraPrefetchWorkers(qMax(1, maxWorkers) > 1 ? 1 : 0)
     {
         qCDebug(lcDecode).noquote()
-            << QStringLiteral("pool: max=%1 extraPrefetch=%2")
+            << QStringLiteral("pool: max=%1 initialExtraPrefetch=%2")
                    .arg(m_maxWorkers).arg(m_extraPrefetchWorkers);
     }
 
@@ -109,7 +131,7 @@ public:
         spawnWorkerLocked();
     }
 
-    //   允许预取额外占若干个 worker（构造时按性能核校准；不进设置/QML）。
+    //   允许预取额外占若干个 worker（产品默认由 Impl 的反馈控制器调；不进设置/QML）。
     void setExtraPrefetchWorkers(int count)
     {
         const int n = qMax(0, count);
@@ -118,6 +140,23 @@ public:
         m_extraPrefetchWorkers = n;
         if (n > 0) m_launchToken = true;
         m_cvGate.notify_all();
+    }
+
+    PoolStats poolStats() const
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        PoolStats s;
+        s.workers = int(m_workers.size());
+        s.maxWorkers = m_maxWorkers;
+        s.busyWorkers = busyWorkerCountLocked();
+        s.activeJobs = activeJobCountLocked();
+        for (const auto &it : m_live) {
+            const auto &job = it.second;
+            if (!job || !job->prefetch || job->state == Work::State::Done) continue;
+            if (job->state == Work::State::Decoding) ++s.prefetchDecoding;
+            else ++s.prefetchQueued;
+        }
+        return s;
     }
 
     //   换来源 / 全量重置：作废所有在飞任务，但线程保留给新序列。
@@ -579,7 +618,7 @@ private:
     quint64 m_nextWorkId = 0;
     quint64 m_nextSeq = 0;
     int m_maxWorkers = 1;
-    int m_extraPrefetchWorkers = 1;   // 初值仅占位；构造时按核数校准
+    int m_extraPrefetchWorkers = 1;   // 初值仅占位；构造后由预算控制器/覆盖接口写
     std::function<void(Completion)> m_deliver;
 };
 
@@ -632,6 +671,21 @@ struct DecodePipeline::Impl {
         core = std::make_shared<Core>(std::move(deliver),
                                       qMax(1, cputopology::performanceCores()));
         core->start();
+        extraWorkers = initialWorkerBudget(core->poolStats().maxWorkers);
+        core->setExtraPrefetchWorkers(extraWorkers);
+        budgetTimer = new QTimer(q);
+        budgetTimer->setInterval(kWorkerBudgetTickMs);
+        QObject::connect(budgetTimer, &QTimer::timeout, q, [this] { tickWorkerBudget(); });
+        budgetTimer->start();
+    }
+
+    ~Impl()
+    {
+        if (budgetTimer) {
+            budgetTimer->stop();
+            delete budgetTimer;
+            budgetTimer = nullptr;
+        }
     }
 
     DecodePipeline *q = nullptr;
@@ -664,6 +718,25 @@ struct DecodePipeline::Impl {
     double readEma = 0.0;
     double decodeEma = 0.0;
     QHash<QString, Timing> groupTiming;
+
+    //   ── worker 额外预算：运行期反馈控制 ──────────────────────────────
+    //   `extraWorkers` = 活跃请求之外允许预取多占的 worker 数。
+    //   初始/fixed 下限：有 >1 个性能核时可先给 1 个（否则预取没有 worker 可用）。
+    //   上限：min(kMaxPrefetchAhead, maxWorkers − 活跃请求数)；不按设备型号分档。
+    bool adaptiveWorkerBudget = true;
+    int extraWorkers = 0;
+    QTimer *budgetTimer = nullptr;
+    bool budgetProbeActive = false;
+    int budgetProbeFrom = 0;
+    qint64 budgetProbeStartMs = 0;
+    double budgetProbeBaselineRate = 0.0;
+    int budgetProbeCeiling = INT_MAX;
+    double budgetCeilingRate = 0.0;
+    qint64 budgetQuietSinceMs = 0;
+    qint64 demandEpisodeStartMs = 0;
+    bool wasDemandActive = false;
+    //   实测“已交付屏/条目”时间戳（finalizeDemand 里记；窗口速率用于探针验收）。
+    std::deque<qint64> deliveryMoveMs;
 
     // ── 基础小工具 ────────────────────────────────────────────────────────
     static int stateKind(const imageread::Loaded &l)
@@ -1084,6 +1157,9 @@ struct DecodePipeline::Impl {
                                  ? demandRate * 0.7 + inst * 0.3
                                  : inst;
             }
+            if (moved <= kJumpItemThreshold) {
+                for (int n = 0; n < moved; ++n) deliveryMoveMs.push_back(now);
+            }
             lastDemandCenter = center;
             lastDemandMs = now;
             lastDemandMoveMs = now;
@@ -1368,6 +1444,7 @@ struct DecodePipeline::Impl {
         readEma = 0.0;
         decodeEma = 0.0;
         groupTiming.clear();
+        resetWorkerBudgetFeedback(true);
         rebuildPrefetchPlan();
     }
 
@@ -1389,14 +1466,197 @@ struct DecodePipeline::Impl {
         rebuildPrefetchPlan();
     }
 
+    static int initialWorkerBudget(int maxWorkers)
+    {
+        //   预取需要至少一个能跑的额外 worker；1 核设备没有可加的核。
+        return maxWorkers > 1 ? 1 : 0;
+    }
+
+    void applyWorkerBudget(int count, const char *reason, const PoolStats &st,
+                           double latencyMs, int need, bool demandActive)
+    {
+        const int n = qMax(0, count);
+        if (n == extraWorkers) return;
+        extraWorkers = n;
+        if (core) core->setExtraPrefetchWorkers(n);
+        qCDebug(lcDecode).noquote()
+            << QStringLiteral("[decode] worker budget: extra=%1 total=%2 reason=%3 "
+                              "max=%4 active=%5 busy=%6 queue=%7 need=%8 rate=%9 "
+                              "latency=%10ms demand=%11")
+                   .arg(n)
+                   .arg(qMin(st.maxWorkers, qMax(1, st.activeJobs) + n))
+                   .arg(QString::fromLatin1(reason))
+                   .arg(st.maxWorkers).arg(st.activeJobs).arg(st.busyWorkers)
+                   .arg(st.prefetchQueued).arg(need)
+                   .arg(demandRate, 0, 'f', 2)
+                   .arg(latencyMs, 0, 'f', 0)
+                   .arg(demandActive ? 1 : 0);
+    }
+
+    void resetWorkerBudgetFeedback(bool resetBudget)
+    {
+        budgetProbeActive = false;
+        budgetProbeFrom = 0;
+        budgetProbeBaselineRate = 0.0;
+        budgetProbeCeiling = INT_MAX;
+        budgetCeilingRate = 0.0;
+        budgetQuietSinceMs = 0;
+        demandEpisodeStartMs = 0;
+        wasDemandActive = false;
+        deliveryMoveMs.clear();
+        if (!resetBudget || !adaptiveWorkerBudget || !core) return;
+        const PoolStats st = core->poolStats();
+        const int init = initialWorkerBudget(st.maxWorkers);
+        if (init != extraWorkers) {
+            applyWorkerBudget(init, "reset", st,
+                              haveTiming ? readEma + decodeEma : 0.0, 0, false);
+        } else {
+            core->setExtraPrefetchWorkers(init);
+        }
+    }
+
+    double recentDeliveryRateMs(qint64 now)
+    {
+        while (!deliveryMoveMs.empty()
+               && deliveryMoveMs.front() < now - kWorkerBudgetWindowMs) {
+            deliveryMoveMs.pop_front();
+        }
+        return double(deliveryMoveMs.size()) * 1000.0 / double(kWorkerBudgetWindowMs);
+    }
+
+    //   运行期 worker 预算反馈控制器（主线程定时器调用）：
+    //     · 吞吐：demandRate（实测换页/条目速率，张/s）；
+    //     · 延迟：readEma + decodeEma（实测每张读+解码耗时，ms）；
+    //     · 队列：Core 里已读/未读、还没开始解码的预取作业数。
+    //   当前并发饱和（所有已允许 worker 都忙、预取队列至少有 2 张在等、延迟需求
+    //   >= 当前并发）时，试探 +1 个额外 worker；1.5s 后只有实测吞吐涨 >=5% 才保留，否则
+    //   退回并把该项作为本需求段的上限，避免来回抖。队列空/无需求一段时间后慢慢
+    //   回收，最低保留初始 1 个（预取能启动所需）。
+    void tickWorkerBudget()
+    {
+        if (!adaptiveWorkerBudget || !core) return;
+        const qint64 now = monotonicNowMs();
+        const PoolStats st = core->poolStats();
+        const int activeBase = qMax(1, st.activeJobs);
+        const int cap = qMin(kMaxPrefetchAhead, qMax(0, st.maxWorkers - activeBase));
+        const int floor = qMin(initialWorkerBudget(st.maxWorkers), cap);
+        const double latencyMs = haveTiming ? readEma + decodeEma : 0.0;
+        const bool demandActive = demandRate > 0.0
+                && (now - lastDemandMoveMs) <= qint64(kDemandIdleResetMs);
+        const int need = (latencyMs > 0.0 && demandRate > 0.0)
+                ? int(std::ceil(demandRate * latencyMs / 1000.0)) : 0;
+        const double deliveryRate = recentDeliveryRateMs(now);
+
+        const int clamped = qBound(floor, extraWorkers, cap);
+        if (clamped != extraWorkers) {
+            applyWorkerBudget(clamped, "cap", st, latencyMs, need, demandActive);
+        }
+
+        if (demandActive && !wasDemandActive) {
+            demandEpisodeStartMs = now;
+            budgetProbeCeiling = INT_MAX;
+            budgetCeilingRate = 0.0;
+            budgetQuietSinceMs = 0;
+        }
+        wasDemandActive = demandActive;
+
+        if (budgetProbeCeiling != INT_MAX && budgetCeilingRate > 0.0
+            && deliveryRate > budgetCeilingRate * kWorkerBudgetCeilingRateFactor) {
+            budgetProbeCeiling = INT_MAX;
+            budgetCeilingRate = 0.0;
+        }
+
+        const int limitBase = qBound(1, st.activeJobs, st.maxWorkers);
+        int allowed = limitBase;
+        if (extraWorkers > 0 && st.activeJobs > 0 && allowed < st.maxWorkers)
+            allowed = qMin(st.maxWorkers, allowed + extraWorkers);
+        const bool saturated = st.activeJobs > 0 && st.busyWorkers >= allowed;
+
+        if (budgetProbeActive) {
+            if (now - budgetProbeStartMs < kWorkerBudgetProbeMs) return;
+            const bool gain = demandActive && budgetProbeBaselineRate > 0.0
+                    && deliveryRate >= budgetProbeBaselineRate * (1.0 + kWorkerBudgetGainFrac)
+                    && deliveryRate - budgetProbeBaselineRate >= kWorkerBudgetGainAbs;
+            budgetProbeActive = false;
+            if (!gain) {
+                const int back = qBound(floor, budgetProbeFrom, cap);
+                applyWorkerBudget(back, "probe-no-gain", st, latencyMs, need, demandActive);
+                budgetProbeCeiling = qMin(budgetProbeCeiling, back);
+                budgetCeilingRate = deliveryRate;
+            } else {
+                budgetQuietSinceMs = 0;
+            }
+            qCDebug(lcDecode).noquote()
+                << QStringLiteral("[decode] worker budget probe: %1 extra=%2 "
+                                  "deliveryRate=%3 baseline=%4 emaRate=%5")
+                       .arg(gain ? QStringLiteral("accepted") : QStringLiteral("rejected"))
+                       .arg(extraWorkers)
+                       .arg(deliveryRate, 0, 'f', 2)
+                       .arg(budgetProbeBaselineRate, 0, 'f', 2)
+                       .arg(demandRate, 0, 'f', 2);
+            return;
+        }
+
+        if (demandActive
+            && (now - demandEpisodeStartMs) >= kWorkerBudgetWarmupMs
+            && st.activeJobs > 0 && saturated && st.prefetchQueued > 1
+            && extraWorkers < cap && extraWorkers < budgetProbeCeiling
+            && latencyMs > 0.0 && need >= allowed && deliveryRate > 0.0) {
+            budgetProbeFrom = extraWorkers;
+            budgetProbeBaselineRate = deliveryRate;
+            budgetProbeStartMs = now;
+            budgetProbeActive = true;
+            budgetQuietSinceMs = 0;
+            applyWorkerBudget(extraWorkers + 1, "probe-start", st,
+                              latencyMs, need, demandActive);
+            return;
+        }
+
+        if (extraWorkers > floor) {
+            const bool quiet = !demandActive || st.prefetchQueued == 0;
+            if (quiet) {
+                if (budgetQuietSinceMs == 0) {
+                    budgetQuietSinceMs = now;
+                } else if (now - budgetQuietSinceMs >= kWorkerBudgetShrinkMs) {
+                    applyWorkerBudget(extraWorkers - 1, "quiet-shrink", st,
+                                      latencyMs, need, demandActive);
+                    budgetQuietSinceMs = now;
+                    if (!demandActive) {
+                        budgetProbeCeiling = INT_MAX;
+                        budgetCeilingRate = 0.0;
+                    }
+                }
+            } else {
+                budgetQuietSinceMs = 0;
+            }
+        } else {
+            budgetQuietSinceMs = 0;
+        }
+    }
+
     void setExtraPrefetchWorker(bool on)
     {
-        if (core) core->setExtraPrefetchWorkers(on ? 1 : 0);
+        setExtraPrefetchWorkers(on ? 1 : 0);
     }
 
     void setExtraPrefetchWorkers(int count)
     {
-        if (core) core->setExtraPrefetchWorkers(count);
+        adaptiveWorkerBudget = false;
+        resetWorkerBudgetFeedback(false);
+        const int n = qMax(0, count);
+        const PoolStats st = core ? core->poolStats() : PoolStats{};
+        applyWorkerBudget(n, "manual", st, haveTiming ? readEma + decodeEma : 0.0,
+                          0, false);
+    }
+
+    void setWorkerBudgetAdaptive(bool on)
+    {
+        if (adaptiveWorkerBudget == on) {
+            if (on) resetWorkerBudgetFeedback(true);
+            return;
+        }
+        adaptiveWorkerBudget = on;
+        resetWorkerBudgetFeedback(on);
     }
 };
 
@@ -1479,6 +1739,11 @@ void DecodePipeline::setExtraPrefetchWorker(bool on)
 void DecodePipeline::setExtraPrefetchWorkers(int count)
 {
     m_impl->setExtraPrefetchWorkers(count);
+}
+
+void DecodePipeline::setWorkerBudgetAdaptive(bool on)
+{
+    m_impl->setWorkerBudgetAdaptive(on);
 }
 
 QString DecodePipeline::passwordScopeKey(quint64 passwordRequestId) const
