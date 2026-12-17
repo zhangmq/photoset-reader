@@ -2030,6 +2030,8 @@ void ViewerModel::pruneBigDecode()
     }
     for (auto it = m_bigStores.begin(); it != m_bigStores.end(); ) {
         if (keep.contains(it.key())) { ++it; continue; }
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] huge stream release item=%1").arg(it.key());
         it = m_bigStores.erase(it);
     }
     for (auto it = m_bigTried.begin(); it != m_bigTried.end(); ) {
