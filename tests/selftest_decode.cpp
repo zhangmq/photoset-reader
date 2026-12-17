@@ -583,6 +583,52 @@ void testTempRowStore(testsupport::Check &check, const QString &dir)
         }
     }
     check(same, QStringLiteral("⑨ 随机矩形读与源 RGBA 逐字节一致"));
+
+    //   ⑩ 组合：provider 顺序流 → TempRowStore → 随机读回（ctest 覆盖实际接线形态）。
+#if defined(IB_HAVE_LIBPNG)
+    {
+        const QString p = dir + QStringLiteral("/stream_store.png");
+        if (src.save(p, "PNG")) {
+            std::unique_ptr<hugeimage::TempRowStore> streamed =
+                hugeimage::TempRowStore::create(sz, &why,
+                                                dir + QStringLiteral("/huge-store-stream"));
+            if (!streamed) {
+                qInfo().noquote() << QStringLiteral("[decodetest] 跳过⑩：临时存储不可用（%1）").arg(why);
+            } else {
+                decode::Source source;
+                source.isDisk = true;
+                source.path = p;
+                bool appendedOk = true;
+                const bool streamOk = decode::Capabilities::instance().decodeStream(
+                    source, 0, sz,
+                    [&](int y, int rows, const QImage &band) {
+                        if (!streamed->appendRows(y, band, &why)) {
+                            appendedOk = false;
+                            return false;
+                        }
+                        return true;
+                    },
+                    &why);
+                QImage got;
+                const bool readOk = streamed->readRect(QRect(0, 0, sz.width(), sz.height()),
+                                                       &got, &why);
+                bool same = readOk && appendedOk && streamOk && streamed->complete()
+                            && got.size() == sz && got.format() == QImage::Format_RGBA8888;
+                if (same) {
+                    for (int row = 0; row < sz.height(); ++row) {
+                        if (std::memcmp(src.constScanLine(row), got.constScanLine(row),
+                                        size_t(sz.width()) * 4) != 0) {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+                check(same, QStringLiteral("⑩ 顺序流写入临时存储后逐字节读回一致（ok=%1, read=%2）")
+                                .arg(streamOk ? 1 : 0).arg(readOk ? 1 : 0));
+            }
+        }
+    }
+#endif
 }
 
 }  // namespace
