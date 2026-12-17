@@ -537,6 +537,7 @@ private:
     void finishBigDecode(int index, quint64 token, quint64 epoch,
                          const std::shared_ptr<hugeimage::TempRowStore> &store,
                          bool ok, const QString &why);
+    void bigProgress(int index, quint64 token, quint64 epoch);
     bool needsBigDecode(int item, const QImage &preview) const;
     std::shared_ptr<const hugeimage::TempRowStore> hugeSourceForItem(int item) const;
     bool itemInPasswordScope(int index, const QString &key) const;

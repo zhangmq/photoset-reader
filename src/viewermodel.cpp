@@ -1925,6 +1925,9 @@ void ViewerModel::maybeStartBigDecode()
         job.store = store;
         job.cancel = std::make_shared<std::atomic_bool>(false);
         m_bigJobs.insert(item, job);
+        //   从第一行开始就对外可见：渲染 tiled 路径可以"预览垫底 + 已到达的源 tile"。
+        //   未完成/失败时由 finish/prune 移除，源码槽回退预览。
+        m_bigStores.insert(item, store);
 
         decode::Source source;
         source.isDisk = true;
@@ -1938,11 +1941,30 @@ void ViewerModel::maybeStartBigDecode()
                    .arg(item).arg(src.width()).arg(src.height());
         QtConcurrent::run([self, item, token, epoch, source, src, cancel, store]() {
             QString error;
+            QElapsedTimer progressClock;
+            progressClock.start();
+            int lastNotified = 0;
+            const auto postProgress = [&]() {
+                if (!self) return;
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, item, token, epoch]() {
+                        if (self) self->bigProgress(item, token, epoch);
+                    },
+                    Qt::QueuedConnection);
+            };
             const bool ok = decode::Capabilities::instance().decodeStream(
                 source, 0, src,
-                [cancel, store](int y, int rows, const QImage &band) {
+                [cancel, store, &lastNotified, &progressClock, &postProgress]
+                (int y, int rows, const QImage &band) {
                     if (cancel->load(std::memory_order_relaxed)) return false;
-                    return store->appendRows(y, band, nullptr);
+                    if (!store->appendRows(y, band, nullptr)) return false;
+                    if (y + rows - lastNotified >= 512 || progressClock.elapsed() >= 200) {
+                        lastNotified = y + rows;
+                        progressClock.restart();
+                        postProgress();
+                    }
+                    return true;
                 },
                 &error);
             if (!self) return;
@@ -1968,17 +1990,29 @@ void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
                          && (index == m_shownItemA || index == m_shownItemB);
     if (!ok || !store || !store->complete() || epoch != m_bigEpoch || !current
         || !m_tileRender) {
+        if (m_bigStores.value(index) == store) m_bigStores.remove(index);
         qCDebug(lcUi).noquote()
             << QStringLiteral("[ui] huge stream drop item=%1 ok=%2 why=%3")
                    .arg(index).arg(ok ? 1 : 0)
                    .arg(why.isEmpty() ? QStringLiteral("incomplete") : why);
+        if (current) invalidateSurfaces();
         return;
     }
-    m_bigStores.insert(index, store);
     qCDebug(lcUi).noquote()
         << QStringLiteral("[ui] huge stream ready item=%1 %2x%3")
                .arg(index).arg(store->size().width()).arg(store->size().height());
     //   当前屏可能已经放大（或稍后才放大）；让组件重新取源清单。
+    invalidateSurfaces();
+}
+
+void ViewerModel::bigProgress(int index, quint64 token, quint64 epoch)
+{
+    const auto it = m_bigJobs.constFind(index);
+    if (it == m_bigJobs.cend() || it->token != token || epoch != m_bigEpoch) return;
+    if (m_webtoon || !m_tileRender
+        || (index != m_shownItemA && index != m_shownItemB))
+        return;
+    //   新行已落盘：让当前屏的重算/渲染看到更多可读 tile（渲染侧仍有预览垫底）。
     invalidateSurfaces();
 }
 

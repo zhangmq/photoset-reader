@@ -46,6 +46,8 @@ public:
         //   ★ 超大图 P2：完整源临时存储（仅分块页模式）。有它时纹理尺寸 = store->size()，
         //     tile 源从临时文件按源矩形读；`image` 仍是 P1 预览（CPU 路径/回退用）。
         std::shared_ptr<const hugeimage::TempRowStore> huge;
+        //   有 huge 时：预览图的整图 Plan（流未完成/缺 tile 时垫底，避免黑块）。
+        gpuscale::Plan previewPlan;
         QSize  srcSize;      // 源尺寸（扫描期已知；图可能是小占位）
         QRect  srcRect;
         QRect  dstRect;

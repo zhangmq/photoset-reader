@@ -516,12 +516,18 @@ public:
             if ((s.image.isNull() && !s.huge) || !wp.valid()) continue;
             const QVector<gpuscale::TileSpec> specs =
                 gpuscale::makeTilePlans(wp, target, maxTex);
+            QVector<TileJob> bigJobs;
+            int skipped = 0;
             for (const gpuscale::TileSpec &spec : specs) {
                 bool created = false;
                 TileSrc *ts = nullptr;
                 if (s.huge) {
                     QImage crop;
-                    if (!s.huge->readRect(spec.srcRect, &crop)) continue;
+                    //   源行还没流到：这一块跳过，由预览底图垫着；下次进度/完成再补。
+                    if (!s.huge->readRect(spec.srcRect, &crop)) {
+                        ++skipped;
+                        continue;
+                    }
                     ts = ensureTileSrcFromCrop(
                         crop, (quint64(1) << 63) | s.huge->id(), spec.srcRect,
                         rub, &created);
@@ -529,16 +535,44 @@ public:
                     ts = ensureTileSrc(s.image, s.image.cacheKey(), spec.srcRect,
                                        rub, &created);
                 }
-                if (!ts) continue;
+                if (!ts) {
+                    if (s.huge) ++skipped;
+                    continue;
+                }
                 ts->lastUse = m_frame;
                 TileJob job;
                 job.tex = ts->tex;
                 job.texSize = spec.srcRect.size();
                 job.texKey = ts->key;
                 job.plan = spec.plan;
-                jobs << job;
+                bigJobs << job;
                 used.insert(ts->key);
             }
+            //   ★ 渐进显示：大图流未完成（或有当前源 tile 未到）时，先画预览图的
+            //     tile 作整体底图，再把已到达的全分辨率 tile 盖在上面。预览与全分辨率
+            //     各用自己纹理的 Plan（几何相同、纹理像素比不同），绝不混用比例。
+            if (s.huge && !s.image.isNull() && s.previewPlan.valid() && skipped > 0) {
+                qCDebug(lcGpu).noquote()
+                    << QStringLiteral("[gpu] tile preview fallback: %1/%2 source tiles not ready")
+                           .arg(skipped).arg(specs.size());
+                const QVector<gpuscale::TileSpec> pre =
+                    gpuscale::makeTilePlans(s.previewPlan, target, maxTex);
+                for (const gpuscale::TileSpec &ps : pre) {
+                    bool created = false;
+                    TileSrc *ts = ensureTileSrc(s.image, s.image.cacheKey(),
+                                                ps.srcRect, rub, &created);
+                    if (!ts) continue;
+                    ts->lastUse = m_frame;
+                    TileJob job;
+                    job.tex = ts->tex;
+                    job.texSize = ps.srcRect.size();
+                    job.texKey = ts->key;
+                    job.plan = ps.plan;
+                    jobs << job;
+                    used.insert(ts->key);
+                }
+            }
+            for (const TileJob &job : bigJobs) jobs << job;
         }
 
         if (rub) cb->resourceUpdate(rub);
@@ -1698,10 +1732,6 @@ void GpuScalerItem::updatePlan()
         gpuscale::Plan pl;
         if ((!s.image.isNull() || s.huge) && !s.srcRect.isEmpty() && !s.dstRect.isEmpty()
             && s.scale > 0) {
-            gpuscale::ImagePlacement im;
-            im.dstRect = s.dstRect;
-            im.full  = s.full;
-            im.off   = s.off;
             //   ★ 几何按**源尺寸**给（模型已经算好），但采样/纹理/核宽按**纹理尺寸**算：
             //     降采样图（纹理 < 源）不能按源尺寸分配纹理（ensureSrc），也不能按源尺寸
             //     算抽头（会把核拉宽）。这里把源坐标的 srcRect / scale 换算到纹理坐标。
@@ -1709,10 +1739,19 @@ void GpuScalerItem::updatePlan()
                                    ? s.srcSize
                                    : (s.huge ? s.huge->size() : s.image.size());
             const QSize tex  = s.huge ? s.huge->size() : s.image.size();
-            im.srcRect = s.srcRect;
-            im.scale = s.scale;
-            im = gpuscale::placementForTexture(im, geom, tex);
-            pl = gpuscale::makePlacementPlan(tex, vpPx, im, m_params);
+            const auto planForTexture = [&](const QSize &texture) {
+                gpuscale::ImagePlacement im;
+                im.dstRect = s.dstRect;
+                im.full  = s.full;
+                im.off   = s.off;
+                im.srcRect = s.srcRect;
+                im.scale = s.scale;
+                im = gpuscale::placementForTexture(im, geom, texture);
+                return gpuscale::makePlacementPlan(texture, vpPx, im, m_params);
+            };
+            pl = planForTexture(tex);
+            if (s.huge && !s.image.isNull())
+                s.previewPlan = planForTexture(s.image.size());
         }
         m_surf << s;
         m_plans << pl;
