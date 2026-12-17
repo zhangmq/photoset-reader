@@ -138,6 +138,19 @@ int decodeThreads()
     return n;
 }
 
+int extraPrefetchWorkersForCores(int cores)
+{
+    //   2026-12-17 三设备实测（真实 8K + 轻图；fps=60 假回执；4 轮/策略）：
+    //     · 245（2P）：1w 0.649/s → 2w 0.978/s（+51%），核数上限 2；
+    //     · 本机（6P）：1w 2.071/s → 4w 4.245/s（+105%），5w 不再涨；
+    //     · ally（8P）：1w 1.310/s → 4w 2.746/s（+110%），5w 不再涨。
+    //   ⇒ 2 核给 1 个额外预取 worker，6/8 核给 3 个（合计 4 个）；再多的核不涨吞吐。
+    //   中间按半核数保守取值（4 核 → 2 个额外，合计 3 worker），给界面/系统留余量。
+    const int n = qMax(1, cores);
+    if (n < 2) return 0;
+    return qBound(1, n / 2, 3);
+}
+
 qint64 totalRamBytes()
 {
     static const qint64 n = [] () -> qint64 {

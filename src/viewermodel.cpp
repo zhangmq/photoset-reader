@@ -1908,6 +1908,11 @@ void ViewerModel::setExtraPrefetchWorker(bool on)
     if (m_pipe) m_pipe->setExtraPrefetchWorker(on);
 }
 
+void ViewerModel::setExtraPrefetchWorkers(int count)
+{
+    if (m_pipe) m_pipe->setExtraPrefetchWorkers(count);
+}
+
 // ══ 时间轴悬停预览（用户 2026-11-03 / 2026-11-06 定稿）══════════════════════════
 //   ★★ 分工 —— 这一节存在的理由就是"别再让组件自己调度"：
 //     · **前端**（QML `FullscreenBottomBar`）= **唯一的调度者 + 唯一的显示决定者**。

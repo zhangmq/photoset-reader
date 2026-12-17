@@ -1,11 +1,12 @@
-// ══ 自动 A/B：1 个 vs 2 个解码 worker（2026-12-17 实验）══════════════════════════
-//   目的：在 245 上自动对比「只有活跃请求能增 worker」与「预取可额外多占 1 个 worker」
-//   对两个场景的吞吐影响：
+// ══ 自动 A/B：额外预取 worker 数（0/1/2/…，2026-12-17 实验）══════════════════════
+//   目的：对比「只有活跃请求能增 worker」与「预取在活跃请求之外额外多占 N 个 worker」
+//   对两个场景的吞吐影响；N 默认 0,1（历史 A/B 的 1 vs 2 口径）；
+//   产品默认按性能核校准（2 核 → 1，6/8 核 → 3；见 cputopology::extraPrefetchWorkersForCores）。
 //     · heavy：8 张 8K 级 JPEG（横/竖交替，目标 1/2 或 1/4，模拟 8K 图集自动播放）
 //     · light：40 张 6.4MP 级 JPEG（整解，模拟轻图集 0ms 高速切换）
 //   同一批素材、同一视口、同一 60Hz 回执节拍；每轮用 fresh setSequence 清缓存，
-//   两种策略 ABBA 交错。产品默认已开预取额外 worker；本工具显式按 policy 开关。
-//   用法：ib-bench-workers --fixtures <cache-dir> [--rounds 4] [--fps 60]
+//   多策略按轮次正/反序交替。产品默认按性能核校准；本工具按 --extra-workers 显式覆盖。
+//   用法：ib-bench-workers --fixtures <cache-dir> [--rounds 4] [--fps 60] [--extra-workers 0,1,2,3]
 //         ib-bench-workers --fixtures <cache-dir> --generate-only
 //   素材放在 --fixtures 指定目录（不进 /tmp；测试完自行删）。
 #include <QCommandLineOption>
@@ -25,6 +26,7 @@
 #include <cstdio>
 
 #include "decode/capabilities.h"
+#include "cputopology.h"
 #include "memstats.h"
 #include "sequence.h"
 #include "viewermodel.h"
@@ -147,19 +149,19 @@ bool scanAll(Sequence &sq, const QString &dir)
 }
 
 struct RoundResult {
-    int policy = 0;
+    int extra = 0;
     bool completed = false;
     int screens = 0;
     qint64 ms = 0;
 };
 
-RoundResult runRound(fetch::ViewerModel &vm, const Sequence &seq, int policy, int fps)
+RoundResult runRound(fetch::ViewerModel &vm, const Sequence &seq, int extraWorkers, int fps)
 {
     const int want = seq.count();
     RoundResult r;
-    r.policy = policy;
+    r.extra = extraWorkers;
     vm.setPlaying(false);
-    vm.setExtraPrefetchWorker(policy == 2);
+    vm.setExtraPrefetchWorkers(extraWorkers);
     vm.setSequence(&seq);
     vm.setIntervalMs(0);
 
@@ -196,7 +198,7 @@ void printMem(const char *where)
 }
 
 void runScenario(fetch::ViewerModel &vm, const char *name, const Sequence &seq,
-                 int rounds, int fps)
+                 const QVector<int> &extras, int rounds, int fps)
 {
     const int n = seq.count();
     std::printf("[bench-workers] scenario=%s images=%d\n", name, n);
@@ -209,41 +211,57 @@ void runScenario(fetch::ViewerModel &vm, const char *name, const Sequence &seq,
 
     QVector<int> order;
     for (int b = 0; b < rounds; ++b) {
-        if (b % 2 == 0) { order << 1 << 2; }
-        else            { order << 2 << 1; }
+        if (b % 2 == 0) order += extras;
+        else {
+            for (int i = extras.size() - 1; i >= 0; --i) order << extras[i];
+        }
     }
     QVector<RoundResult> all;
     int roundNo = 0;
-    for (int policy : order) {
-        const RoundResult r = runRound(vm, seq, policy, fps);
+    for (int extra : order) {
+        const RoundResult r = runRound(vm, seq, extra, fps);
         all.push_back(r);
         ++roundNo;
-        std::printf("[bench-workers] %s round=%d policy=%d screens=%d ms=%lld rate=%.3f/s%10s\n",
-                    name, roundNo, r.policy, r.screens, static_cast<long long>(r.ms),
+        std::printf("[bench-workers] %s round=%d extra=%d screens=%d ms=%lld rate=%.3f/s%10s\n",
+                    name, roundNo, r.extra, r.screens, static_cast<long long>(r.ms),
                     r.ms > 0 ? 1000.0 * r.screens / double(r.ms) : 0.0,
                     r.completed ? "" : " (timeout)");
         std::fflush(stdout);
     }
 
-    double rate[3] = { 0.0, 0.0, 0.0 };
-    qint64 ms[3] = { 0, 0, 0 };
-    int screens[3] = { 0, 0, 0 };
-    int bad[3] = { 0, 0, 0 };
-    for (const RoundResult &r : all) {
-        if (r.policy < 1 || r.policy > 2) continue;
-        ms[r.policy] += r.ms;
-        screens[r.policy] += r.screens;
-        if (!r.completed) ++bad[r.policy];
+    for (int extra : extras) {
+        double rate = 0.0;
+        qint64 ms = 0;
+        int screens = 0;
+        int bad = 0;
+        for (const RoundResult &r : all) {
+            if (r.extra != extra) continue;
+            ms += r.ms;
+            screens += r.screens;
+            if (!r.completed) ++bad;
+        }
+        if (ms > 0) rate = 1000.0 * screens / double(ms);
+        std::printf("[bench-workers] %s summary extra=%d screens=%d ms=%lld rate=%.3f/s timeouts=%d\n",
+                    name, extra, screens, static_cast<long long>(ms), rate, bad);
+        std::fflush(stdout);
     }
-    for (int p = 1; p <= 2; ++p)
-        if (ms[p] > 0) rate[p] = 1000.0 * screens[p] / double(ms[p]);
-    const double gain = (rate[1] > 0) ? (rate[2] / rate[1] - 1.0) * 100.0 : 0.0;
-    std::printf("[bench-workers] %s summary policy=1 screens=%d ms=%lld rate=%.3f/s timeouts=%d\n",
-                name, screens[1], static_cast<long long>(ms[1]), rate[1], bad[1]);
-    std::printf("[bench-workers] %s summary policy=2 screens=%d ms=%lld rate=%.3f/s timeouts=%d\n",
-                name, screens[2], static_cast<long long>(ms[2]), rate[2], bad[2]);
-    std::printf("[bench-workers] %s compare policy2-vs-policy1=%+.1f%%\n", name, gain);
-    std::fflush(stdout);
+    //   基准口径的历史对照：默认 extras 0,1（1 vs 2 worker）。
+    if (extras.contains(0) && extras.contains(1)) {
+        double rate0 = 0.0, rate1 = 0.0;
+        for (int extra : {0, 1}) {
+            qint64 ms = 0;
+            int screens = 0;
+            for (const RoundResult &r : all) {
+                if (r.extra != extra) continue;
+                ms += r.ms;
+                screens += r.screens;
+            }
+            if (ms > 0) (extra == 0 ? rate0 : rate1) = 1000.0 * screens / double(ms);
+        }
+        const double gain = rate0 > 0 ? (rate1 / rate0 - 1.0) * 100.0 : 0.0;
+        std::printf("[bench-workers] %s compare extra1-vs-extra0=%+.1f%%\n", name, gain);
+        std::fflush(stdout);
+    }
 }
 
 }  // namespace
@@ -255,7 +273,7 @@ int main(int argc, char *argv[])
     decode::Capabilities::instance().probe();
 
     QCommandLineParser cli;
-    cli.setApplicationDescription(QStringLiteral("自动 A/B：1 vs 2 解码 worker（合成 heavy/light 场景）"));
+    cli.setApplicationDescription(QStringLiteral("自动 A/B：额外预取 worker 数（工具默认 0,1 = 1 vs 2 worker；heavy/light 场景）"));
     cli.addHelpOption();
     const QCommandLineOption optFixtures({ "d", "fixtures" },
         QStringLiteral("素材缓存目录（测试后自行删除；不要用 /tmp）"), QStringLiteral("dir"));
@@ -265,10 +283,14 @@ int main(int argc, char *argv[])
         QStringLiteral("每个策略的轮数（默认 4）"), QStringLiteral("n"), QStringLiteral("4"));
     const QCommandLineOption optFps({ "f", "fps" },
         QStringLiteral("模拟的上屏帧率（默认 60）"), QStringLiteral("n"), QStringLiteral("60"));
+    const QCommandLineOption optExtras({ "e", "extra-workers" },
+        QStringLiteral("额外预取 worker 数列表（逗号分隔；默认 0,1）"),
+        QStringLiteral("list"), QStringLiteral("0,1"));
     cli.addOption(optFixtures);
     cli.addOption(optGenerateOnly);
     cli.addOption(optRounds);
     cli.addOption(optFps);
+    cli.addOption(optExtras);
     cli.process(app);
 
     const QString base = cli.value(optFixtures);
@@ -296,6 +318,16 @@ int main(int argc, char *argv[])
 
     const int rounds = qMax(1, cli.value(optRounds).toInt());
     const int fps = qMax(1, cli.value(optFps).toInt());
+    QVector<int> extras;
+    for (const QString &part : cli.value(optExtras).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        bool ok = false;
+        const int n = part.trimmed().toInt(&ok);
+        if (ok && n >= 0 && !extras.contains(n)) extras << n;
+    }
+    if (extras.isEmpty()) {
+        std::fprintf(stderr, "[bench-workers] --extra-workers 需要至少一个非负整数\n");
+        return 2;
+    }
 
     Sequence heavySeq;
     Sequence lightSeq;
@@ -313,17 +345,24 @@ int main(int argc, char *argv[])
     vm.setIntervalMs(0);
     vm.setLoopMode(0);
 
-    std::printf("[bench-workers] viewport=1440x960 dpr=1.5 fps=%d rounds=%d fixtures=%s\n",
-                fps, rounds, qPrintable(base));
+    std::printf("[bench-workers] viewport=1440x960 dpr=1.5 fps=%d rounds=%d extra_workers=%s max_workers=%d fixtures=%s\n",
+                fps, rounds,
+                qPrintable(QStringList([&extras] {
+                    QStringList a;
+                    for (int e : extras) a << QString::number(e);
+                    return a;
+                }()).join(QLatin1Char(','))),
+                qMax(1, cputopology::performanceCores()),
+                qPrintable(base));
     printMem("start");
 
     //   让 prefetchTargetForItem() 先有当前 Sequences；再按策略切（setSequence 会清缓存）。
     vm.setSequence(&heavySeq);
     printMem("heavy-scanned");
-    runScenario(vm, "heavy", heavySeq, rounds, fps);
+    runScenario(vm, "heavy", heavySeq, extras, rounds, fps);
     vm.setSequence(&lightSeq);
     printMem("light-scanned");
-    runScenario(vm, "light", lightSeq, rounds, fps);
+    runScenario(vm, "light", lightSeq, extras, rounds, fps);
     printMem("end");
     return 0;
 }

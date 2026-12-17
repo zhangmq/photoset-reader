@@ -356,6 +356,20 @@ int runPipelineSelfTest()
         }
     }
 
+    // ── ③a 额外预取 worker 数的设备自适应（2026-12-17 校准）──
+    {
+        check(cputopology::extraPrefetchWorkersForCores(1) == 0,
+              QStringLiteral("③a 1 核：不给额外预取 worker"));
+        check(cputopology::extraPrefetchWorkersForCores(2) == 1,
+              QStringLiteral("③a 2 核：额外 1 个（共 2）"));
+        check(cputopology::extraPrefetchWorkersForCores(4) == 2,
+              QStringLiteral("③a 4 核：额外 2 个（共 3）"));
+        check(cputopology::extraPrefetchWorkersForCores(6) == 3,
+              QStringLiteral("③a 6 核：额外 3 个（共 4）"));
+        check(cputopology::extraPrefetchWorkersForCores(8) == 3,
+              QStringLiteral("③a 8 核：额外 3 个（共 4）"));
+    }
+
     // ── ③ 常驻 worker 池：并发增长、需求回落不减线程、预取不增线程 ──
     {
         const QString root = tmp.filePath(QStringLiteral("pool"));
@@ -450,7 +464,7 @@ int runPipelineSelfTest()
             const bool grew = testsupport::waitFor([&] {
                 return pipe.workerCount() >= 2;
             }, 10000);
-            check(grew, QStringLiteral("③b 默认允许预取额外增 1 个 worker（实际 %1）")
+            check(grew, QStringLiteral("③b 默认允许预取额外 worker（至少 +1；实际 %1）")
                              .arg(pipe.workerCount()));
             testsupport::waitFor([&] {
                 return rec.states.value(0).size() > 0 && pipe.inFlightCount() == 0;

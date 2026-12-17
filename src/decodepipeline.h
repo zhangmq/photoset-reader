@@ -71,9 +71,11 @@ public:
     int inFlightCount() const;
     //   诊断 / 测试用：常驻 worker 线程高水位（只读；不是上层调度契约）。
     int workerCount() const;
-    //   允许预取在活跃请求之外多占 1 个 worker（默认开；上限仍受物理性能核数
-    //   约束）。不是用户设置；基准 / 排障可临时关掉做 1 vs 2 对照。
-    void setExtraPrefetchWorker(bool on);
+    //   允许预取在活跃请求之外多占 worker（上限仍受物理性能核数约束）。
+    //   不是用户设置；默认按性能核校准（cputopology::extraPrefetchWorkersForCores），
+    //   2 核 → 1、6/8 核 → 3；基准 / 排障可显式改。
+    void setExtraPrefetchWorker(bool on);       // 兼容旧接口：true=1、false=0
+    void setExtraPrefetchWorkers(int count);
 
 signals:
     void indexStateChanged(int index, const imageread::Loaded &loaded);

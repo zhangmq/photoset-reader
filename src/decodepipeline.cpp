@@ -90,8 +90,12 @@ class Core : public std::enable_shared_from_this<Core>
 {
 public:
     Core(std::function<void(Completion)> deliver, int maxWorkers)
-        : m_deliver(std::move(deliver)), m_maxWorkers(qMax(1, maxWorkers))
+        : m_deliver(std::move(deliver)), m_maxWorkers(qMax(1, maxWorkers)),
+          m_extraPrefetchWorkers(cputopology::extraPrefetchWorkersForCores(qMax(1, maxWorkers)))
     {
+        qCDebug(lcDecode).noquote()
+            << QStringLiteral("pool: max=%1 extraPrefetch=%2")
+                   .arg(m_maxWorkers).arg(m_extraPrefetchWorkers);
     }
 
     void start()
@@ -105,13 +109,14 @@ public:
         spawnWorkerLocked();
     }
 
-    //   允许预取额外占 1 个 worker（默认开；不进设置/QML）。
-    void setExtraPrefetchWorker(bool on)
+    //   允许预取额外占若干个 worker（构造时按性能核校准；不进设置/QML）。
+    void setExtraPrefetchWorkers(int count)
     {
+        const int n = qMax(0, count);
         std::lock_guard<std::mutex> lk(m_mutex);
-        if (m_extraPrefetchWorker == on) return;
-        m_extraPrefetchWorker = on;
-        if (on) m_launchToken = true;
+        if (m_extraPrefetchWorkers == n) return;
+        m_extraPrefetchWorkers = n;
+        if (n > 0) m_launchToken = true;
         m_cvGate.notify_all();
     }
 
@@ -407,15 +412,16 @@ private:
     {
         const int active = activeJobCountLocked();
         int limit = qBound(1, active, m_maxWorkers);
-        if (m_extraPrefetchWorker && active > 0 && limit < m_maxWorkers) ++limit;
+        if (m_extraPrefetchWorkers > 0 && active > 0 && limit < m_maxWorkers)
+            limit = qMin(m_maxWorkers, limit + m_extraPrefetchWorkers);
         return limit;
     }
 
-    //   预取也能在活跃请求之外多占 1 个 worker（上限仍由 workLimit / m_maxWorkers 管）；
-    //   setExtraPrefetchWorker(false) 可退回「只有活跃请求能增 worker」。
+    //   预取也能在活跃请求之外多占 worker（上限仍由 workLimit / m_maxWorkers 管）；
+    //   extra=0 时退回「只有活跃请求能增 worker」。
     bool maySpawnForLocked(const Work &job) const
     {
-        return (m_extraPrefetchWorker || !job.prefetch)
+        return (m_extraPrefetchWorkers > 0 || !job.prefetch)
                 && int(m_workers.size()) < m_maxWorkers;
     }
 
@@ -573,7 +579,7 @@ private:
     quint64 m_nextWorkId = 0;
     quint64 m_nextSeq = 0;
     int m_maxWorkers = 1;
-    bool m_extraPrefetchWorker = true;
+    int m_extraPrefetchWorkers = 1;   // 初值仅占位；构造时按核数校准
     std::function<void(Completion)> m_deliver;
 };
 
@@ -1385,7 +1391,12 @@ struct DecodePipeline::Impl {
 
     void setExtraPrefetchWorker(bool on)
     {
-        if (core) core->setExtraPrefetchWorker(on);
+        if (core) core->setExtraPrefetchWorkers(on ? 1 : 0);
+    }
+
+    void setExtraPrefetchWorkers(int count)
+    {
+        if (core) core->setExtraPrefetchWorkers(count);
     }
 };
 
@@ -1463,6 +1474,11 @@ void DecodePipeline::setPrefetchTargetResolver(std::function<QSize(int)> resolve
 void DecodePipeline::setExtraPrefetchWorker(bool on)
 {
     m_impl->setExtraPrefetchWorker(on);
+}
+
+void DecodePipeline::setExtraPrefetchWorkers(int count)
+{
+    m_impl->setExtraPrefetchWorkers(count);
 }
 
 QString DecodePipeline::passwordScopeKey(quint64 passwordRequestId) const
