@@ -41,3 +41,11 @@ qt_add_executable(ib-bench-scale
     ${CMAKE_CURRENT_SOURCE_DIR}/bench-scale.cpp
 )
 target_link_libraries(ib-bench-scale PRIVATE ibcore)
+
+# ── 自动 A/B（2026-12-17 实验）：1 vs 2 worker（heavy/light 合成素材）──────────
+#   只给基准对比用；可生成素材、headless 驱动 ViewerModel、打印每轮耗时与总吞吐。
+qt_add_executable(ib-bench-workers
+    ${CMAKE_CURRENT_SOURCE_DIR}/bench-workers.cpp
+)
+target_include_directories(ib-bench-workers PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(ib-bench-workers PRIVATE ibcore)

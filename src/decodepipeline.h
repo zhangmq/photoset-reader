@@ -71,6 +71,9 @@ public:
     int inFlightCount() const;
     //   诊断 / 测试用：常驻 worker 线程高水位（只读；不是上层调度契约）。
     int workerCount() const;
+    //   基准 / 实验用（默认关；不是产品设置 / 不进 QML）：允许预取在活跃请求
+    //   之外多占 1 个 worker（上限仍受物理性能核数约束）。用于自动对比 1 vs 2 worker。
+    void setExtraPrefetchWorkerForBenchmark(bool on);
 
 signals:
     void indexStateChanged(int index, const imageread::Loaded &loaded);

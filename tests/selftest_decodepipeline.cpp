@@ -403,6 +403,24 @@ int runPipelineSelfTest()
                   QStringLiteral("③ 只有当前请求与预取时 worker 仍为 1（实际 %1）")
                       .arg(pipe.workerCount()));
         }
+
+        if (maxWorkers > 1) {
+            fetch::DecodePipeline pipe;
+            pipe.setPrefetchTargetResolver([](int) { return QSize(320, 240); });
+            Recorder rec;
+            connectRecorder(pipe, rec);
+            pipe.setSequence(&sq);
+            pipe.setExtraPrefetchWorkerForBenchmark(true);
+            pipe.request(0, QSize(1600, 1200));
+            const bool grew = testsupport::waitFor([&] {
+                return pipe.workerCount() >= 2;
+            }, 10000);
+            check(grew, QStringLiteral("③b 实验开关：预取可额外增 1 个 worker（实际 %1）")
+                             .arg(pipe.workerCount()));
+            testsupport::waitFor([&] {
+                return rec.states.value(0).size() > 0 && pipe.inFlightCount() == 0;
+            }, 20000);
+        }
     }
 
     // ── ④ 预取目标只认显示层 resolver：同 target 的预取结果能直接命中缓存 ──

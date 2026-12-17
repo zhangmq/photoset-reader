@@ -273,6 +273,9 @@ public:
     //   ★ 闹钟只在当前屏拿到呈现回执之后挂上，到点推进一屏；当前屏未就绪 / 还没呈现时
     //     压根没有闹钟。推进后下一屏没就绪 ⇒ 画面留在上一屏，等下一屏就绪、呈现后再挂。
     bool playing() const { return m_playing; }
+    //   基准 / 实验用（默认关；不是设置项 / 不进 QML）：把预取可额外占 1 个
+    //   worker 的开关转给解码模块。只用于自动对比 1 vs 2 worker。
+    void setExtraPrefetchWorkerForBenchmark(bool on);
     bool presentationPending() const;
     void setPlaying(bool on);
     int  intervalMs() const { return m_intervalMs; }

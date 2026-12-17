@@ -105,6 +105,16 @@ public:
         spawnWorkerLocked();
     }
 
+    //   基准 / 实验用：允许预取额外占 1 个 worker（默认关；不进设置/QML）。
+    void setExtraPrefetchWorker(bool on)
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        if (m_extraPrefetchWorker == on) return;
+        m_extraPrefetchWorker = on;
+        if (on) m_launchToken = true;
+        m_cvGate.notify_all();
+    }
+
     //   换来源 / 全量重置：作废所有在飞任务，但线程保留给新序列。
     void cancelAll()
     {
@@ -395,7 +405,18 @@ private:
     //     没有活跃请求时仍有一个 worker 跑预取。
     int workLimitLocked() const
     {
-        return qBound(1, activeJobCountLocked(), m_maxWorkers);
+        const int active = activeJobCountLocked();
+        int limit = qBound(1, active, m_maxWorkers);
+        if (m_extraPrefetchWorker && active > 0 && limit < m_maxWorkers) ++limit;
+        return limit;
+    }
+
+    //   默认只有活跃请求能增 worker；实验开关打开后，预取也能在活跃请求之外
+    //   多占 1 个 worker（上限仍由 workLimit / m_maxWorkers 管）。
+    bool maySpawnForLocked(const Work &job) const
+    {
+        return (m_extraPrefetchWorker || !job.prefetch)
+                && int(m_workers.size()) < m_maxWorkers;
     }
 
     std::shared_ptr<Worker> spawnWorkerLocked()
@@ -467,7 +488,7 @@ private:
                 if (!job) return false;
                 if (busyWorkerCountLocked() >= workLimitLocked()) return false;
                 if (idleWorkerLocked()) return true;
-                return !job->prefetch && int(m_workers.size()) < m_maxWorkers;
+                return maySpawnForLocked(*job);
             });
             if (m_stop) return;
             dropStaleQueuedLocked();
@@ -479,7 +500,7 @@ private:
             if (busyWorkerCountLocked() >= workLimitLocked()) continue;
             std::shared_ptr<Worker> idle = idleWorkerLocked();
             if (!idle) {
-                if (!job->prefetch && int(m_workers.size()) < m_maxWorkers) {
+                if (maySpawnForLocked(*job)) {
                     idle = spawnWorkerLocked();
                 } else {
                     continue;
@@ -552,6 +573,7 @@ private:
     quint64 m_nextWorkId = 0;
     quint64 m_nextSeq = 0;
     int m_maxWorkers = 1;
+    bool m_extraPrefetchWorker = false;
     std::function<void(Completion)> m_deliver;
 };
 
@@ -1360,6 +1382,11 @@ struct DecodePipeline::Impl {
         prefetchTarget = std::move(resolve);
         rebuildPrefetchPlan();
     }
+
+    void setExtraPrefetchWorkerForBenchmark(bool on)
+    {
+        if (core) core->setExtraPrefetchWorker(on);
+    }
 };
 
 // ══ 公开类（薄壳；所有状态在 Impl，事件在主线程）═══════════════════════════
@@ -1431,6 +1458,11 @@ bool DecodePipeline::prefetchEnabled() const
 void DecodePipeline::setPrefetchTargetResolver(std::function<QSize(int)> resolve)
 {
     m_impl->setPrefetchTargetResolver(std::move(resolve));
+}
+
+void DecodePipeline::setExtraPrefetchWorkerForBenchmark(bool on)
+{
+    m_impl->setExtraPrefetchWorkerForBenchmark(on);
 }
 
 QString DecodePipeline::passwordScopeKey(quint64 passwordRequestId) const
