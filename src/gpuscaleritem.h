@@ -58,6 +58,8 @@ public:
 
     // ── 算法（**唯一**的画质参数；键串与 `gpuscale::algorithmKey()` 同源）──
     Q_PROPERTY(QString algorithm READ algorithm WRITE setAlgorithm NOTIFY paramsChanged)
+    //   分块渲染（2026-12-17）：页模式按可见 tile 上传/绘制；用户设置项。
+    Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY tileRenderChanged)
 
 public:
     explicit GpuScalerItem(QQuickItem *parent = nullptr);
@@ -70,6 +72,8 @@ public:
     void setParams(const gpuscale::Params &p);
     QString algorithm() const;
     void setAlgorithm(const QString &key);      // "nearest"|"bilinear"|"bicubic"|"lanczos2"|"lanczos3"（"smooth" 见头注释）
+    bool tileRender() const { return m_tileRender; }
+    void setTileRender(bool on);
 
     //   这一帧要画的 N 条（图 + 几何）与它们的计划（缺图那条计划无效）
     QVector<Snapshot> surfaces() const { return m_surf; }
@@ -84,6 +88,7 @@ public:
 Q_SIGNALS:
     void canvasSourceChanged();
     void paramsChanged();
+    void tileRenderChanged();
 
 protected:
     QQuickRhiItemRenderer *createRenderer() override;
@@ -101,6 +106,7 @@ private:
     QSize m_targetPx;                         // 颜色缓冲（= 组件尺寸 × dpr，设备像素）
 
     gpuscale::Params m_params;
+    bool m_tileRender = false;
     bool m_inUpdate = false;
     //   条漫：是不是条漫 + 这一帧的业务状态快照
     bool m_webtoon = false;

@@ -129,6 +129,7 @@ public:
     Q_PROPERTY(int  recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY recurseDepthChanged)
     Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY prefetchChanged)
     Q_PROPERTY(bool downsampleOnLoad READ downsampleOnLoad WRITE setDownsampleOnLoad NOTIFY downsampleOnLoadChanged)
+    Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY tileRenderChanged)
     //   诊断（2026-12-09）：保留日志文件 + 崩溃文件；**下次启动**才开日志（启动早期就要决定）
     Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY diagnosticsChanged)
     //   内层压缩包上限（MB）：超过上限的内层压缩包不展开（判定在解压前）
@@ -308,6 +309,8 @@ public:
     void setPrefetch(bool on);
     bool downsampleOnLoad() const;
     void setDownsampleOnLoad(bool on);
+    bool tileRender() const;
+    void setTileRender(bool on);
     void setDiagnostics(bool on);
     //   设置页那个「打开」按钮：在文件管理器里打开诊断目录（本地动作，失败只提示）
     Q_INVOKABLE void openDiagnosticsFolder();
@@ -344,6 +347,7 @@ Q_SIGNALS:
     void recurseDepthChanged();
     void prefetchChanged();
     void downsampleOnLoadChanged();
+    void tileRenderChanged();
     void diagnosticsChanged();
     void innerArchiveMaxMbChanged();
     void scaleAlgorithmChanged();

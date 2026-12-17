@@ -858,6 +858,16 @@ void ViewerModel::setScaleAlgorithm(const QString &key)
     emit scaleAlgorithmChanged();
 }
 
+void ViewerModel::setTileRender(bool on)
+{
+    if (m_tileRender == on) return;
+    m_tileRender = on;
+    qCDebug(lcUi).noquote() << QStringLiteral("[ui] viewer: tile render -> %1")
+                                   .arg(m_tileRender ? QStringLiteral("on") : QStringLiteral("off"));
+    emit tileRenderChanged();
+    invalidateSurfaces();
+}
+
 void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
 {
     if (!(dpr > 0)) dpr = 1.0;

@@ -70,9 +70,12 @@ void main()
     float off     = p2.w;
     float flipY   = p3.x;
     float axisSize = p3.y;
+    const bool tileMode = mod(p3.w, 2.0) > 0.5;
+    const float originY = floor(p3.w * 0.5);
+    const float srcShift = p4.w;
 
     // 沿轴的输出索引（+ 可见窗口起点 off）；★ GL 上垂直趟必须翻转，理由见 gpuscale.h / resample.frag
-    float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y) - 0.5;
+    float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y - originY) - 0.5;
     float r = (flipY > 0.5 && axis == 1) ? (axisSize - 1.0 - coord) : coord;
     //   ★ 窗口模式（整窗矩形 + 采样偏移）：条目行 r + off 落在 [0, outN) 之外 ⇒ discard
     //     （本趟永远是垂直趟）。细节与"页模式下永不成立"的理由见 gpuscale_resample.frag。
@@ -86,8 +89,8 @@ void main()
         discard;
     }
     float i = j;
-    float scale = float(inN) / float(outN);
-    float center = (i + 0.5) * scale - 0.5;
+    float scale = tileMode ? p3.z : (float(inN) / float(outN));
+    float center = (i + 0.5) * scale - 0.5 + srcShift;
 
     // ★ 抽头范围读 CPU 算好的边界（与 AR-H 同一份纹理，理由见 gpuscale.h）
     vec4 b = texelFetch(uBounds, ivec2(int(r + 0.5), 0), 0);

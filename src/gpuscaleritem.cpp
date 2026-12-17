@@ -41,6 +41,7 @@ public:
     ~GpuScalerRenderer() override
     {
         resetWt();
+        releaseTilePool();
         for (gpuscale::Pipeline *p : m_pipes) delete p;
         delete m_blit;
         delete m_pipe;
@@ -55,6 +56,7 @@ public:
         delete m_pipe;
         m_pipe = new gpuscale::Pipeline(rhi());
         m_pipeRhi = rhi();
+        releaseTilePool();
         //   ★ 每条一份管线（各自持有 线性化/H 的中间纹理 —— 因为末端 V 趟要等**同一个
         //     pass** 才执行，中间纹理必须活到那一刻）。源纹理**不在**这里：
         //     它是渲染器源纹理池里的共享资源（`setSourceTexture`）。
@@ -80,6 +82,7 @@ public:
         m_surf = it->surfaces();             // 页模式（以及 PHOTOSET_SCROLL_OFF 的对照路径）
         m_plans = it->plans();
         m_webtoon = it->webtoonCanvas();
+        m_tileRender = it->tileRender();
         m_params = it->params();             // 算法变了 ⇒ 代际之外的第二个作废键
     }
 
@@ -151,11 +154,128 @@ public:
         if (e.tex) { e.tex->destroy(); delete e.tex; e.tex = nullptr; }
     }
 
+    //   ── 分块（tile，2026-12-17）：源纹理缓存 ─────────────────────────────
+    //   源纹理只装"一个带核余量的 tile"，不再装整张图。键 = 图像内容键 + 源矩形；
+    //   渲染按整图输出坐标切格子，每块只画可见片；几何/采样仍走 gpuscale::Plan。
+    struct TileSrc {
+        quint64 imageKey = 0;
+        QRect   src;
+        QRhiTexture *tex = nullptr;
+        quint64 key = 0;
+        quint64 lastUse = 0;
+        qint64  bytes = 0;
+    };
+    struct TileJob {
+        QRhiTexture *tex = nullptr;
+        QSize texSize;
+        quint64 texKey = 0;
+        gpuscale::Plan plan;
+    };
+    static quint64 tileKeyFor(quint64 imageKey, const QRect &r)
+    {
+        quint64 k = imageKey;
+        auto mix = [&k](quint64 v) {
+            k ^= v + 0x9e3779b97f4a7c15ULL + (k << 6) + (k >> 2);
+        };
+        mix(quint64(r.x()));
+        mix(quint64(r.y()));
+        mix(quint64(r.width()));
+        mix(quint64(r.height()));
+        return k ? k : 1;
+    }
+    TileSrc *findTileSrc(quint64 imageKey, const QRect &r)
+    {
+        for (TileSrc &t : m_tilePool)
+            if (t.imageKey == imageKey && t.src == r) return &t;
+        return nullptr;
+    }
+    void releaseTilePool()
+    {
+        //   先解除管线对 tile 源纹理的引用（外部纹理不归管线销毁）。
+        for (gpuscale::Pipeline *p : m_pipes) p->clearSourceTexture();
+        for (TileSrc &t : m_tilePool) {
+            if (t.tex) { t.tex->destroy(); delete t.tex; t.tex = nullptr; }
+        }
+        m_tilePool.clear();
+    }
+    TileSrc *ensureTileSrc(const QImage &img, quint64 imageKey, const QRect &src,
+                           QRhiResourceUpdateBatch *rub, bool *created)
+    {
+        if (TileSrc *t = findTileSrc(imageKey, src)) return t;
+        if (img.isNull() || src.isEmpty()) return nullptr;
+        QRhiTexture *tex = rhi()->newTexture(fmtForImage(rhi(), img), src.size(), 1);
+        if (!tex) return nullptr;
+        tex->setName(QByteArrayLiteral("gpuscale.tile.src"));
+        QElapsedTimer c;
+        c.start();
+        if (!tex->create()) {
+            delete tex;
+            return nullptr;
+        }
+        if (rub) {
+            //   能直传就按 QImage 的内存布局直接切子块上传；否则只转换这一块。
+            if (tex->format() == QRhiTexture::BGRA8 && img.format() == QImage::Format_RGB32) {
+                QRhiTextureSubresourceUploadDescription sub(img);
+                sub.setSourceTopLeft(src.topLeft());
+                sub.setSourceSize(src.size());
+                sub.setDestinationTopLeft(QPoint(0, 0));
+                rub->uploadTexture(tex, QRhiTextureUploadDescription(
+                                           QRhiTextureUploadEntry(0, 0, sub)));
+            } else {
+                QImage up = img.copy(src);
+                if (tex->format() == QRhiTexture::RGBA8
+                    && up.format() != QImage::Format_RGBA8888
+                    && up.format() != QImage::Format_RGBA8888_Premultiplied)
+                    up = up.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                rub->uploadTexture(tex, up);
+            }
+        }
+        TileSrc t;
+        t.imageKey = imageKey;
+        t.src = src;
+        t.tex = tex;
+        t.key = tileKeyFor(imageKey, src);
+        t.lastUse = m_frame;
+        t.bytes = qint64(src.width()) * src.height() * 4;
+        m_tilePool << t;
+        if (created) *created = true;
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] tile src create %1x%2 (%3 KB) %4ms")
+                   .arg(src.width()).arg(src.height())
+                   .arg(t.bytes / 1024).arg(c.nsecsElapsed() / 1000000);
+        return &m_tilePool.last();
+    }
+    void evictTilePool(const QSet<quint64> &used)
+    {
+        //   先保证当前帧用到的 tile 不被淘汰；其它按 LRU 收到共享预算内。
+        qint64 total = 0;
+        for (const TileSrc &t : m_tilePool) total += t.bytes;
+        constexpr qint64 kTileVramBudget = 128LL * 1024 * 1024;
+        while (total > kTileVramBudget) {
+            int victim = -1;
+            quint64 oldest = ~0ULL;
+            for (int i = 0; i < m_tilePool.size(); ++i) {
+                const TileSrc &t = m_tilePool[i];
+                if (used.contains(t.key)) continue;
+                if (t.lastUse < oldest) {
+                    oldest = t.lastUse;
+                    victim = i;
+                }
+            }
+            if (victim < 0) break;
+            TileSrc &t = m_tilePool[victim];
+            total -= t.bytes;
+            if (t.tex) { t.tex->destroy(); delete t.tex; t.tex = nullptr; }
+            m_tilePool.remove(victim);
+        }
+    }
+
     //   切到条漫：页模式的源纹理池 / 页管线工作纹理都不再画了 ⇒ 还给系统
     //   （设计 23 §3.4，2026-12-11）。回页模式时 `ensureSrc` / `prepare` 自然重建。
     //   ★ 只放**尺寸相关**的纹理；`Pipeline` 对象、QRhi 管线 / SRB / UBO 保留。
     void releasePageResources()
     {
+        releaseTilePool();
         for (SrcEntry &e : m_srcPool)
             releaseSrc(e);
         m_srcPool.clear();
@@ -171,6 +291,23 @@ public:
                       const QVector<GpuScalerItem::Snapshot> &surf,
                       const QVector<gpuscale::Plan> &plans)
     {
+        if (m_tileRender) {
+            //   切到分块：整图源纹理立刻还回去（否则切开关后旧的大纹理还占着）。
+            if (!m_srcPool.isEmpty()) {
+                for (SrcEntry &e : m_srcPool) releaseSrc(e);
+                m_srcPool.clear();
+                for (gpuscale::Pipeline *p : m_pipes) {
+                    p->clearSourceTexture();
+                    p->releaseWorkingTextures();
+                }
+                m_drawPipes.clear();
+                m_lastSrcMb = 0;
+            }
+            renderTiledCanvas(cb, rt, surf, plans);
+            return;
+        }
+        //   切回整图：分块的源 tile 缓存不再需要，释放显存。
+        if (!m_tilePool.isEmpty()) releaseTilePool();
         if (!m_pipe || !m_pipe->isValid())
             return;
         if (rt->pixelSize().isEmpty())
@@ -301,6 +438,93 @@ public:
         cb->setViewport(QRhiViewport(0, 0, target.width(), target.height()));
         for (gpuscale::Pipeline *pipe : m_drawPipes)
             pipe->drawFinal(cb);                    // 四边形 = 该条的目标矩形
+        cb->endPass();
+    }
+
+    //   ── 分块页模式（2026-12-17）──────────────────────────────────────────
+    //   把整图输出切成"不超过 1024 源/输出像素"的规则格子；可见的每格从整图
+    //   解码纹理里裁出**带核余量**的源 tile，上传成独立纹理，再以局部 Plan 画到
+    //   目标矩形（viewpoint = 该 tile 的屏幕矩形）。每格只负责自己的输出像素，
+    //   采样中心/抽头/权重都与整图 Plan 同源，所以拼接结果与原整图路径一致。
+    void renderTiledCanvas(QRhiCommandBuffer *cb, QRhiRenderTarget *rt,
+                           const QVector<GpuScalerItem::Snapshot> &surf,
+                           const QVector<gpuscale::Plan> &wholePlans)
+    {
+        if (!m_pipe || !m_pipe->isValid()) return;
+        const QSize target = rt->pixelSize();
+        if (target.isEmpty()) return;
+        const QRhiRenderPassDescriptor *rp = rt->renderPassDescriptor();
+        ++m_frame;
+        m_uploads = 0;
+        m_creates = 0;
+        m_refills = 0;
+
+        QVector<TileJob> jobs;
+        QSet<quint64> used;
+        QRhiResourceUpdateBatch *rub = rhi()->nextResourceUpdateBatch();
+        const int maxTex = qMax(1, rhi()->resourceLimit(QRhi::TextureSizeMax));
+
+        for (int si = 0; si < surf.size() && si < wholePlans.size(); ++si) {
+            const GpuScalerItem::Snapshot &s = surf[si];
+            const gpuscale::Plan &wp = wholePlans[si];
+            if (s.image.isNull() || !wp.valid()) continue;
+            const QVector<gpuscale::TileSpec> specs =
+                gpuscale::makeTilePlans(wp, target, maxTex);
+            for (const gpuscale::TileSpec &spec : specs) {
+                bool created = false;
+                TileSrc *ts = ensureTileSrc(s.image, s.image.cacheKey(), spec.srcRect,
+                                            rub, &created);
+                if (!ts) continue;
+                ts->lastUse = m_frame;
+                TileJob job;
+                job.tex = ts->tex;
+                job.texSize = spec.srcRect.size();
+                job.texKey = ts->key;
+                job.plan = spec.plan;
+                jobs << job;
+                used.insert(ts->key);
+            }
+        }
+
+        if (rub) cb->resourceUpdate(rub);
+        evictTilePool(used);
+        if (jobs.isEmpty()) {
+            m_lastDrawn = 0;
+            m_pipe->clear(cb, rt);
+            return;
+        }
+        if (m_pipes.size() < jobs.size()) {
+            while (m_pipes.size() < jobs.size())
+                m_pipes << new gpuscale::Pipeline(rhi());
+        }
+        m_drawPipes.clear();
+        QVector<QRect> targetRects;
+        for (int i = 0; i < jobs.size(); ++i) {
+            TileJob &job = jobs[i];
+            m_pipes[i]->setSourceTexture(job.tex, job.texSize, job.texKey);
+            if (m_pipes[i]->prepare(cb, nullptr, job.plan,
+                                    const_cast<QRhiRenderPassDescriptor *>(rp))) {
+                m_drawPipes << m_pipes[i];
+                targetRects << job.plan.targetRect;
+            } else if (!m_canvasWarned) {
+                m_canvasWarned = true;
+                qCWarning(lcGpu).noquote()
+                    << QStringLiteral("[gpu] tile prepare failed: %1")
+                           .arg(m_pipes[i]->error());
+            }
+        }
+        m_lastDrawn = int(m_drawPipes.size());
+        if (m_drawPipes.isEmpty()) {
+            m_pipe->clear(cb, rt);
+            return;
+        }
+        cb->beginPass(rt, QColor(0, 0, 0, 0), QRhiDepthStencilClearValue(1.0f, 0), nullptr);
+        for (int i = 0; i < m_drawPipes.size(); ++i) {
+            const QRect &r = targetRects[i];
+            cb->setViewport(QRhiViewport(r.left(), target.height() - r.bottom() - 1,
+                                         r.width(), r.height()));
+            m_drawPipes[i]->drawFinal(cb);
+        }
         cb->endPass();
     }
 
@@ -1185,6 +1409,8 @@ private:
     QVector<int> m_draw;
     QVector<int> m_wantIdx;     // 这一帧要的 surface 下标（顺序 = 上传顺序）
     QVector<SrcEntry> m_srcPool;
+    QVector<TileSrc> m_tilePool;         // 分块页模式的源 tile 纹理缓存（共享源侧）
+    bool m_tileRender = false;           // 这一帧是否走页模式 tile 路径
     quint64 m_frame = 0;
     QElapsedTimer m_memClock;    // 1s 内存体检（诊断）
     int m_uploads = 0;       // 这一帧传了几张的像素（诊断）
@@ -1260,6 +1486,14 @@ void GpuScalerItem::setParams(const gpuscale::Params &p)
     m_params = p;
     emit paramsChanged();
     updatePlan();
+}
+
+void GpuScalerItem::setTileRender(bool on)
+{
+    if (m_tileRender == on) return;
+    m_tileRender = on;
+    emit tileRenderChanged();
+    update();
 }
 
 QString GpuScalerItem::algorithm() const

@@ -137,6 +137,22 @@ struct Plan {
     float srcPerDstX = 0, srcPerDstY = 0;
     int   srcBandY = 0;              // 行带起点（源行）
     int   srcBandH = 0;              // 行带行数（0 = 整幅）
+    //   ── 分块（tile，2026-12-17）────────────────────────────────────────
+    //   `full` = 这个 tile **拥有**的输出区尺寸；`dst` = 本次真正渲染的可见片；
+    //   `dstRect` = 可见片在 tile 自己的 `dst` 里的局部矩形（分块走 0..dst）；
+    //   `src` = 带着核支撑余量的源 tile 纹理；`srcBandY/H` 是这整个源 tile。
+    //   `tileBaseSrc / tileBaseFull / tileOutOrigin / tileTexOrigin` 只用于
+    //   CPU 抽头边界：按**整图**的 `(src/full)` 在整图输出坐标里算，再减去
+    //   tile 的源原点。采样坐标由 `srcShift` 平移到 tile 纹理内。
+    //   非 tile 计划这些字段保持空/零，行为与以前逐字一致。
+    bool  tile = false;
+    QSize tileBaseSrc;
+    QSize tileBaseFull;
+    QPoint tileOutOrigin;            // 本 tile 的 (0,0) 在整图输出里的坐标
+    QPoint tileTexOrigin;            // 源纹理 tile (0,0) 在整图解码纹理里的坐标
+    float srcShiftX = 0, srcShiftY = 0;
+    QRect targetRect;                 // 本 tile 在真实渲染目标里的位置（tile 专用）
+    int   targetH = 0;                // 真实渲染目标总高（tile 的 V 趟翻转/原点用）
     //   行带档高按"**一屏等效高**"算用的参考高（0 = 用 `dst.height()`）。
     //   ★ 这是**行带策略**的一部分，归 gpuscale：整屏路径 = 视口高；滚动缓冲的条带沿用
     //     条目那个基准计划的值（缓冲高 = 2 屏，拿它当基准会把档高放大一倍、中间纹理变胖）。
@@ -157,7 +173,8 @@ struct Plan {
 
     //   目标矩形为空 = 这一张没有可画的地方（没有图 / 没有可见段）⇒ 不是有效计划
     bool valid() const { return !src.isEmpty() && !dst.isEmpty() && !full.isEmpty()
-                                && !dstRect.isEmpty(); }
+                                && !dstRect.isEmpty()
+                                && (!tile || !targetRect.isEmpty()); }
     bool operator==(const Plan &o) const;
     bool operator!=(const Plan &o) const { return !(*this == o); }
 };
@@ -202,6 +219,32 @@ struct ImagePlacement {
 Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const ImagePlacement &im,
                    const Params &p);
 
+//   ── 分块计划（2026-12-17）─────────────────────────────────────────────
+//   从整图 `whole` 派生一个输出 tile：
+//     · `tileSrc` = 从整图解码纹理里裁出的**源 tile**（含核支撑余量）
+//     · `ownedOut` = 这个 tile 负责的整图输出格子尺寸
+//     · `visSize` / `visLocal` = 真正落到屏上的那一片（tile 输出局部坐标/尺寸）
+//     · `outOrigin` = owned 格子左上角在整图输出里的坐标
+//     · `texOrigin` = tileSrc 左上角在整图解码纹理里的坐标
+//   采样比例、核/AR/fscale 沿用 `whole`；源/输出口径只在整图里算一次。
+//   每个输出像素恰好属于一个 tile；tile 之间不重叠、不遗漏。
+Plan makeTilePlan(const Plan &whole, const QSize &tileSrc, const QSize &ownedOut,
+                  const QSize &visSize, const QPoint &visLocal,
+                  const QPoint &outOrigin, const QPoint &texOrigin,
+                  const QRect &targetRect);
+
+//   ── 分块几何（唯一事实源）──────────────────────────────────────────────
+//   按整图 `whole` 与真实渲染目标尺寸，返回所有与可见区相交的源/输出 tile。
+//   规则格子锚在整图输出原点，每格输出像素只属于一个 tile；源纹理带核余量，
+//   每边不超过 `maxTextureSize`。调用方只负责：按 `srcRect` 取图、上传、按
+//   `plan.targetRect` 设 viewport 画。测试也直接验证这里，渲染侧不再另算一份。
+struct TileSpec {
+    Plan   plan;
+    QRect  srcRect;                  // 这个 tile 在整图解码纹理里的源矩形
+};
+QVector<TileSpec> makeTilePlans(const Plan &whole, const QSize &targetSize,
+                                int maxTextureSize);
+
 //   把"源几何口径"的 placement 换成"纹理口径"。
 //   纹理可能是降采样图：只改 srcRect / scale；
 //   full / off / dstRect 是模型算好的设备几何，保持不动。
@@ -235,6 +278,10 @@ struct PassUniforms {
     //   线性化通路把行带也做成了纹理 ⇒ `rowOff = 0, texN = 带高`（1:1）；
     //   像素完美通路（不线性化）直接采样源纹理 ⇒ `rowOff = bandY, texN = 源高`。
     float ratio = 0;                 // 源像素/输出像素（精确值；0 = 退回 inN/outN）
+    //   ★ 分块扩展（2026-12-17）：复用 p3.w / p4.w，旧值本来就是 0。
+    //     p3.w = 2×目标原点行 + (是否 tile)；p4.w = 源采样平移（当前轴）。
+    //     非 tile 时为 0 ⇒ 旧行为逐字不变。
+    float targetFlags = 0, srcShift = 0;
     float rowOff = 0, rowSpan = 1, texN = 1;
     //   ★ p5 = **目标矩形**（归一化到渲染目标：x0,y0,x1,y1）。顶点 shader 用它把四边形
     //     铺成"这一张该占的那块"⇒ 矩形外的像素不被光栅化（不用 discard / scissor）。
@@ -427,10 +474,15 @@ private:
         int offX = 0, offY = 0;
         int filterIdx = 0, lobes = 3;
         bool nearest = false;
+        bool tile = false;
+        QSize baseSrc, baseFull;
+        QPoint outOrigin, texOrigin;
         bool operator==(const BoundsKey &o) const
         {
             return src == o.src && full == o.full && dst == o.dst && offX == o.offX && offY == o.offY
-                   && filterIdx == o.filterIdx && lobes == o.lobes && nearest == o.nearest;
+                   && filterIdx == o.filterIdx && lobes == o.lobes && nearest == o.nearest
+                   && tile == o.tile && baseSrc == o.baseSrc && baseFull == o.baseFull
+                   && outOrigin == o.outOrigin && texOrigin == o.texOrigin;
         }
     };
     QRhiTexture *m_boundsH = nullptr;
@@ -454,6 +506,10 @@ private:
         int filterIdx = -1, lobes = 0;
         float mB = 0, mC = 0, antiring = 0;
         bool ar = false, lin = true;
+        bool tile = false;
+        QSize baseSrc, baseFull;
+        QPoint outOrigin, texOrigin;
+        float srcPerDstX = 0, srcShiftX = 0;
         bool operator==(const BandKey &o) const
         {
             return srcId == o.srcId && src == o.src && full == o.full && dst == o.dst
@@ -461,7 +517,10 @@ private:
                    && bandY == o.bandY && bandH == o.bandH
                    && offX == o.offX && filterIdx == o.filterIdx && lobes == o.lobes
                    && mB == o.mB && mC == o.mC && antiring == o.antiring && ar == o.ar
-                   && lin == o.lin;
+                   && lin == o.lin && tile == o.tile && baseSrc == o.baseSrc
+                   && baseFull == o.baseFull && outOrigin == o.outOrigin
+                   && texOrigin == o.texOrigin && srcPerDstX == o.srcPerDstX
+                   && srcShiftX == o.srcShiftX;
         }
     };
     BandKey m_bandKey;

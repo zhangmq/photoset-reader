@@ -380,6 +380,7 @@ void UiModel::buildViewer()
     // 本类只给 viewer **预取开关**（它不读设置；深度由 viewer 自己按速度/核数算）
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
+    s.vm->setTileRender(m_settings.tileRender());
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     // 打开 ⇒ 看第 0 条：初始位置默认 0，装序列时就已经判屏（扫描还在跑时由 `loading` 表达）
     installViewer(s);
@@ -750,6 +751,18 @@ void UiModel::setDownsampleOnLoad(bool on)
     if (m_src.vm) m_src.vm->setDownsampleOnLoad(on);
 }
 
+bool UiModel::tileRender() const { return m_settings.tileRender(); }
+
+void UiModel::setTileRender(bool on)
+{
+    if (m_settings.tileRender() == on) return;
+    m_settings.setTileRender(on);
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] tile render -> %1")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    emit tileRenderChanged();
+    if (m_src.vm) m_src.vm->setTileRender(on);
+}
+
 int UiModel::innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
 
 void UiModel::setInnerArchiveMaxMb(int v)
@@ -787,6 +800,7 @@ void UiModel::applySettingsEdit()
     setRecurseDepth(d.recurseDepth());
     setPrefetch(d.prefetch());
     setDownsampleOnLoad(d.downsampleOnLoad());
+    setTileRender(d.tileRender());
     setDiagnostics(d.diagnostics());
     setInnerArchiveMaxMb(d.innerArchiveMaxMb());
     setFavoritesDir(d.favoritesDir());
@@ -815,6 +829,7 @@ void UiModel::resetSettingsToDefaults()
     setRecurseDepth(def.recurseDepth());
     setPrefetch(def.prefetch());
     setDownsampleOnLoad(def.downsampleOnLoad());
+    setTileRender(def.tileRender());
     setDiagnostics(def.diagnostics());
     setInnerArchiveMaxMb(def.innerArchiveMaxMb());
     setFavoritesDir(def.favoritesDir());
@@ -1657,6 +1672,7 @@ bool UiModel::openProgress(const QString &filePath)
     s.seq->syncItemPasswords();
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
+    s.vm->setTileRender(m_settings.tileRender());
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     m_path = QDir::cleanPath(d.meta.sourcePath);   // ★ 统一形态
     //   ★ 恢复 = **初始化时就落在进度位置**（位置 + 版面一起交给 `installViewer`），

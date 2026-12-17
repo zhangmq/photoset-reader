@@ -148,6 +148,9 @@ struct AppSettings
     //     默认开：适应窗口的画质实测无损（整页 PSNR 44.5 dB / SSIM 0.998），
     //     关掉 = 只在"整解放不下"的超大图上降（安全兜底，永远在）。
     bool downsampleOnLoad() const { return m_downsampleOnLoad; }
+    //   ★ 2026-12-17：页模式分块渲染（可见 tile 上传/绘制）。用户可见开关，
+    //     默认关；不设隐藏像素阈值。后续阶段接入条漫与超预算临时分块。
+    bool tileRender() const { return m_tileRender; }
     //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
     //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），
     //   崩溃时同目录写 crash-*.log（含 backtrace）。不上传、不联网。
@@ -177,6 +180,7 @@ struct AppSettings
     void setRecurseDepth(int v) { m_recurseDepth = qBound(1, v, 64); m_dirty = true; }
     void setPrefetch(bool on) { m_prefetch = on; m_dirty = true; }
     void setDownsampleOnLoad(bool on) { m_downsampleOnLoad = on; m_dirty = true; }
+    void setTileRender(bool on) { m_tileRender = on; m_dirty = true; }
     void setInnerArchiveMaxMb(int v) { m_innerArchiveMaxMb = qBound(64, v, 8192); m_dirty = true; }
     void setFavoritesDir(const QString &v) { m_favoritesDir = v; m_dirty = true; }
     void setLanguage(const QString &v) { m_language = v; m_dirty = true; }
@@ -199,6 +203,7 @@ private:
     //     连播时自动顶到核数 —— 不需要用户知道该填几。
     bool m_prefetch = true;
     bool m_downsampleOnLoad = true;
+    bool m_tileRender = false;
     bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）

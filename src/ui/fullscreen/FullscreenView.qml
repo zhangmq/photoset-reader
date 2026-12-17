@@ -149,6 +149,7 @@ Item {
             anchors.fill: parent
             visible: !root.cpuScale
             algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
+            tileRender: ui.viewer ? ui.viewer.tileRender : false
             canvasSource: ui.viewer          // 视口由组件壳按自己的尺寸推给模型
         }
         CpuScalerItem {

@@ -227,6 +227,8 @@ class ViewerModel : public QObject, public app::CanvasSource
     Q_PROPERTY(bool  osdVisible READ osdVisible WRITE setOsdVisible NOTIFY osdVisibleChanged)
     Q_PROPERTY(QString scaleAlgorithm READ scaleAlgorithm WRITE setScaleAlgorithm
                                     NOTIFY scaleAlgorithmChanged)
+    //   页模式分块渲染（设置项，默认关；2026-12-17）：传给 GpuScalerItem。
+    Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY tileRenderChanged)
     Q_PROPERTY(int   intervalMs READ intervalMs WRITE setIntervalMs NOTIFY intervalChanged)
     Q_PROPERTY(int count READ itemCount NOTIFY currentChanged)             // 条目总数
     Q_PROPERTY(int totalPages READ totalPages NOTIFY currentChanged)       // = count（口径不变：按条目）
@@ -347,6 +349,8 @@ public:
     void  setOsdVisible(bool on);
     QString scaleAlgorithm() const { return m_scaleAlgorithm; }
     void  setScaleAlgorithm(const QString &key);   // 键串（nearest|smooth|bilinear|bicubic|lanczos2|lanczos3）
+    bool  tileRender() const { return m_tileRender; }
+    void  setTileRender(bool on);
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
     //   条漫：滚到第 i 条顶部（时间轴 / 跳转用）
     Q_INVOKABLE void webtoonSeek(int item);
@@ -478,6 +482,7 @@ Q_SIGNALS:
     //   OSD 的详细数据到了 / 快翻状态变了（配合 `osdRevision`，见 `osdRows` 的注释）
     void osdDetailReady();
     void scaleAlgorithmChanged();
+    void tileRenderChanged();
     void intervalChanged();
     void loopModeChanged();
     void loadingChanged();
@@ -825,6 +830,7 @@ private:
     void  webtoonScrollBy(qreal dyLogical);
     bool   m_osdVisible = false;
     QString m_scaleAlgorithm = QStringLiteral("lanczos3");
+    bool    m_tileRender = false;
     QString m_screenName;                     // 当前这一屏的文件名（上屏时按真实条目算）
     QString m_screenPath;                     // 当前这一屏的路径（同上）
     int   previewItemWidth(int index, int heightPx) const;   // 只给 previewStrip 用

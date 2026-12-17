@@ -391,6 +391,143 @@ Plan makePlacementPlan(const QSize &srcSize, const QSize &targetSize, const Imag
     return out;
 }
 
+Plan makeTilePlan(const Plan &whole, const QSize &tileSrc, const QSize &ownedOut,
+                  const QSize &visSize, const QPoint &visLocal,
+                  const QPoint &outOrigin, const QPoint &texOrigin,
+                  const QRect &targetRect)
+{
+    Plan pl;
+    if (!whole.valid() || tileSrc.isEmpty() || ownedOut.isEmpty()
+        || visSize.isEmpty() || targetRect.isEmpty()) {
+        return pl;
+    }
+    //   采样比例必须沿用整图那一趟的"中心公式"：
+    //     · AR 路径（Lanczos3 等）的 H/V 趟历史上用 src/full；
+    //     · 非 AR 路径用 Plan::srcPerDst（模型给的精确 1/scale）。
+    //   两套在整图里本来就可能差 1 ulp；tile 必须复制它真正对应的那一套。
+    const float cx = whole.useAR ? float(whole.src.width()) / float(qMax(1, whole.full.width()))
+                                 : whole.srcPerDstX;
+    const float cy = whole.useAR ? float(whole.src.height()) / float(qMax(1, whole.full.height()))
+                                 : whole.srcPerDstY;
+
+    pl.params = whole.params;
+    pl.src = tileSrc;
+    pl.full = ownedOut;
+    pl.dst = visSize;
+    pl.dstRect = QRect(QPoint(0, 0), visSize);
+    pl.offX = visLocal.x();
+    pl.offY = visLocal.y();
+    pl.srcPerDstX = cx ? cx : 1.0f;
+    pl.srcPerDstY = cy ? cy : 1.0f;
+    pl.srcBandY = 0;
+    pl.srcBandH = tileSrc.height();
+    pl.bandRefH = 0;
+    pl.filterIdx = whole.filterIdx;
+    pl.lobes = whole.lobes;
+    pl.mB = whole.mB;
+    pl.mC = whole.mC;
+    pl.antiring = whole.antiring;
+    pl.fscaleX = whole.fscaleX;
+    pl.fscaleY = whole.fscaleY;
+    pl.radiusX = whole.radiusX;
+    pl.radiusY = whole.radiusY;
+    pl.useAR = whole.useAR;
+    pl.useLinearize = whole.useLinearize;
+    pl.tile = true;
+    pl.tileBaseSrc = whole.src;
+    pl.tileBaseFull = whole.full;
+    pl.tileOutOrigin = outOrigin;
+    pl.tileTexOrigin = texOrigin;
+    pl.srcShiftX = float(outOrigin.x()) * pl.srcPerDstX - float(texOrigin.x());
+    pl.srcShiftY = float(outOrigin.y()) * pl.srcPerDstY - float(texOrigin.y());
+    pl.targetRect = targetRect;
+    return pl;
+}
+
+QVector<TileSpec> makeTilePlans(const Plan &whole, const QSize &targetSize,
+                                int maxTextureSize)
+{
+    QVector<TileSpec> out;
+    if (!whole.valid() || targetSize.isEmpty() || maxTextureSize <= 0) return out;
+    const QRect targetFull(QPoint(0, 0), targetSize);
+    const QRect visT = whole.dstRect.intersected(targetFull);
+    if (visT.isEmpty()) return out;
+    //   J = target + off（off 是图像原点相对目标原点；图像顶左在目标里的位置 = -off）
+    const QRect jvis = visT.translated(whole.offX, whole.offY)
+                            .intersected(QRect(QPoint(0, 0), whole.full));
+    if (jvis.isEmpty()) return out;
+
+    auto stepFor = [&](bool horizontal) -> int {
+        const int dimSrc = horizontal ? whole.src.width() : whole.src.height();
+        const int dimFull = horizontal ? whole.full.width() : whole.full.height();
+        if (dimSrc <= 0 || dimFull <= 0) return 0;
+        const double ratio = double(dimSrc) / double(dimFull);
+        const double rad = horizontal ? whole.radiusX : whole.radiusY;
+        const int halo = int(std::ceil(rad)) + 3;
+        const int texCap = qMin(maxTextureSize, 1024);
+        const int core = texCap - 2 * halo - 16;
+        if (core < 8) return 0;
+        const int step = int(std::floor(double(core) / qMax(1e-9, ratio)));
+        return qBound(1, qMin(step, 1024), 1024);
+    };
+    const int stepX = stepFor(true);
+    const int stepY = stepFor(false);
+    if (stepX <= 0 || stepY <= 0) return out;
+
+    auto srcRange = [&](bool horizontal, int j0, int j1) -> QPair<int, int> {
+        const int dimSrc = horizontal ? whole.src.width() : whole.src.height();
+        const int dimFull = horizontal ? whole.full.width() : whole.full.height();
+        const double ratio = double(dimSrc) / double(qMax(1, dimFull));
+        const double rad = horizontal ? whole.radiusX : whole.radiusY;
+        const double cmin = (double(j0) + 0.5) * ratio - 0.5;
+        const double cmax = (double(j1) - 0.5) * ratio - 0.5;
+        int lo = 0, hi = 0;
+        if (!whole.useLinearize) {
+            lo = int(std::floor(cmin + 0.5));
+            hi = int(std::floor(cmax + 0.5));
+        } else {
+            lo = int(std::floor(cmin - rad + 0.5));
+            hi = int(std::ceil(cmax + rad - 0.5));
+        }
+        lo = qBound(0, lo - 1, dimSrc - 1);
+        hi = qBound(0, hi + 1, dimSrc - 1);
+        if (hi < lo) hi = lo;
+        return { lo, hi };
+    };
+
+    const int tx0 = jvis.left() / stepX;
+    const int tx1 = jvis.right() / stepX;
+    const int ty0 = jvis.top() / stepY;
+    const int ty1 = jvis.bottom() / stepY;
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const QRect jt(tx * stepX, ty * stepY, stepX, stepY);
+            const QRect owned = jt.intersected(QRect(QPoint(0, 0), whole.full));
+            const QRect jr = owned.intersected(jvis);
+            if (jr.isEmpty()) continue;
+            const auto rx = srcRange(true, jr.left(), jr.right() + 1);
+            const auto ry = srcRange(false, jr.top(), jr.bottom() + 1);
+            const QRect K(rx.first, ry.first,
+                          rx.second - rx.first + 1, ry.second - ry.first + 1);
+            if (K.isEmpty() || K.width() > maxTextureSize || K.height() > maxTextureSize)
+                continue;
+            const QRect tr(jr.x() - whole.offX, jr.y() - whole.offY,
+                           jr.width(), jr.height());
+            if (tr.isEmpty()) continue;
+            TileSpec ts;
+            ts.srcRect = K;
+            ts.plan = makeTilePlan(
+                whole, K.size(), owned.size(), jr.size(),
+                QPoint(jr.x() - jt.x(), jr.y() - jt.y()),
+                jt.topLeft(), K.topLeft(), tr);
+            if (!ts.plan.valid()) continue;
+            ts.plan.targetH = targetSize.height();
+            out << ts;
+        }
+    }
+    return out;
+}
+
 ImagePlacement placementForTexture(const ImagePlacement &sourcePlacement,
                                    const QSize &sourceSize, const QSize &textureSize)
 {
@@ -488,7 +625,12 @@ bool Plan::operator==(const Plan &o) const
            && filterIdx == o.filterIdx && lobes == o.lobes && mB == o.mB && mC == o.mC
            && antiring == o.antiring && fscaleX == o.fscaleX && fscaleY == o.fscaleY
            && radiusX == o.radiusX && radiusY == o.radiusY && useAR == o.useAR
-           && useLinearize == o.useLinearize;
+           && useLinearize == o.useLinearize && tile == o.tile
+           && tileBaseSrc == o.tileBaseSrc && tileBaseFull == o.tileBaseFull
+           && tileOutOrigin == o.tileOutOrigin && tileTexOrigin == o.tileTexOrigin
+           && srcShiftX == o.srcShiftX && srcShiftY == o.srcShiftY
+           && dstRect == o.dstRect && targetRect == o.targetRect
+           && targetH == o.targetH;
 }
 
 QByteArray tapBoundsBytes(int srcN, int fullN, int startOut, int count,
@@ -529,6 +671,30 @@ QByteArray tapBoundsBytes(int srcN, int fullN, int startOut, int count,
     return out;
 }
 
+//   分块：抽头边界仍按**整图**的 src/full 与整图输出坐标算（与未分块时逐位相同），
+//   再把源索引平移到 tile 纹理内。调用时 `startOut` 是整图输出里的全局坐标。
+static QByteArray tileBoundsBytes(const Plan &plan, bool horizontal)
+{
+    const int srcN = horizontal ? plan.tileBaseSrc.width() : plan.tileBaseSrc.height();
+    const int fullN = horizontal ? plan.tileBaseFull.width() : plan.tileBaseFull.height();
+    const int start = (horizontal ? plan.tileOutOrigin.x() : plan.tileOutOrigin.y())
+                      + (horizontal ? plan.offX : plan.offY);
+    const int count = horizontal ? plan.dst.width() : plan.dst.height();
+    QByteArray out = tapBoundsBytes(srcN, fullN, start, count, plan.params,
+                                    !plan.useLinearize);
+    if (out.isEmpty()) return out;
+    const int texOrigin = horizontal ? plan.tileTexOrigin.x() : plan.tileTexOrigin.y();
+    const int texN = horizontal ? plan.src.width() : plan.src.height();
+    float *f = reinterpret_cast<float *>(out.data());
+    for (int j = 0; j < count; ++j) {
+        const int lo = qBound(0, int(f[j * 4 + 0] + 0.5f) - texOrigin, qMax(0, texN - 1));
+        const int hi = qBound(0, int(f[j * 4 + 1] + 0.5f) - texOrigin, qMax(0, texN - 1));
+        f[j * 4 + 0] = float(lo);
+        f[j * 4 + 1] = float(qMax(lo, hi));
+    }
+    return out;
+}
+
 // ── Pipeline ─────────────────────────────────────────────────────────
 
 void PassUniforms::pack(float out[24]) const
@@ -537,8 +703,8 @@ void PassUniforms::pack(float out[24]) const
     const float v[24] = { filter, axis, outN, inN,
                           fscale, radius, encode, lobes,
                           mB, mC, antiring, outOffset,
-                          flipY, axisSize, ratio, 0,
-                          rowOff, rowSpan, texN, 0,
+                          flipY, axisSize, ratio, targetFlags,
+                          rowOff, rowSpan, texN, srcShift,
                           rectX0, rectY0, rectX1, rectY1 };
     std::memcpy(out, v, sizeof(v));
 }
@@ -568,6 +734,8 @@ PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY, int linTexH
         u.encode = 0.0f;
         u.antiring = plan.antiring;
         u.outOffset = float(plan.offX);
+        u.targetFlags = plan.tile ? 1.0f : 0.0f;
+        u.srcShift = plan.tile ? plan.srcShiftX : 0.0f;
         //   线性化纹理**只装行带** ⇒ 第 r 行就是带的第 r 行；像素完美通路直接采样源纹理。
         //   ★ 归一化一律按**纹理实际分配的高度**，
         //     按行带高度归一化会把画面**纵向拉伸**（2026-12-09 "缩放不对"的根因）。
@@ -600,6 +768,15 @@ PassUniforms passUniformsFor(const Plan &plan, int pass, bool flipY, int linTexH
         u.encode = plan.useLinearize ? 1.0f : 0.0f;
         u.antiring = plan.useAR ? plan.antiring : 0.0f;
         u.outOffset = float(plan.offY);    // 采样原点：整幅行 = 画布行 + off（整数，模型给的）
+        //   tile 的 V 趟在真实目标里可能只占一块 viewport：GL 的翻转公式要用
+        //   "目标总高 − tile 顶 − tile 高"作为 gl_FragCoord 原点（非 GL 后端用 tile 顶）。
+        const int origin = plan.tile
+                               ? (flipY ? qMax(0, plan.targetH - plan.targetRect.top()
+                                                      - plan.dst.height())
+                                        : plan.targetRect.top())
+                               : 0;
+        u.targetFlags = plan.tile ? (2.0f * float(origin) + 1.0f) : 0.0f;
+        u.srcShift = plan.tile ? plan.srcShiftY : 0.0f;
     }
     return u;
 }
@@ -1036,6 +1213,11 @@ bool Pipeline::ensureTargets(const Plan &plan, bool needOwnOut)
     bk.filterIdx = plan.filterIdx;
     bk.lobes = plan.lobes;
     bk.nearest = !plan.useLinearize;
+    bk.tile = plan.tile;
+    bk.baseSrc = plan.tileBaseSrc;
+    bk.baseFull = plan.tileBaseFull;
+    bk.outOrigin = plan.tileOutOrigin;
+    bk.texOrigin = plan.tileTexOrigin;
     // 纹理只按**可见窗口**大小（放大到 8× 时 full 可能几万像素，超过最大纹理尺寸）
     const QSize boundsSizeH(qMax(1, plan.dst.width()), 1);
     const QSize boundsSizeV(qMax(1, plan.dst.height()), 1);
@@ -1257,10 +1439,14 @@ bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, cons
         m_vbufPending = false;
     }
     if (!m_boundsUploaded) {
-        const QByteArray hb = tapBoundsBytes(plan.src.width(), plan.full.width(), plan.offX,
-                                            plan.dst.width(), plan.params, !plan.useLinearize);
-        const QByteArray vb = tapBoundsBytes(plan.src.height(), plan.full.height(), plan.offY,
-                                            plan.dst.height(), plan.params, !plan.useLinearize);
+        const QByteArray hb = plan.tile
+                                 ? tileBoundsBytes(plan, true)
+                                 : tapBoundsBytes(plan.src.width(), plan.full.width(), plan.offX,
+                                                  plan.dst.width(), plan.params, !plan.useLinearize);
+        const QByteArray vb = plan.tile
+                                 ? tileBoundsBytes(plan, false)
+                                 : tapBoundsBytes(plan.src.height(), plan.full.height(), plan.offY,
+                                                  plan.dst.height(), plan.params, !plan.useLinearize);
         if (hb.isEmpty() || vb.isEmpty()) {
             m_lastErr = QStringLiteral("tap-boundary data generation failed");
             return false;
@@ -1331,6 +1517,13 @@ bool Pipeline::prepare(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *rub, cons
     bk.antiring = plan.antiring;
     bk.ar = plan.useAR;
     bk.lin = plan.useLinearize;
+    bk.tile = plan.tile;
+    bk.baseSrc = plan.tileBaseSrc;
+    bk.baseFull = plan.tileBaseFull;
+    bk.outOrigin = plan.tileOutOrigin;
+    bk.texOrigin = plan.tileTexOrigin;
+    bk.srcPerDstX = plan.srcPerDstX;
+    bk.srcShiftX = plan.srcShiftX;
     m_bandRefilled = false;
     if (m_bandValid && bk == m_bandKey) {
         //   内容命中 ⇒ 两趟都不跑。但 `rub` 里可能有"源纹理刚上传"那一笔

@@ -1323,8 +1323,11 @@ int runViewerSelfTest(const QString &realDir)
             app::AppSettings s;
             s.load();                                   // 文件不存在 ⇒ 成员初值
             check(s.prefetch(), QStringLiteral("⑥ 设置：默认**开**"));
+            check(!s.tileRender(), QStringLiteral("⑥ 设置：分块渲染默认**关**"));
             s.setPrefetch(false);
+            s.setTileRender(true);
             check(!s.prefetch(), QStringLiteral("⑥ 设置：可以关掉"));
+            check(s.tileRender(), QStringLiteral("⑥ 设置：分块渲染可以打开"));
             check(s.dirty(), QStringLiteral("⑥ 设置：setter 只标脏、不写盘"));
             s.saveNow();
             check(!s.dirty(), QStringLiteral("⑥ 设置：saveNow 清脏标记"));
@@ -1333,6 +1336,7 @@ int runViewerSelfTest(const QString &realDir)
             app::AppSettings after;
             after.load();
             check(!after.prefetch(), QStringLiteral("⑥ 设置：saveNow 之后文件里是**关**"));
+            check(after.tileRender(), QStringLiteral("⑥ 设置：saveNow 之后分块渲染是**开**"));
         }
         //   ★ 迁移：旧键 `prefetchWindow`(0–8) ⇒ 开关（> 0 = 开）；旧键**不删**
         //     （用户自己的配置文件，不替人做清理）。
@@ -1569,6 +1573,104 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(double(pl.srcPerDstX) - 0.625) < 1e-5,
               QStringLiteral("⑳ srcPerDst = 纹理/设备 = 0.625（实际 %1）")
                   .arg(double(pl.srcPerDstX)));
+    }
+
+    // ══ ㉑ 分块几何：覆盖/不重叠/源余量/采样中心，与整图 Plan 同口径 ══
+    //   渲染侧只按返回的 TileSpec 取图、上传、画；这里验证几何不重不漏，
+    //   且每块的采样中心平移回整图后与整图那一趟完全相同。
+    {
+        struct Case {
+            const char *name;
+            QSize src, full, target;
+            QRect dstRect;
+            QPoint off;
+            int maxTex;
+        };
+        const Case cases[] = {
+            { "fit-preview", QSize(2000, 1000), QSize(1500, 750), QSize(1500, 950),
+              QRect(0, 100, 1500, 750), QPoint(0, -100), 8192 },
+            { "1:1-visible", QSize(4000, 3000), QSize(4000, 3000), QSize(1500, 950),
+              QRect(0, 0, 1500, 950), QPoint(0, 0), 8192 },
+            { "upscale", QSize(1000, 800), QSize(2000, 1600), QSize(1500, 950),
+              QRect(0, 0, 1500, 950), QPoint(0, 0), 512 },
+            { "small-maxtex", QSize(2000, 1000), QSize(1500, 750), QSize(1500, 950),
+              QRect(0, 100, 1500, 750), QPoint(0, -100), 256 },
+            { "panned", QSize(4000, 3000), QSize(4000, 3000), QSize(1500, 950),
+              QRect(0, 0, 1500, 950), QPoint(371, 529), 8192 },
+        };
+        for (const Case &c : cases) {
+            gpuscale::Params p;             // 默认 Lanczos 3（AR 最严）
+            gpuscale::ImagePlacement im;
+            im.srcRect = QRect(QPoint(0, 0), c.src);
+            im.dstRect = c.dstRect;
+            im.scale = double(c.full.width()) / double(c.src.width());
+            im.full = c.full;
+            im.off = c.off;
+            const gpuscale::Plan whole =
+                gpuscale::makePlacementPlan(c.src, c.target, im, p);
+            check(whole.valid(), QStringLiteral("㉑ %1：整图 Plan 有效").arg(c.name));
+            const QVector<gpuscale::TileSpec> tiles =
+                gpuscale::makeTilePlans(whole, c.target, c.maxTex);
+            check(!tiles.isEmpty(), QStringLiteral("㉑ %1：产生了 tile").arg(c.name));
+            const QRect targetRect(QPoint(0, 0), c.target);
+            const QRect visible = whole.dstRect.intersected(targetRect);
+            QRegion cover;
+            bool overlap = false, inside = true, shapeOk = true, texOk = true;
+            bool centerOk = true;
+            qint64 area = 0;
+            const double baseScaleX = double(c.src.width()) / double(c.full.width());
+            const double baseScaleY = double(c.src.height()) / double(c.full.height());
+            const double wholeScaleX = whole.useAR ? baseScaleX : whole.srcPerDstX;
+            const double wholeScaleY = whole.useAR ? baseScaleY : whole.srcPerDstY;
+            for (const gpuscale::TileSpec &ts : tiles) {
+                const gpuscale::Plan &tp = ts.plan;
+                if (!tp.valid() || !tp.tile || tp.targetH != c.target.height()
+                    || tp.targetRect.width() != tp.dst.width()
+                    || tp.targetRect.height() != tp.dst.height()
+                    || tp.targetRect.size() != tp.dst
+                    || tp.src != ts.srcRect.size()
+                    || ts.srcRect.width() > c.maxTex || ts.srcRect.height() > c.maxTex
+                    || !QRect(QPoint(0, 0), whole.src).contains(ts.srcRect)) {
+                    shapeOk = false;
+                }
+                if (tp.src.width() > c.maxTex || tp.src.height() > c.maxTex)
+                    texOk = false;
+                if (!targetRect.contains(tp.targetRect)
+                    || !visible.contains(tp.targetRect))
+                    inside = false;
+                if (cover.intersects(tp.targetRect)) overlap = true;
+                cover += tp.targetRect;
+                area += qint64(tp.targetRect.width()) * tp.targetRect.height();
+                //   每块取三个点：左上、右中、右下（覆盖 x/y 两端）
+                const QPoint pts[3] = {
+                    QPoint(0, 0),
+                    QPoint(tp.dst.width() - 1, tp.dst.height() / 2),
+                    QPoint(tp.dst.width() - 1, tp.dst.height() - 1),
+                };
+                for (const QPoint &q : pts) {
+                    const double gx = tp.tileOutOrigin.x() + tp.offX + q.x();
+                    const double gy = tp.tileOutOrigin.y() + tp.offY + q.y();
+                    const double cx = (gx + 0.5) * wholeScaleX - 0.5;
+                    const double cy = (gy + 0.5) * wholeScaleY - 0.5;
+                    const double tcx = (tp.offX + q.x() + 0.5) * tp.srcPerDstX - 0.5
+                                       + tp.srcShiftX + tp.tileTexOrigin.x();
+                    const double tcy = (tp.offY + q.y() + 0.5) * tp.srcPerDstY - 0.5
+                                       + tp.srcShiftY + tp.tileTexOrigin.y();
+                    if (qAbs(cx - tcx) > 2e-3 || qAbs(cy - tcy) > 2e-3)
+                        centerOk = false;
+                }
+            }
+            check(shapeOk, QStringLiteral("㉑ %1：tile Plan/源/目标形状一致").arg(c.name));
+            check(texOk, QStringLiteral("㉑ %1：每块源纹理不超过 maxTex").arg(c.name));
+            check(inside, QStringLiteral("㉑ %1：tile 目标都在可见区内").arg(c.name));
+            check(!overlap, QStringLiteral("㉑ %1：tile 目标互不重叠").arg(c.name));
+            check(cover.boundingRect() == visible
+                      && area == qint64(visible.width()) * visible.height(),
+                  QStringLiteral("㉑ %1：恰好覆盖可见区（面积 %2，期望 %3）")
+                      .arg(c.name).arg(area)
+                      .arg(qint64(visible.width()) * visible.height()));
+            check(centerOk, QStringLiteral("㉑ %1：采样中心平移回整图后一致").arg(c.name));
+        }
     }
 
     return check.finish();
