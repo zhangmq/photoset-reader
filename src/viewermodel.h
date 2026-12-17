@@ -113,6 +113,7 @@ class WebtoonSlot : public QObject
 public:
     explicit WebtoonSlot(QObject *parent = nullptr) : QObject(parent) {}
     QImage image() const { return m_image; }
+    std::shared_ptr<const hugeimage::TempRowStore> hugeSource() const { return m_huge; }
     QSize  srcSize() const { return m_srcSize; }
     qreal  scale() const { return m_scale; }
     QSize  full() const { return m_full; }
@@ -122,16 +123,17 @@ public:
     int    index() const { return m_index; }
     bool   used() const { return m_index >= 0; }
     void setTile(int index, const QImage &img, const QSize &srcSize, const QRect &srcRect,
-                 const QRect &dstRect, qreal scale, const QSize &full, const QPoint &off)
+                 const QRect &dstRect, qreal scale, const QSize &full, const QPoint &off,
+                 const std::shared_ptr<const hugeimage::TempRowStore> &huge = {})
     {   //   每个属性各发各的信号（见类头注释：共用信号会让 QML 每帧重传纹理）
         const bool idxNew  = (index != m_index);
         //   **只有真的换了图才发 imageChanged**（同一张图重发 = 让 QML 重传一次纹理）
-        const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey();
+        const bool imgNew  = idxNew || img.cacheKey() != m_image.cacheKey() || huge != m_huge;
         const bool tileNew = idxNew || srcRect != m_srcRect || dstRect != m_dstRect
                               || full != m_full || off != m_off
                               || !qFuzzyCompare(m_scale + 1.0, scale + 1.0);
         const bool sizeNew = idxNew || srcSize != m_srcSize;
-        if (imgNew || sizeNew) { m_image = img; m_srcSize = srcSize; emit imageChanged(); }
+        if (imgNew || sizeNew) { m_image = img; m_srcSize = srcSize; m_huge = huge; emit imageChanged(); }
         if (tileNew) { m_srcRect = srcRect; m_dstRect = dstRect; m_scale = scale;
                         m_full = full; m_off = off;
                         emit placementChanged(); }
@@ -140,7 +142,7 @@ public:
     void clear()
     {
         if (m_index < 0 && m_image.isNull()) return;
-        m_index = -1; m_image = QImage(); m_srcSize = QSize(); m_srcRect = QRect();
+        m_index = -1; m_image = QImage(); m_huge.reset(); m_srcSize = QSize(); m_srcRect = QRect();
         m_dstRect = QRect(); m_scale = 1; m_full = QSize(); m_off = QPoint();
         emit imageChanged();
         emit placementChanged();
@@ -152,6 +154,7 @@ signals:
     void indexChanged();
 private:
     QImage m_image;
+    std::shared_ptr<const hugeimage::TempRowStore> m_huge;
     QSize  m_srcSize;
     QRect  m_srcRect;
     QRect  m_dstRect;
@@ -327,6 +330,11 @@ public:
     //   ── `app::CanvasSource`：画布组件照这份留存清单整份重画 ──
     int    surfaceCount() const override { ensureSurfaces(); return m_slots.size(); }
     QImage surfaceImage(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->image() : QImage(); }
+    std::shared_ptr<const hugeimage::TempRowStore> surfaceHugeSource(int i) const override
+    {
+        ensureSurfaces();
+        return (i >= 0 && i < m_slots.size()) ? m_slots[i]->hugeSource() : std::shared_ptr<const hugeimage::TempRowStore>();
+    }
     QSize  surfaceSrcSize(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcSize() : QSize(); }
     QRect  surfaceSrcRect(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->srcRect() : QRect(); }
     QRect  surfaceDstRect(int i) const override { ensureSurfaces(); return (i >= 0 && i < m_slots.size()) ? m_slots[i]->dstRect() : QRect(); }
@@ -498,6 +506,15 @@ private:
         QImage image;                      // 占位图在这里已经画好（上层渲染用）
         bool placeholder = false;
     };
+    //   ★ 超大图 P2：页模式当前屏的后台顺序流（未完成）/ 已完成的临时源。
+    struct BigDecodeJob {
+        int index = -1;
+        quint64 token = 0;
+        quint64 epoch = 0;
+        QSize expected;
+        std::shared_ptr<hugeimage::TempRowStore> store;
+        std::shared_ptr<std::atomic_bool> cancel;
+    };
 
     //   ★ **post 交接点没有锁**：工作线程**完全不碰 `ViewerModel`**，也**不读**下面两个字段
     //     —— 它只解码 + 把结果 post 给一个**长期存在的主线程对象**（见 .cpp 的 `preload`）。
@@ -515,11 +532,23 @@ private:
     void onIndexStateChanged(int index, const imageread::Loaded &loaded);
     void syncRequests(const QHash<int, QSize> &desired);
     void maybeUpgradeCurrent();
+    void maybeStartBigDecode();
+    void pruneBigDecode();
+    void finishBigDecode(int index, quint64 token, quint64 epoch,
+                         const std::shared_ptr<hugeimage::TempRowStore> &store,
+                         bool ok, const QString &why);
+    bool needsBigDecode(int item, const QImage &preview) const;
+    std::shared_ptr<const hugeimage::TempRowStore> hugeSourceForItem(int item) const;
     bool itemInPasswordScope(int index, const QString &key) const;
     QHash<int, ViewState> m_states;        // 仅活跃请求（上层渲染状态）
     QHash<int, QSize> m_requested;         // 已经向模块声明的 (index → target)
     QSet<int> m_upgradeRequested;          // 已请求过补原图的条目（本次来源内不反复补）
     QVector<int> m_stateOrder;             // 已收到的渲染状态，按最近使用排序（保留下屏余量）
+    QHash<int, BigDecodeJob> m_bigJobs;    // 在飞（只当前屏）
+    QHash<int, std::shared_ptr<hugeimage::TempRowStore>> m_bigStores; // 已流完的完整源
+    QSet<int> m_bigTried;                  // 本屏试过（不支持/磁盘满时不反复起）
+    quint64 m_bigNextToken = 1;
+    quint64 m_bigEpoch = 1;
     void trimRetainedStates();
 
     // ══ 后台线：预取（**只**生产"某条目有结论"这一事实）══════════════════════

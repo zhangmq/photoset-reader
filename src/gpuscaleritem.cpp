@@ -246,6 +246,51 @@ public:
                    .arg(t.bytes / 1024).arg(c.nsecsElapsed() / 1000000);
         return &m_tilePool.last();
     }
+    //   超大图 P2：源缓存里的那一块已经是临时存储裁好的 QImage（RGBA8888），
+    //   不需要再从整图 QImage 取子块；键仍按"整图源身份 + 源矩形"。
+    TileSrc *ensureTileSrcFromCrop(const QImage &crop, quint64 sourceKey,
+                                   const QRect &srcKey, QRhiResourceUpdateBatch *rub,
+                                   bool *created)
+    {
+        if (TileSrc *t = findTileSrc(sourceKey, srcKey)) return t;
+        if (crop.isNull()) return nullptr;
+        const QRhiTexture::Format fmt = fmtForImage(rhi(), crop);
+        QRhiTexture *tex = rhi()->newTexture(fmt, crop.size(), 1);
+        if (!tex) return nullptr;
+        tex->setName(QByteArrayLiteral("gpuscale.tile.src"));
+        QElapsedTimer c;
+        c.start();
+        if (!tex->create()) {
+            delete tex;
+            return nullptr;
+        }
+        if (rub) {
+            if (fmt == QRhiTexture::BGRA8 && crop.format() == QImage::Format_RGB32) {
+                rub->uploadTexture(tex, crop);
+            } else {
+                QImage up = crop;
+                if (fmt == QRhiTexture::RGBA8
+                    && up.format() != QImage::Format_RGBA8888
+                    && up.format() != QImage::Format_RGBA8888_Premultiplied)
+                    up = up.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                rub->uploadTexture(tex, up);
+            }
+        }
+        TileSrc t;
+        t.imageKey = sourceKey;
+        t.src = srcKey;
+        t.tex = tex;
+        t.key = tileKeyFor(sourceKey, srcKey);
+        t.lastUse = m_frame;
+        t.bytes = qint64(crop.width()) * crop.height() * 4;
+        m_tilePool << t;
+        if (created) *created = true;
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] tile src create(crop) %1x%2 (%3 KB) %4ms")
+                   .arg(crop.width()).arg(crop.height())
+                   .arg(t.bytes / 1024).arg(c.nsecsElapsed() / 1000000);
+        return &m_tilePool.last();
+    }
     void evictTilePool(const QSet<quint64> &used)
     {
         //   先保证当前帧用到的 tile 不被淘汰；其它按 LRU 收到共享预算内。
@@ -468,13 +513,22 @@ public:
         for (int si = 0; si < surf.size() && si < wholePlans.size(); ++si) {
             const GpuScalerItem::Snapshot &s = surf[si];
             const gpuscale::Plan &wp = wholePlans[si];
-            if (s.image.isNull() || !wp.valid()) continue;
+            if ((s.image.isNull() && !s.huge) || !wp.valid()) continue;
             const QVector<gpuscale::TileSpec> specs =
                 gpuscale::makeTilePlans(wp, target, maxTex);
             for (const gpuscale::TileSpec &spec : specs) {
                 bool created = false;
-                TileSrc *ts = ensureTileSrc(s.image, s.image.cacheKey(), spec.srcRect,
-                                            rub, &created);
+                TileSrc *ts = nullptr;
+                if (s.huge) {
+                    QImage crop;
+                    if (!s.huge->readRect(spec.srcRect, &crop)) continue;
+                    ts = ensureTileSrcFromCrop(
+                        crop, (quint64(1) << 63) | s.huge->id(), spec.srcRect,
+                        rub, &created);
+                } else {
+                    ts = ensureTileSrc(s.image, s.image.cacheKey(), spec.srcRect,
+                                       rub, &created);
+                }
                 if (!ts) continue;
                 ts->lastUse = m_frame;
                 TileJob job;
@@ -1564,6 +1618,9 @@ void GpuScalerItem::setTileRender(bool on)
     if (m_tileRender == on) return;
     m_tileRender = on;
     emit tileRenderChanged();
+    //   计划里的纹理尺寸也随源（预览 / 全分辨率临时源）变 ⇒ 不能只 update()，
+    //   否则会拿旧 Plan 在整图/tile 路径之间错配一帧。
+    updatePlan();
     update();
 }
 
@@ -1631,6 +1688,7 @@ void GpuScalerItem::updatePlan()
     for (int i = 0; i < n; ++i) {
         Snapshot s;
         s.image = src->surfaceImage(i);
+        s.huge = src->surfaceHugeSource(i);
         s.srcSize = src->surfaceSrcSize(i);
         s.srcRect = src->surfaceSrcRect(i);
         s.dstRect = src->surfaceDstRect(i);
@@ -1638,7 +1696,8 @@ void GpuScalerItem::updatePlan()
         s.full  = src->surfaceFullSize(i);
         s.off   = src->surfaceOff(i);
         gpuscale::Plan pl;
-        if (!s.image.isNull() && !s.srcRect.isEmpty() && !s.dstRect.isEmpty() && s.scale > 0) {
+        if ((!s.image.isNull() || s.huge) && !s.srcRect.isEmpty() && !s.dstRect.isEmpty()
+            && s.scale > 0) {
             gpuscale::ImagePlacement im;
             im.dstRect = s.dstRect;
             im.full  = s.full;
@@ -1646,8 +1705,10 @@ void GpuScalerItem::updatePlan()
             //   ★ 几何按**源尺寸**给（模型已经算好），但采样/纹理/核宽按**纹理尺寸**算：
             //     降采样图（纹理 < 源）不能按源尺寸分配纹理（ensureSrc），也不能按源尺寸
             //     算抽头（会把核拉宽）。这里把源坐标的 srcRect / scale 换算到纹理坐标。
-            const QSize geom = s.srcSize.isValid() ? s.srcSize : s.image.size();
-            const QSize tex  = s.image.size();
+            const QSize geom = s.srcSize.isValid()
+                                   ? s.srcSize
+                                   : (s.huge ? s.huge->size() : s.image.size());
+            const QSize tex  = s.huge ? s.huge->size() : s.image.size();
             im.srcRect = s.srcRect;
             im.scale = s.scale;
             im = gpuscale::placementForTexture(im, geom, tex);

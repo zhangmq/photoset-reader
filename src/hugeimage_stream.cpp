@@ -6,6 +6,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 
+#include <atomic>
 #include <cstring>
 
 #ifdef Q_OS_UNIX
@@ -17,6 +18,7 @@ namespace {
 
 //   预留余量（不是画质阈值）：避免把文件系统写到只剩几 MB，导致后续翻页/日志写失败。
 constexpr qint64 kReserveBytes = 64LL * 1024 * 1024;
+std::atomic<quint64> g_nextStoreId{ 1 };
 
 QString storeDir()
 {
@@ -68,6 +70,7 @@ std::unique_ptr<TempRowStore> TempRowStore::create(const QSize &size, QString *w
     }
     auto store = std::unique_ptr<TempRowStore>(new TempRowStore);
     store->m_size = size;
+    store->m_id = g_nextStoreId.fetch_add(1, std::memory_order_relaxed);
     store->m_totalBytes = total;
     store->m_file.setFileTemplate(dirPath + QStringLiteral("/huge-XXXXXX"));
     store->m_file.setAutoRemove(true);

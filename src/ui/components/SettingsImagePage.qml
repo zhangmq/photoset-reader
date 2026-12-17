@@ -68,7 +68,7 @@ Item {
         //     默认关，开 = 可见区域从整图解码结果裁出并上传（不改变解码结果/清晰度）。
         SettingsRow {
             label: qsTr("Tile rendering")
-            description: qsTr("Draw a page as visible tiles, or a webtoon as visible column-width strips, instead of one whole GPU texture. No single texture exceeds the GPU limit, quality is unchanged, and off-screen tiles are evicted from a bounded cache")
+            description: qsTr("Draw a page as visible tiles, or a webtoon as visible column-width strips, instead of one whole GPU texture. No single texture exceeds the GPU limit, quality is unchanged, and off-screen tiles are evicted from a bounded cache. For oversized images, extra detail is decoded sequentially in the background on demand and kept in a temporary file")
             Switch {
                 checked: ui.settingsDraft.tileRender
                 onToggled: ui.settingsDraft.tileRender = !ui.settingsDraft.tileRender

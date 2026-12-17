@@ -8,6 +8,7 @@
 #include "placeholder.h"
 #include "prefetchdepth.h"
 #include "hugeimage.h"
+#include "decode/capabilities.h"
 #include "memstats.h"
 
 #include <QCoreApplication>
@@ -16,6 +17,7 @@
 #include <QPainter>
 #include <QPen>
 #include <QVariantMap>
+#include <QPointer>
 #include <QMetaObject>
 #include <QThread>
 #include <QTimer>
@@ -90,6 +92,11 @@ ViewerModel::ViewerModel(bool prefetchEnabled, bool downsampleOnLoad, SessionInh
 ViewerModel::~ViewerModel()
 {
     if (m_playing && m_inhibit) m_inhibit->setActive(false);
+    for (auto &job : m_bigJobs)
+        if (job.cancel) job.cancel->store(true);
+    m_bigJobs.clear();
+    m_bigStores.clear();
+    m_bigTried.clear();
     m_poster->valid = false;
     m_poster->target = nullptr;
 }
@@ -129,6 +136,13 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_stateOrder.clear();
     m_requested.clear();
     m_upgradeRequested.clear();
+    //   换来源：在飞超大图流全部作废（sink 下一带即停）。
+    ++m_bigEpoch;
+    for (auto &job : m_bigJobs)
+        if (job.cancel) job.cancel->store(true);
+    m_bigJobs.clear();
+    m_bigStores.clear();
+    m_bigTried.clear();
     m_pipe->setSequence(seq);
     m_wtSeq.reset();
     m_wtContentIds.clear();
@@ -731,12 +745,14 @@ void ViewerModel::recalcTiles()
                              qMax(1, int(std::ceil(geom.height() * sc))));
             const QPoint off(qRound(m_tile[i].panDevX) - dst.x(), qRound(m_tile[i].panDevY) - dst.y());
             //   ★ 传**源尺寸**：纹理可能是降采样图，渲染侧按 纹理/源 换算（2026-12-12）。
-            m_slots[slot]->setTile(i, img, geom, src, dst, sc, full, off);
+            m_slots[slot]->setTile(i, img, geom, src, dst, sc, full, off,
+                                   hugeSourceForItem(i == 0 ? m_shownItemA : m_shownItemB));
             ++slot;
         }
         for (; slot < m_slots.size(); ++slot) m_slots[slot]->clear();
     }
     emit surfacesChanged();
+    if (!m_webtoon) maybeStartBigDecode();
 }
 
 //   画布尺寸（源像素口径，还没乘 zoom）：**双幅 = 两页拼成一张画布**。
@@ -865,6 +881,7 @@ void ViewerModel::setTileRender(bool on)
     qCDebug(lcUi).noquote() << QStringLiteral("[ui] viewer: tile render -> %1")
                                    .arg(m_tileRender ? QStringLiteral("on") : QStringLiteral("off"));
     emit tileRenderChanged();
+    pruneBigDecode();
     invalidateSurfaces();
 }
 
@@ -1297,6 +1314,7 @@ void ViewerModel::setWebtoon(bool on)
     if (m_webtoon == on) return;
     if (m_playing) setPlaying(false);          // 幻灯片 ↔ 自动滚动 不跨模式
     m_webtoon = on;
+    pruneBigDecode();
     emit presentationPendingChanged();         // 模式变了 ⇒ 页模式的等回执状态作废/重来
     //   ★ OSD 的在途 probe 换代（模式切换后结论不混用）；解码请求由 reconcile 按新窗口同步。
     ++m_epoch;
@@ -1839,6 +1857,153 @@ void ViewerModel::maybeUpgradeCurrent()
     }
 }
 
+//   ══ 超大图 P2：放大到预览不够时才启动后台顺序流（用户方案：不在适应窗口预先整解）══
+//     当前屏支持多个条目（双幅）；每个条目一个临时源，流量/临时文件只为当前屏保留。
+bool ViewerModel::needsBigDecode(int item, const QImage &preview) const
+{
+    if (!m_tileRender || m_webtoon || item < 0 || preview.isNull() || !m_seq)
+        return false;
+    const QSize src = itemSourceSize(item);
+    if (src.isEmpty() || !hugeimage::needsDownscale(src, prefetch::budgetBytes()))
+        return false;
+    const qreal sc = decodeDisplayScale(item);
+    if (!(sc > 0)) return false;
+    const qreal needW = qreal(src.width()) * sc;
+    const qreal needH = qreal(src.height()) * sc;
+    return qreal(preview.width()) + 0.5 < needW
+           || qreal(preview.height()) + 0.5 < needH;
+}
+
+std::shared_ptr<const hugeimage::TempRowStore>
+ViewerModel::hugeSourceForItem(int item) const
+{
+    if (!m_tileRender || m_webtoon) return {};
+    const auto it = m_bigStores.constFind(item);
+    if (it == m_bigStores.cend()) return {};
+    //   缩小到预览已经够用时，切回 P1 预览（否则全分辨率 tile 会再次铺满全图）。
+    const auto st = m_states.constFind(item);
+    if (st != m_states.cend() && needsBigDecode(item, st->image)) return it.value();
+    return {};
+}
+
+void ViewerModel::maybeStartBigDecode()
+{
+    //   CPU（Smooth）路径不消费临时源 tile；不给它白解一张完整超大图。
+    if (!m_tileRender || m_webtoon || !m_seq
+        || m_scaleAlgorithm == QStringLiteral("smooth"))
+        return;
+    for (int i = 0; i < 2; ++i) {
+        const int item = (i == 0) ? m_shownItemA : m_shownItemB;
+        if (item < 0 || item >= m_seq->count()) continue;
+        if (m_bigJobs.contains(item) || m_bigStores.contains(item)
+            || m_bigTried.contains(item))
+            continue;
+        const auto st = m_states.constFind(item);
+        if (st == m_states.cend() || st->placeholder || st->image.isNull()) continue;
+        if (!needsBigDecode(item, st->image)) continue;
+        const Sequence::Item &si = m_seq->at(item);
+        //   容器成员要顺序解包流（还没接）；多页只支持第 0 页（provider 契约）。
+        if (!si.loc.members.isEmpty() || si.loc.page != 0 || si.loc.diskPath.isEmpty())
+            continue;
+        const QSize src = itemSourceSize(item);
+        QString why;
+        std::unique_ptr<hugeimage::TempRowStore> uniqueStore =
+            hugeimage::TempRowStore::create(src, &why);
+        m_bigTried.insert(item);
+        if (!uniqueStore) {
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] huge stream unavailable item=%1: %2")
+                       .arg(item).arg(why);
+            continue;
+        }
+        std::shared_ptr<hugeimage::TempRowStore> store(std::move(uniqueStore));
+        BigDecodeJob job;
+        job.index = item;
+        job.token = m_bigNextToken++;
+        job.epoch = m_bigEpoch;
+        job.expected = src;
+        job.store = store;
+        job.cancel = std::make_shared<std::atomic_bool>(false);
+        m_bigJobs.insert(item, job);
+
+        decode::Source source;
+        source.isDisk = true;
+        source.path = si.loc.diskPath;
+        const quint64 token = job.token;
+        const quint64 epoch = job.epoch;
+        auto cancel = job.cancel;
+        QPointer<ViewerModel> self(this);
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] huge stream start item=%1 %2x%3")
+                   .arg(item).arg(src.width()).arg(src.height());
+        QtConcurrent::run([self, item, token, epoch, source, src, cancel, store]() {
+            QString error;
+            const bool ok = decode::Capabilities::instance().decodeStream(
+                source, 0, src,
+                [cancel, store](int y, int rows, const QImage &band) {
+                    if (cancel->load(std::memory_order_relaxed)) return false;
+                    return store->appendRows(y, band, nullptr);
+                },
+                &error);
+            if (!self) return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, item, token, epoch, store, ok, error]() {
+                    if (self)
+                        self->finishBigDecode(item, token, epoch, store, ok, error);
+                },
+                Qt::QueuedConnection);
+        });
+    }
+}
+
+void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
+                                  const std::shared_ptr<hugeimage::TempRowStore> &store,
+                                  bool ok, const QString &why)
+{
+    const auto it = m_bigJobs.find(index);
+    if (it == m_bigJobs.cend() || it->token != token) return;
+    m_bigJobs.erase(it);
+    const bool current = !m_webtoon
+                         && (index == m_shownItemA || index == m_shownItemB);
+    if (!ok || !store || !store->complete() || epoch != m_bigEpoch || !current
+        || !m_tileRender) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] huge stream drop item=%1 ok=%2 why=%3")
+                   .arg(index).arg(ok ? 1 : 0)
+                   .arg(why.isEmpty() ? QStringLiteral("incomplete") : why);
+        return;
+    }
+    m_bigStores.insert(index, store);
+    qCDebug(lcUi).noquote()
+        << QStringLiteral("[ui] huge stream ready item=%1 %2x%3")
+               .arg(index).arg(store->size().width()).arg(store->size().height());
+    //   当前屏可能已经放大（或稍后才放大）；让组件重新取源清单。
+    invalidateSurfaces();
+}
+
+void ViewerModel::pruneBigDecode()
+{
+    QSet<int> keep;
+    if (m_tileRender && !m_webtoon) {
+        if (m_shownItemA >= 0) keep.insert(m_shownItemA);
+        if (m_shownItemB >= 0) keep.insert(m_shownItemB);
+    }
+    for (auto it = m_bigJobs.begin(); it != m_bigJobs.end(); ) {
+        if (keep.contains(it.key())) { ++it; continue; }
+        if (it->cancel) it->cancel->store(true);
+        it = m_bigJobs.erase(it);
+    }
+    for (auto it = m_bigStores.begin(); it != m_bigStores.end(); ) {
+        if (keep.contains(it.key())) { ++it; continue; }
+        it = m_bigStores.erase(it);
+    }
+    for (auto it = m_bigTried.begin(); it != m_bigTried.end(); ) {
+        if (keep.contains(*it)) { ++it; continue; }
+        it = m_bigTried.erase(it);
+    }
+}
+
 bool ViewerModel::itemInPasswordScope(int index, const QString &key) const
 {
     if (!m_seq || key.isEmpty() || index < 0 || index >= m_seq->count()) return false;
@@ -2315,6 +2480,8 @@ bool ViewerModel::updateDisplay(int start, const QVector<int> &items)
     //     （降采样换纹理不改"这一页多大"；2026-12-12）。
     m_shownItemA = items.value(0, -1);
     m_shownItemB = items.value(1, -1);
+    //   换屏后旧屏的临时源/在流立即作废（用户：换图删除；不持久化）。
+    pruneBigDecode();
     //   ★ **按幅判变化、按幅 emit**（2026-11-05 用户报"双幅时第一幅比第二幅刷得勤"）：
     //     以前只要任一格变了就两个信号都发 ⇒ 双幅里第二页晚到时，第一页（没变）也被重新
     //     赋值一次（QML 那边等于重传纹理 / 重画），看起来就是"第一幅一直在刷"。

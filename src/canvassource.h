@@ -9,6 +9,8 @@
 
 #include <memory>
 
+#include "hugeimage_stream.h"
+
 // ══ 画布组件的数据来源（模型实现）══════════════════════════════════════════
 //   用户 2026-12-09：一个铺满窗口的**保留模式组件**，模型里存一份**留存的**
 //   "画面上的每张图"（图 + 原图矩形 + 目标矩形 + 缩放），组件照着这份整份重画。
@@ -90,6 +92,14 @@ public:
     //   `off` = 整幅的 (0,0) 落在画布的哪个位置（设备像素，可负）：
     //   整幅行 = 画布行 + off.y()，整幅列 = 画布列 + off.x()。这就是采样原点。
     virtual QPoint  surfaceOff(int i) const { (void)i; return QPoint(0, 0); }
+    //   ★ 超大图 P2：条目可选的**完整源**临时存储（仅分块渲染/页模式暴露）。
+    //     有它时渲染按 store->size() 的完整纹理尺寸取图像素（逐 tile 从临时文件读），
+    //     `surfaceImage()` 仍是 P1 预览图（CPU 路径/未完成时用）。
+    virtual std::shared_ptr<const hugeimage::TempRowStore> surfaceHugeSource(int i) const
+    {
+        (void)i;
+        return {};
+    }
 
     //   ── 纵向滚动（条漫）：画布按**文档行**锚定，滚动只有一个整数输入 ──────────
     //   `webtoon()` = 这是一列**纵向滚动**的条漫（页模式 / 双幅 = false）。

@@ -35,6 +35,7 @@ public:
     TempRowStore &operator=(const TempRowStore &) = delete;
 
     QSize size() const { return m_size; }
+    quint64 id() const { return m_id; }
     qint64 totalBytes() const { return m_totalBytes; }
     int writtenRows() const;
     bool complete() const;
@@ -48,6 +49,7 @@ public:
 private:
     TempRowStore() = default;
     QSize m_size;
+    quint64 m_id = 0;
     qint64 m_totalBytes = 0;
     mutable QTemporaryFile m_file;
     mutable QMutex m_mutex;

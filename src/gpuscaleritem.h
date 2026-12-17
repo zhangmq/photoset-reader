@@ -43,6 +43,9 @@ public:
     //   画布模式下"这一帧要画的一条"（从模型那份留存清单现取；不改模型状态）
     struct Snapshot {
         QImage image;
+        //   ★ 超大图 P2：完整源临时存储（仅分块页模式）。有它时纹理尺寸 = store->size()，
+        //     tile 源从临时文件按源矩形读；`image` 仍是 P1 预览（CPU 路径/回退用）。
+        std::shared_ptr<const hugeimage::TempRowStore> huge;
         QSize  srcSize;      // 源尺寸（扫描期已知；图可能是小占位）
         QRect  srcRect;
         QRect  dstRect;
