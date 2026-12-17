@@ -75,7 +75,9 @@ ViewerModel::ViewerModel(bool prefetchEnabled, bool downsampleOnLoad, SessionInh
 
     m_beat = new QTimer(this);
     m_beat->setSingleShot(true);
-    m_beat->setTimerType(Qt::CoarseTimer);
+    //   ★ 停留闹钟是**每屏最小停留**：必须用 PreciseTimer，CoarseTimer 可以早醒最多 5%
+    //     （500ms 实测约 474ms 就 fire，等于把"至少停留 500ms"变成 474ms）。
+    m_beat->setTimerType(Qt::PreciseTimer);
     connect(m_beat, &QTimer::timeout, this, &ViewerModel::onBeat);
 
     m_stat = new QTimer(this);
@@ -388,7 +390,15 @@ void ViewerModel::armBeat()
     const int cur = screenStart(m_pos);
     if (!m_playing || m_cursor != cur || m_keyCount == 0) { m_beat->stop(); return; }
     if (!currentScreenPresented()) { m_beat->stop(); return; }
-    const qint64 remain = qint64(m_intervalMs) - (nowMs() - m_shownAtMs);
+    const qint64 elapsed = nowMs() - m_shownAtMs;
+    const qint64 remain = qint64(m_intervalMs) - elapsed;
+    //   ★ 诊断（debug）：挂钟时刻/剩余，用于核对"回执 → 挂钟"和改间隔后的重挂。
+    if (lcUi().isDebugEnabled()) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] beat arm: pos=%1 interval=%2 remaining=%3 elapsed=%4")
+                   .arg(m_pos).arg(m_intervalMs)
+                   .arg(remain > 0 ? remain : 0).arg(elapsed);
+    }
     m_beat->start(remain > 0 ? int(remain) : 0);
 }
 
@@ -446,6 +456,12 @@ void ViewerModel::onStatTick()
 void ViewerModel::onBeat()
 {
     if (!m_playing) return;
+    //   ★ 诊断（debug）：闹钟真正到点才打；到点后 `advanceSlideshow()` 还会复核回执。
+    if (lcUi().isDebugEnabled()) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] beat fire: pos=%1 cursor=%2 interval=%3")
+                   .arg(m_pos).arg(m_cursor).arg(m_intervalMs);
+    }
     advanceSlideshow();
 }
 
@@ -465,8 +481,10 @@ bool ViewerModel::currentScreenPresented() const
             && m_handedAtFrameCount < m_presentedFrameCount;
 }
 
-//   ★ **呈现回执**：QML 每呈现一帧调一次（`FrameAnimation`）。
-//     条漫播放时每帧都调（自动滚动）；页模式只在等回执时调一次（人工翻页与幻灯片共用）。
+//   ★ **呈现回执**：条漫由 `FrameAnimation` 每帧调一次；页模式由窗口
+//     `afterFrameEnd` 在**这一帧真正提交渲染之后**调（人工翻页与幻灯片共用）。
+//     不再用 `FrameAnimation.triggered` 当页模式回执：它在本帧渲染之前触发，
+//     实测会在新屏真正上屏前 48–74ms 就把停留闹钟挂早。
 void ViewerModel::framePresented()
 {
     ++m_statFrames;                     // 每秒体检：区分"渲染没给帧"和"被帧门挡了"
@@ -505,13 +523,20 @@ void ViewerModel::framePresented()
             stopPlaying(tr("End reached · auto-scroll stopped"));
         return;
     }
-    //   页模式：帧号 +1（唯一写点）。交出屏幕后的第一帧 = 它的呈现回执。
+    //   页模式：帧号 +1（唯一写点）。交出屏幕后的第一帧 = 它的呈现回执；
+    //   该调用来自窗口 `afterFrameEnd`（真正渲染之后），不是 QML `FrameAnimation`。
     const bool wasPending = presentationPending();
     ++m_presentedFrameCount;
     if (!wasPending) return;
     if (currentScreenPresented()) {
         //   停留计时从**真正被呈现**这一刻起算；回执到了才允许挂闹钟。
         m_shownAtMs = nowMs();
+        //   ★ 诊断（debug）：呈现回执与目标/游标，和 `beat arm` 对照看挂钟时机。
+        if (lcUi().isDebugEnabled()) {
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] receipt: pos=%1 cursor=%2 frame=%3")
+                       .arg(m_pos).arg(m_cursor).arg(m_presentedFrameCount);
+        }
         if (m_playing) armBeat();
     }
     emit presentationPendingChanged();
@@ -524,8 +549,20 @@ void ViewerModel::advanceSlideshow()
 {
     if (!m_playing || m_webtoon) return;
     const int cur = screenStart(m_pos);
-    if (m_cursor != cur || m_keyCount == 0) return;   // 兜底：没有已上屏的当前屏
-    if (!currentScreenPresented()) return;            // 兜底：还没拿到呈现回执
+    if (m_cursor != cur || m_keyCount == 0) {
+        if (lcUi().isDebugEnabled())
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] slideshow advance rejected: pos=%1 cursor=%2 cur=%3 (cursor mismatch)")
+                       .arg(m_pos).arg(m_cursor).arg(cur);
+        return;
+    }
+    if (!currentScreenPresented()) {
+        if (lcUi().isDebugEnabled())
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] slideshow advance rejected: pos=%1 cursor=%2 (no receipt)")
+                       .arg(m_pos).arg(m_cursor);
+        return;
+    }
     const int next = nextScreen(cur, +1);
     if (next < 0) { stopPlaying(tr("End reached · slideshow stopped")); return; }
     act(next, +1);
@@ -602,7 +639,14 @@ void ViewerModel::setIntervalMs(int ms)
 {
     const int want = qMax(app::kMinSlideshowIntervalMs, ms);
     if (m_intervalMs == want) return;
+    const int old = m_intervalMs;
     m_intervalMs = want;
+    //   ★ 诊断（debug）：记录当前 viewer 的调速；全局默认的改动见 UiModel。
+    if (lcUi().isDebugEnabled()) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] viewer interval: %1 -> %2 ms (playing=%3 pos=%4 cursor=%5)")
+                   .arg(old).arg(want).arg(m_playing ? 1 : 0).arg(m_pos).arg(m_cursor);
+    }
     emit intervalChanged();
     if (m_playing) armBeat();   // 按剩余时间重挂：改间隔不重启这一屏的停留
 }
@@ -1488,7 +1532,12 @@ void ViewerModel::zoomToRatio(qreal ratio)
 //     拿它来挡按键会让等待期间全放行 ⇒ 一路跳着上屏（跳过一整串）。
 void ViewerModel::stepPage(int delta)
 {
-    if (!m_seq || m_seq->count() <= 0) { evaluateScreen(); return; }
+    if (!m_seq || m_seq->count() <= 0) {
+        if (lcUi().isDebugEnabled())
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] stepPage dir=%1 -> dropped (no sequence)").arg(delta);
+        evaluateScreen(); return;
+    }
     //   条漫：没有"翻页"，同一个动作 = **滚一屏**（上/下键、PgUp/PgDn、底栏 ⏮⏭ 全部沿用）
     if (m_webtoon) {
         const qreal dpr = (m_dpr > 0) ? m_dpr : 1.0;
@@ -1500,11 +1549,35 @@ void ViewerModel::stepPage(int delta)
 
     //   当前屏还没结论，或已交给画面但还没拿到呈现回执 ⇒ 这次推进丢掉
     //   （播放态也一样：不折叠、不排队）。
-    if (!screenSettled() || !currentScreenPresented()) { evaluateScreen(); return; }
+    const bool settled = screenSettled();
+    const bool presented = currentScreenPresented();
+    if (!settled || !presented) {
+        //   ★ 诊断（debug）：每次按键调用都记录结果/原因（含自动重复），用于核对接受时机。
+        if (lcUi().isDebugEnabled()) {
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> dropped (settled=%4 presented=%5 playing=%6)")
+                       .arg(delta).arg(m_pos).arg(m_cursor)
+                       .arg(settled ? 1 : 0).arg(presented ? 1 : 0)
+                       .arg(m_playing ? 1 : 0);
+        }
+        evaluateScreen(); return;
+    }
 
     const int start = screenStart(m_pos);
     const int next = nextScreen(start, dir);      // 到头 ⇒ -1（位置不动）
-    if (next < 0) { evaluateScreen(); return; }
+    if (next < 0) {
+        if (lcUi().isDebugEnabled()) {
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> dropped (end)")
+                       .arg(delta).arg(m_pos).arg(m_cursor);
+        }
+        evaluateScreen(); return;
+    }
+    if (lcUi().isDebugEnabled()) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> accepted next=%4 playing=%5")
+                   .arg(delta).arg(m_pos).arg(m_cursor).arg(next).arg(m_playing ? 1 : 0);
+    }
     act(next, dir);
 }
 

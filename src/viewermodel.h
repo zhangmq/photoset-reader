@@ -189,8 +189,9 @@ class ViewerModel : public QObject, public app::CanvasSource
     //   ★ 幻灯片（13 §九·补·二）：`playing` **只是一个状态**（没有幻灯片对象）
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY playingChanged)
     Q_PROPERTY(int cursor READ cursor WRITE setCursor NOTIFY currentChanged)  // 写 = 跳转；= 本屏起点
-    //   ★ 当前屏已经交给 QML、但还没收到它的一帧呈现回调。QML 只在为真时开
-    //     FrameAnimation（外加条漫播放时）；拿到回调后停下，不让渲染循环空转。
+    //   ★ 当前屏已经交给 QML、但还没收到它的一帧呈现回调。QML 在页模式用
+    //     FrameAnimation 只在为真时维持帧循环；真正回执来自窗口 afterFrameEnd，
+    //     拿到后停下，不让渲染循环空转。
     Q_PROPERTY(bool presentationPending READ presentationPending
                                NOTIFY presentationPendingChanged)
 
@@ -264,8 +265,8 @@ public:
     void jumpNow(int imageIndex);
     Q_INVOKABLE void stepFolder(int delta);  // ★ 给 QML 的同一件事（`delta` = ±1）
     Q_INVOKABLE void togglePlaying();        // ★ 幻灯片：播放 ⇄ 暂停（`Space` / ⏯）
-    //   ★ 呈现回执：QML 每呈现一帧调一次（`QtQuick.FrameAnimation`）。
-    //     条漫播放时每帧都调（自动滚动）；页模式只在等回执时调一次（人工翻页与幻灯片共用）。
+    //   ★ 呈现回执：条漫由 `QtQuick.FrameAnimation` 每帧调一次（自动滚动）；
+    //     页模式由窗口 `afterFrameEnd` 在**本帧渲染提交之后**调一次（人工翻页与幻灯片共用）。
     Q_INVOKABLE void framePresented();
 
     // ── 幻灯片 ────────────────────────────────────────────────────────────

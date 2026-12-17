@@ -103,15 +103,28 @@ Item {
         id: aboutDialog
     }
 
-    // ── 呈现回执：每呈现一帧叫一次 viewer ──
-    //   · 条漫播放：每帧都要推进自动滚动；
-    //   · 页模式：只在"屏幕已交出去、还没收到这一屏的呈现回执"时开一帧
-    //     （人工翻页 / 幻灯片挂钟都等这个回执），回执到后立即停，不让渲染循环空转。
+    // ── 呈现回执 ──
+    //   · 条漫播放：FrameAnimation 每帧推进自动滚动（每帧都调 viewer.framePresented）；
+    //   · 页模式：FrameAnimation 只在有 `presentationPending` 时维持帧循环，**triggered
+    //     本身不算呈现回执**——它在当前帧真正渲染之前。页模式回执改挂窗口的
+    //     `afterFrameEnd`（场景图提交完这一帧之后才调 viewer.framePresented），
+    //     保证 `m_shownAtMs` / 挂闹钟锚定在画面已经渲染之后（viewer 的帧号比较保证
+    //     每屏只认第一次回执）。
     FrameAnimation {
         running: ui.viewer !== null
                  && ((ui.viewer.playing && ui.viewer.webtoon)
                      || ui.viewer.presentationPending)
-        onTriggered: ui.viewer.framePresented()
+        onTriggered: {
+            if (ui.viewer !== null && ui.viewer.playing && ui.viewer.webtoon)
+                ui.viewer.framePresented()
+        }
+    }
+    Connections {
+        target: root.Window.window
+        function onAfterFrameEnd() {
+            if (ui.viewer !== null && ui.viewer.presentationPending)
+                ui.viewer.framePresented()
+        }
     }
     Rectangle {
         anchors.fill: parent

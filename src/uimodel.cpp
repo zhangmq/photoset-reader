@@ -518,7 +518,17 @@ int UiModel::slideshowIntervalMs() const { return m_settings.intervalMs(); }
 void UiModel::setSlideshowIntervalMs(int ms)
 {
     const int v = qMax(app::kMinSlideshowIntervalMs, ms);   // 下限的**唯一来源**（appsettings.h）
-    if (m_settings.intervalMs() != v) m_settings.setIntervalMs(v);
+    const int old = m_settings.intervalMs();
+    if (old != v) {
+        m_settings.setIntervalMs(v);
+        //   ★ 诊断（debug）：全局默认的改动；它**不动**已经打开的 viewer。
+        if (lcUi().isDebugEnabled()) {
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] slideshow default interval: %1 -> %2 ms (global only; open viewer=%3 ms)")
+                       .arg(old).arg(v)
+                       .arg(m_src.vm ? m_src.vm->intervalMs() : -1);
+        }
+    }
     // ★ 这是**全局默认**：只落盘，不动当前 viewer（当前间隔在 `ui.viewer.intervalMs`）
     emit slideshowIntervalMsChanged();
 }
