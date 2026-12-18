@@ -8,14 +8,18 @@
 #include "placeholder.h"
 #include "prefetchdepth.h"
 #include "hugeimage.h"
+#include "archivesource.h"
 #include "decode/capabilities.h"
 #include "memstats.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QColor>
+#include <QDir>
 #include <QPainter>
 #include <QPen>
+#include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QVariantMap>
 #include <QPointer>
 #include <QMetaObject>
@@ -97,6 +101,7 @@ ViewerModel::~ViewerModel()
     m_bigJobs.clear();
     m_bigStores.clear();
     m_bigTried.clear();
+    m_directItems.clear();
     m_poster->valid = false;
     m_poster->target = nullptr;
 }
@@ -143,6 +148,10 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_bigJobs.clear();
     m_bigStores.clear();
     m_bigTried.clear();
+    m_directItems.clear();
+    m_tileCoverageDataReady = false;
+    m_tileCoverageFrame = 0;
+    m_tileSrc[0] = m_tileSrc[1] = QRect();
     m_pipe->setSequence(seq);
     m_wtSeq.reset();
     m_wtContentIds.clear();
@@ -403,7 +412,16 @@ void ViewerModel::armBeat()
     if (!m_beat) return;
     const int cur = screenStart(m_pos);
     if (!m_playing || m_cursor != cur || m_keyCount == 0) { m_beat->stop(); return; }
-    if (!currentScreenPresented()) { m_beat->stop(); return; }
+    if (!currentScreenPresented()) {
+        if (lcUi().isDebugEnabled()) {
+            qCDebug(lcUi).noquote()
+                << QStringLiteral("[ui] beat hold: pos=%1 cursor=%2 tile=%3 frame=%4")
+                       .arg(m_pos).arg(m_cursor)
+                       .arg(m_tileCoverageDataReady ? 1 : 0).arg(m_presentedFrameCount);
+        }
+        m_beat->stop();
+        return;
+    }
     const qint64 elapsed = nowMs() - m_shownAtMs;
     const qint64 remain = qint64(m_intervalMs) - elapsed;
     //   ★ 诊断（debug）：挂钟时刻/剩余，用于核对"回执 → 挂钟"和改间隔后的重挂。
@@ -482,8 +500,12 @@ void ViewerModel::onBeat()
 //   当前屏已交给 QML、但还没收到它的第一帧回调 ⇒ 正在等呈现回执。
 bool ViewerModel::presentationPending() const
 {
-    return !m_webtoon && m_keyCount > 0
-            && m_handedAtFrameCount >= m_presentedFrameCount;
+    if (m_webtoon || m_keyCount <= 0) return false;
+    if (m_handedAtFrameCount >= m_presentedFrameCount) return true;
+    //   DirectTile：源行覆盖视口后，还要等一帧把 tile 真正画出来，才给呈现回执。
+    return m_tileRender && screenHasVisibleDirectTile()
+            && m_tileCoverageDataReady
+            && m_presentedFrameCount <= m_tileCoverageFrame;
 }
 
 //   当前**目标**屏 = 已经交给 QML 的那一屏，并且在交出之后收到过至少一次帧回调。
@@ -491,8 +513,12 @@ bool ViewerModel::presentationPending() const
 bool ViewerModel::currentScreenPresented() const
 {
     if (!m_seq || m_webtoon || m_keyCount <= 0) return false;
-    return m_cursor == screenStart(m_pos)
-            && m_handedAtFrameCount < m_presentedFrameCount;
+    if (m_cursor != screenStart(m_pos)
+        || m_handedAtFrameCount >= m_presentedFrameCount)
+        return false;
+    if (m_tileRender && screenHasVisibleDirectTile())
+        return m_tileCoverageDataReady && m_presentedFrameCount > m_tileCoverageFrame;
+    return true;
 }
 
 //   ★ **呈现回执**：条漫由 `FrameAnimation` 每帧调一次；页模式由窗口
@@ -693,6 +719,8 @@ void ViewerModel::recalcTiles()
 
     for (int i = 0; i < 2; ++i) {
         m_tile[i] = TileGeom{};
+        m_tileSrc[i] = QRect();
+        m_tileScale[i] = 1.0;
         const QImage img = (i == 0) ? m_imageA : m_imageB;
         if (img.isNull() || m_viewportPx.isEmpty() || !(kBase > 0)) continue;
         //   ★ 几何用**源尺寸**；源尺寸未知才退回纹理尺寸（只为健壮性）。
@@ -739,6 +767,8 @@ void ViewerModel::recalcTiles()
                       qRound(dst.width() / sc), qRound(dst.height() / sc));
             src = src.intersected(QRect(0, 0, geom.width(), geom.height()));
             if (src.isEmpty()) continue;
+            m_tileSrc[i] = src;
+            m_tileScale[i] = sc;
             //   精确源起点（带小数）：渲染侧据此算采样原点，不再从取整后的 src 反推
             //   ★ 整幅 = 这一页按 sc 缩放后的框；off = 整幅(0,0) 在画布里的位置（= pan − 切片左上）
             const QSize full(qMax(1, int(std::ceil(geom.width() * sc))),
@@ -751,8 +781,57 @@ void ViewerModel::recalcTiles()
         }
         for (; slot < m_slots.size(); ++slot) m_slots[slot]->clear();
     }
+    updateTileCoverageState();
     emit surfacesChanged();
-    if (!m_webtoon) maybeStartBigDecode();
+}
+
+bool ViewerModel::screenHasVisibleDirectTile() const
+{
+    if (!m_seq || m_webtoon) return false;
+    for (int i = 0; i < 2; ++i) {
+        if (m_tile[i].w <= 0.5 || m_tile[i].h <= 0.5) continue;
+        const int item = (i == 0) ? m_shownItemA : m_shownItemB;
+        if (item >= 0 && m_directItems.contains(item)) return true;
+    }
+    return false;
+}
+
+//   DirectTile 的源行是否已经覆盖当前视口（含 tile 核余量；顺序写，写完底部即含上方）。
+bool ViewerModel::tileRowsCoverViewport() const
+{
+    if (!m_tileRender || m_webtoon) return true;
+    for (int i = 0; i < 2; ++i) {
+        if (m_tile[i].w <= 0.5 || m_tile[i].h <= 0.5) continue;
+        const int item = (i == 0) ? m_shownItemA : m_shownItemB;
+        if (!m_directItems.contains(item)) continue;
+        const auto store = m_bigStores.value(item);
+        if (!store) return false;
+        const QRect src = m_tileSrc[i];
+        if (src.isEmpty()) continue;
+        qint64 need = qint64(src.bottom()) + 1;
+        //   makeTilePlans 的源范围会在可见区上下再加核支撑（最大 Lanczos3 × 降采样比）。
+        if (m_tileScale[i] > 0.0)
+            need += qint64(std::ceil(3.0 / m_tileScale[i])) + 3;
+        need = qMin<qint64>(need, store->size().height());
+        if (qint64(store->writtenRows()) < need) return false;
+    }
+    return true;
+}
+
+void ViewerModel::updateTileCoverageState()
+{
+    const bool covered = m_tileRender && !m_webtoon
+                         && screenHasVisibleDirectTile() && tileRowsCoverViewport();
+    if (covered == m_tileCoverageDataReady) return;
+    m_tileCoverageDataReady = covered;
+    //   源行齐了不代表上一帧已经在渲染线程看到它；多等一帧，确保 tile 纹理已在
+    //   覆盖后的那一帧里真正建出来/画出来（日志里 receipt/beat 不会早于 tile create）。
+    if (covered) m_tileCoverageFrame = m_presentedFrameCount + 1;
+    qCDebug(lcUi).noquote()
+        << QStringLiteral("[ui] tile cover %1: pos=%2 cursor=%3 frame=%4")
+               .arg(covered ? QStringLiteral("ready") : QStringLiteral("pending"))
+               .arg(m_pos).arg(m_cursor).arg(m_presentedFrameCount);
+    emit presentationPendingChanged();
 }
 
 //   画布尺寸（源像素口径，还没乘 zoom）：**双幅 = 两页拼成一张画布**。
@@ -870,8 +949,16 @@ void ViewerModel::setScaleAlgorithm(const QString &key)
     // 键串 → 枚举 → 规范化键（唯一映射在 gpuscale）
     const QString k = QLatin1String(gpuscale::algorithmKey(gpuscale::algorithmFromKey(key)));
     if (m_scaleAlgorithm == k) return;
+    const auto isCpu = [](const QString &a) {
+        return a == QStringLiteral("smooth") || a == QStringLiteral("nearest");
+    };
+    const bool wasSmooth = isCpu(m_scaleAlgorithm);
     m_scaleAlgorithm = k;
     emit scaleAlgorithmChanged();
+    if (wasSmooth != isCpu(k)) {
+        pruneBigDecode();
+        reconcile();
+    }
 }
 
 void ViewerModel::setTileRender(bool on)
@@ -883,6 +970,15 @@ void ViewerModel::setTileRender(bool on)
     emit tileRenderChanged();
     pruneBigDecode();
     invalidateSurfaces();
+    reconcile();
+}
+
+void ViewerModel::setSoftwareBackend(bool on)
+{
+    if (m_softwareBackend == on) return;
+    m_softwareBackend = on;
+    pruneBigDecode();
+    reconcile();
 }
 
 void ViewerModel::setViewport(qreal logicalW, qreal logicalH, qreal dpr)
@@ -1253,7 +1349,12 @@ app::WtSnapshot ViewerModel::webtoonSnapshot() const
         if (it == m_states.cend() || it->image.isNull()) continue;
         app::WtPixel p;
         p.placeholder = it->placeholder;
-        p.image = it->placeholder ? QImage() : it->image;
+        if (it->direct) {
+            p.image = QImage();
+            p.huge = m_bigStores.value(i);
+        } else {
+            p.image = it->placeholder ? QImage() : it->image;
+        }
         s.pixels.insert(m_wtContentIds.at(i), p);
     }
     return s;
@@ -1583,10 +1684,11 @@ void ViewerModel::stepPage(int delta)
         //   ★ 诊断（debug）：每次按键调用都记录结果/原因（含自动重复），用于核对接受时机。
         if (lcUi().isDebugEnabled()) {
             qCDebug(lcUi).noquote()
-                << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> dropped (settled=%4 presented=%5 playing=%6)")
+                << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> dropped (settled=%4 presented=%5 playing=%6 tile=%7)")
                        .arg(delta).arg(m_pos).arg(m_cursor)
                        .arg(settled ? 1 : 0).arg(presented ? 1 : 0)
-                       .arg(m_playing ? 1 : 0);
+                       .arg(m_playing ? 1 : 0)
+                       .arg(m_tileCoverageDataReady ? 1 : 0);
         }
         evaluateScreen(); return;
     }
@@ -1723,16 +1825,13 @@ qreal ViewerModel::decodeDisplayScale(int item) const
     return gpuscale::zoomForFit(src, m_viewportPx, gpuscale::Fit(m_fitMode));
 }
 
-//   ★ 载入降采样的**策略**（单一入口）：设置关且不是超大图 ⇒ 空（整解）；
-//     否则交给 `hugeimage.h`（档位 / 容差 / 内存上界都在那边）。
-//     普通图允许整解（`allowFull`），超大图永远不允许（"解不动"的兜底，与设置无关）。
+//   ★ 载入降采样的**策略**（单一入口）：P1 档位只看设置 + 视口显示倍率；
+//     不看内存、不看大图路由阈值。大图若走 DirectTile，根本不向这里请求。
 QSize ViewerModel::decodeTargetForSize(const QSize &src, qreal displayScale) const
 {
     if (!src.isValid() || src.isEmpty()) return {};
-    const qint64 budget = prefetch::budgetBytes();
-    const bool huge = hugeimage::needsDownscale(src, budget);
-    if (!huge && !m_downsampleOnLoad) return {};       // 设置关：普通图整解
-    return hugeimage::targetFor(src, displayScale, budget, /*allowFull=*/!huge);
+    if (!m_downsampleOnLoad) return {};
+    return hugeimage::targetFor(src, displayScale);
 }
 
 //   ★ 这一条**该解到多大**（显示坐标系；空 = 整解）。判据全在 `hugeimage.h`；
@@ -1748,10 +1847,9 @@ QSize ViewerModel::decodeTargetForItem(int item) const
         && item >= 0 && item < m_seq->count()) {
         const QSize src = m_seq->at(item).size;
         qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] decode target item=%1 %2x%3 -> %4x%5 (budget %6 MB)")
+            << QStringLiteral("[ui] decode target item=%1 %2x%3 -> %4x%5")
                    .arg(item).arg(src.width()).arg(src.height())
-                   .arg(target.width()).arg(target.height())
-                   .arg(prefetch::budgetBytes() / (1024 * 1024));
+                   .arg(target.width()).arg(target.height());
     }
     return target;
 }
@@ -1766,6 +1864,7 @@ QSize ViewerModel::prefetchTargetForItem(int item) const
 
 void ViewerModel::reconcile()
 {
+    if (m_webtoon) pruneBigDecode();
     QHash<int, QSize> desired;
     if (m_seq && m_seq->count() > 0) {
         QVector<int> items;
@@ -1797,6 +1896,16 @@ void ViewerModel::syncRequests(const QHash<int, QSize> &desired)
     }
     for (auto it = desired.cbegin(); it != desired.cend(); ++it) {
         const int index = it.key();
+        //   大图路由：超过最长边阈值的图在 tile 渲染开启时直接走顺序流，
+        //   不向 P1 管线发解码请求（不依赖预览，也不受内存预算影响）。
+        if (shouldUseDirectTile(index)) {
+            if (m_directItems.contains(index)) continue;
+            if (m_bigJobs.contains(index)) continue;
+            if (startDirectTile(index)) continue;
+            //   启动失败（磁盘等）：记入 tried，下面照常请求 P1 回退。
+        } else if (m_directItems.contains(index)) {
+            cancelDirectItem(index);
+        }
         const QSize target = m_upgradeRequested.contains(index) ? QSize() : it.value();
         const auto old = m_requested.constFind(index);
         if (old != m_requested.cend()) {
@@ -1825,7 +1934,7 @@ void ViewerModel::trimRetainedStates()
         bool removed = false;
         for (int i = 0; i < m_stateOrder.size(); ++i) {
             const int index = m_stateOrder.at(i);
-            if (m_requested.contains(index)) continue;
+            if (m_requested.contains(index) || m_directItems.contains(index)) continue;
             m_stateOrder.removeAt(i);
             m_states.remove(index);
             removed = true;
@@ -1844,139 +1953,236 @@ void ViewerModel::maybeUpgradeCurrent()
     const QVector<int> items = screenItems(screenStart(m_pos));
     for (int i : items) {
         if (i < 0 || i >= m_seq->count()) continue;
+        if (m_directItems.contains(i)) continue;
         if (!m_requested.contains(i) || m_upgradeRequested.contains(i)) continue;
         const auto st = m_states.constFind(i);
         if (st == m_states.cend() || st->image.isNull() || st->placeholder) continue;
         const QSize src = itemSourceSize(i);
         if (src.isEmpty()) continue;
         if (st->image.width() >= src.width() && st->image.height() >= src.height()) continue;
-        if (hugeimage::needsDownscale(src, prefetch::budgetBytes())) continue;
         m_upgradeRequested.insert(i);
         m_pipe->request(i, QSize());
         m_requested.insert(i, QSize());
     }
 }
 
-//   ══ 超大图 P2：放大到预览不够时才启动后台顺序流（用户方案：不在适应窗口预先整解）══
-//     当前屏支持多个条目（双幅）；每个条目一个临时源，流量/临时文件只为当前屏保留。
-bool ViewerModel::needsBigDecode(int item, const QImage &preview) const
+//   ══ 大图 DirectTile 路由：超过源尺寸阈值的大图直接走顺序流，不依赖 P1 预览。
+//     tile 渲染是前提；页模式和条漫共用这条路线，CPU/Smooth/Nearest 不走。
+bool ViewerModel::shouldUseDirectTile(int item) const
 {
-    if (!m_tileRender || m_webtoon || item < 0 || preview.isNull() || !m_seq)
+    if (!m_tileRender || m_softwareBackend || !m_seq || item < 0
+        || item >= m_seq->count())
         return false;
+    if (m_scaleAlgorithm == QStringLiteral("smooth")
+        || m_scaleAlgorithm == QStringLiteral("nearest"))
+        return false;
+    if (m_bigTried.contains(item)) return false;
     const QSize src = itemSourceSize(item);
-    if (src.isEmpty() || !hugeimage::needsDownscale(src, prefetch::budgetBytes()))
+    if (!hugeimage::isLargeImage(src)) return false;
+    const Sequence::Item &si = m_seq->at(item);
+    if (si.missing) return false;
+    //   压缩包成员：逐层顺序解包到临时文件（不整份进内存）；多页只支持第 0 页。
+    if (si.loc.page != 0 || si.loc.diskPath.isEmpty())
         return false;
-    const qreal sc = decodeDisplayScale(item);
-    if (!(sc > 0)) return false;
-    const qreal needW = qreal(src.width()) * sc;
-    const qreal needH = qreal(src.height()) * sc;
-    return qreal(preview.width()) + 0.5 < needW
-           || qreal(preview.height()) + 0.5 < needH;
+    return true;
+}
+
+bool ViewerModel::startDirectTile(int item)
+{
+    if (!m_seq || item < 0 || item >= m_seq->count()) return false;
+    const Sequence::Item &si = m_seq->at(item);
+    const QSize src = itemSourceSize(item);
+    QString why;
+    std::unique_ptr<hugeimage::TempRowStore> uniqueStore =
+        hugeimage::TempRowStore::create(src, &why);
+    if (!uniqueStore) {
+        m_bigTried.insert(item);
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] direct tile unavailable item=%1: %2")
+                   .arg(item).arg(why);
+        return false;
+    }
+    std::shared_ptr<hugeimage::TempRowStore> store(std::move(uniqueStore));
+    BigDecodeJob job;
+    job.index = item;
+    job.token = m_bigNextToken++;
+    job.epoch = m_bigEpoch;
+    job.expected = src;
+    job.store = store;
+    job.cancel = std::make_shared<std::atomic_bool>(false);
+    m_bigJobs.insert(item, job);
+    m_bigStores.insert(item, store);
+
+    //   DirectTile 不向 P1 管线要预览：给模型一个透明的 1×1 占位状态，
+    //   使粗粒度屏判定为“有图”，真正可见内容由已到达的源 tile 提供。
+    ViewState st;
+    st.image = QImage(1, 1, QImage::Format_RGBA8888);
+    st.image.fill(Qt::transparent);
+    st.loaded.hasBytes = true;
+    st.direct = true;
+    m_states.insert(item, st);
+    m_stateOrder.removeAll(item);
+    m_stateOrder.append(item);
+    m_directItems.insert(item);
+    m_requested.remove(item);
+    m_upgradeRequested.remove(item);
+    if (m_pipe) m_pipe->cancel(item);
+
+    decode::Source source;
+    source.isDisk = true;
+    source.path = si.loc.diskPath;
+    const quint64 token = job.token;
+    const quint64 epoch = job.epoch;
+    auto cancel = job.cancel;
+    const imageread::Location loc = si.loc;
+    QPointer<ViewerModel> self(this);
+    qCDebug(lcUi).noquote()
+        << QStringLiteral("[ui] direct tile start item=%1 %2x%3")
+               .arg(item).arg(src.width()).arg(src.height());
+    QtConcurrent::run([self, item, token, epoch, source, src, cancel, store, loc]() mutable {
+        QString error;
+        QVector<std::shared_ptr<QTemporaryFile>> rawChain;
+        if (!loc.members.isEmpty()) {
+            QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+            if (base.isEmpty())
+                base = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+            const QString dirPath = base + QStringLiteral("/huge-image");
+            QDir().mkpath(dirPath);
+            QString containerPath = loc.diskPath;
+            for (int level = 0; level < loc.members.size() && error.isEmpty(); ++level) {
+                const QString leaf = loc.members.at(level);
+                const QString suffix = QFileInfo(leaf).suffix();
+                auto raw = std::make_shared<QTemporaryFile>();
+                raw->setFileTemplate(dirPath + QStringLiteral("/member-XXXXXX")
+                                     + (suffix.isEmpty() ? QString() : QLatin1Char('.') + suffix));
+                raw->setAutoRemove(true);
+                if (!raw->open()) {
+                    error = QStringLiteral("cannot create temporary member file");
+                    break;
+                }
+                ArchiveSource archive;
+                if (!archive.open(containerPath, loc.passwords.value(level),
+                                  ArchiveSource::Entries::All)) {
+                    error = archive.needsPassword() ? QStringLiteral("password required")
+                                                    : archive.openError();
+                    break;
+                }
+                int memberIndex = -1;
+                for (int i = 0; i < archive.count(); ++i)
+                    if (archive.nameAt(i) == leaf) { memberIndex = i; break; }
+                if (memberIndex < 0) {
+                    error = QStringLiteral("archive member not found");
+                    break;
+                }
+                const auto sink = [cancel, raw](const char *data, qint64 len) {
+                    if (cancel->load(std::memory_order_relaxed)) return false;
+                    return raw->write(data, len) == len;
+                };
+                QString why;
+                bool passwordRequired = false;
+                if (!archive.extractAt(memberIndex, sink, &passwordRequired, &why)) {
+                    error = passwordRequired ? QStringLiteral("password required")
+                                             : (why.isEmpty()
+                                                    ? QStringLiteral("stream extraction failed")
+                                                    : why);
+                    break;
+                }
+                if (!raw->flush() || raw->error() != QFileDevice::NoError) {
+                    error = QStringLiteral("temporary member write failed");
+                    break;
+                }
+                rawChain.append(raw);
+                containerPath = raw->fileName();
+            }
+            if (!error.isEmpty()) {
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, item, token, epoch, store, error]() {
+                        if (self) self->finishBigDecode(item, token, epoch, store, false, error);
+                    },
+                    Qt::QueuedConnection);
+                return;
+            }
+            if (!rawChain.isEmpty()) source.path = rawChain.last()->fileName();
+            source.isDisk = true;
+        }
+        QElapsedTimer progressClock;
+        progressClock.start();
+        int lastNotified = 0;
+        const auto postProgress = [&]() {
+            if (!self) return;
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, item, token, epoch]() {
+                    if (self) self->bigProgress(item, token, epoch);
+                },
+                Qt::QueuedConnection);
+        };
+        const bool ok = decode::Capabilities::instance().decodeStream(
+            source, 0, src,
+            [cancel, store, &lastNotified, &progressClock, &postProgress]
+            (int y, int rows, const QImage &band) {
+                if (cancel->load(std::memory_order_relaxed)) return false;
+                if (!store->appendRows(y, band, nullptr)) return false;
+                if (y + rows - lastNotified >= 512 || progressClock.elapsed() >= 200) {
+                    lastNotified = y + rows;
+                    progressClock.restart();
+                    postProgress();
+                }
+                return true;
+            },
+            &error);
+        if (!self) return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, item, token, epoch, store, ok, error]() {
+                if (self)
+                    self->finishBigDecode(item, token, epoch, store, ok, error);
+            },
+            Qt::QueuedConnection);
+    });
+    scheduleDirectEval();
+    return true;
+}
+
+void ViewerModel::cancelDirectItem(int item)
+{
+    const auto jt = m_bigJobs.find(item);
+    if (jt != m_bigJobs.end()) {
+        if (jt->cancel) jt->cancel->store(true);
+        m_bigJobs.erase(jt);
+    }
+    if (m_bigStores.remove(item) > 0) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] direct tile release item=%1").arg(item);
+    }
+    m_directItems.remove(item);
+    const auto st = m_states.find(item);
+    if (st != m_states.end() && st->direct) {
+        m_stateOrder.removeAll(item);
+        m_states.erase(st);
+    }
+}
+
+void ViewerModel::scheduleDirectEval()
+{
+    if (m_directEvalPending) return;
+    m_directEvalPending = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this]() {
+            m_directEvalPending = false;
+            evaluateScreen();
+            invalidateSurfaces();
+        },
+        Qt::QueuedConnection);
 }
 
 std::shared_ptr<const hugeimage::TempRowStore>
 ViewerModel::hugeSourceForItem(int item) const
 {
-    if (!m_tileRender || m_webtoon) return {};
-    const auto it = m_bigStores.constFind(item);
-    if (it == m_bigStores.cend()) return {};
-    //   缩小到预览已经够用时，切回 P1 预览（否则全分辨率 tile 会再次铺满全图）。
-    const auto st = m_states.constFind(item);
-    if (st != m_states.cend() && needsBigDecode(item, st->image)) return it.value();
-    return {};
-}
-
-void ViewerModel::maybeStartBigDecode()
-{
-    //   CPU（Smooth）路径不消费临时源 tile；不给它白解一张完整超大图。
-    if (!m_tileRender || m_webtoon || !m_seq
-        || m_scaleAlgorithm == QStringLiteral("smooth"))
-        return;
-    for (int i = 0; i < 2; ++i) {
-        const int item = (i == 0) ? m_shownItemA : m_shownItemB;
-        if (item < 0 || item >= m_seq->count()) continue;
-        if (m_bigJobs.contains(item) || m_bigStores.contains(item)
-            || m_bigTried.contains(item))
-            continue;
-        const auto st = m_states.constFind(item);
-        if (st == m_states.cend() || st->placeholder || st->image.isNull()) continue;
-        if (!needsBigDecode(item, st->image)) continue;
-        const Sequence::Item &si = m_seq->at(item);
-        //   容器成员要顺序解包流（还没接）；多页只支持第 0 页（provider 契约）。
-        if (!si.loc.members.isEmpty() || si.loc.page != 0 || si.loc.diskPath.isEmpty())
-            continue;
-        const QSize src = itemSourceSize(item);
-        QString why;
-        std::unique_ptr<hugeimage::TempRowStore> uniqueStore =
-            hugeimage::TempRowStore::create(src, &why);
-        m_bigTried.insert(item);
-        if (!uniqueStore) {
-            qCDebug(lcUi).noquote()
-                << QStringLiteral("[ui] huge stream unavailable item=%1: %2")
-                       .arg(item).arg(why);
-            continue;
-        }
-        std::shared_ptr<hugeimage::TempRowStore> store(std::move(uniqueStore));
-        BigDecodeJob job;
-        job.index = item;
-        job.token = m_bigNextToken++;
-        job.epoch = m_bigEpoch;
-        job.expected = src;
-        job.store = store;
-        job.cancel = std::make_shared<std::atomic_bool>(false);
-        m_bigJobs.insert(item, job);
-        //   从第一行开始就对外可见：渲染 tiled 路径可以"预览垫底 + 已到达的源 tile"。
-        //   未完成/失败时由 finish/prune 移除，源码槽回退预览。
-        m_bigStores.insert(item, store);
-
-        decode::Source source;
-        source.isDisk = true;
-        source.path = si.loc.diskPath;
-        const quint64 token = job.token;
-        const quint64 epoch = job.epoch;
-        auto cancel = job.cancel;
-        QPointer<ViewerModel> self(this);
-        qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] huge stream start item=%1 %2x%3")
-                   .arg(item).arg(src.width()).arg(src.height());
-        QtConcurrent::run([self, item, token, epoch, source, src, cancel, store]() {
-            QString error;
-            QElapsedTimer progressClock;
-            progressClock.start();
-            int lastNotified = 0;
-            const auto postProgress = [&]() {
-                if (!self) return;
-                QMetaObject::invokeMethod(
-                    self.data(),
-                    [self, item, token, epoch]() {
-                        if (self) self->bigProgress(item, token, epoch);
-                    },
-                    Qt::QueuedConnection);
-            };
-            const bool ok = decode::Capabilities::instance().decodeStream(
-                source, 0, src,
-                [cancel, store, &lastNotified, &progressClock, &postProgress]
-                (int y, int rows, const QImage &band) {
-                    if (cancel->load(std::memory_order_relaxed)) return false;
-                    if (!store->appendRows(y, band, nullptr)) return false;
-                    if (y + rows - lastNotified >= 512 || progressClock.elapsed() >= 200) {
-                        lastNotified = y + rows;
-                        progressClock.restart();
-                        postProgress();
-                    }
-                    return true;
-                },
-                &error);
-            if (!self) return;
-            QMetaObject::invokeMethod(
-                self.data(),
-                [self, item, token, epoch, store, ok, error]() {
-                    if (self)
-                        self->finishBigDecode(item, token, epoch, store, ok, error);
-                },
-                Qt::QueuedConnection);
-        });
-    }
+    if (!m_tileRender || m_webtoon || !m_directItems.contains(item)) return {};
+    return m_bigStores.value(item);
 }
 
 void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
@@ -1986,22 +2192,35 @@ void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
     const auto it = m_bigJobs.find(index);
     if (it == m_bigJobs.cend() || it->token != token) return;
     m_bigJobs.erase(it);
-    const bool current = !m_webtoon
-                         && (index == m_shownItemA || index == m_shownItemB);
+    const bool current = m_webtoon
+                             ? webtoonPlacedItems().contains(index)
+                             : (index == m_shownItemA || index == m_shownItemB);
     if (!ok || !store || !store->complete() || epoch != m_bigEpoch || !current
         || !m_tileRender) {
         if (m_bigStores.value(index) == store) m_bigStores.remove(index);
+        //   流式路径不可用/失败：当前屏回退普通解码路径（P1 / 整解），本屏不再重试。
+        if (current && m_directItems.contains(index)) {
+            cancelDirectItem(index);
+            m_bigTried.insert(index);
+            QMetaObject::invokeMethod(this, [this]() { reconcile(); },
+                                      Qt::QueuedConnection);
+        }
         qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] huge stream drop item=%1 ok=%2 why=%3")
+            << QStringLiteral("[ui] direct tile drop item=%1 ok=%2 why=%3")
                    .arg(index).arg(ok ? 1 : 0)
                    .arg(why.isEmpty() ? QStringLiteral("incomplete") : why);
-        if (current) invalidateSurfaces();
+        if (current) {
+            invalidateSurfaces();
+            scheduleDirectEval();
+        }
+        updateTileCoverageState();
         return;
     }
     qCDebug(lcUi).noquote()
-        << QStringLiteral("[ui] huge stream ready item=%1 %2x%3")
+        << QStringLiteral("[ui] direct tile ready item=%1 %2x%3")
                .arg(index).arg(store->size().width()).arg(store->size().height());
     //   当前屏可能已经放大（或稍后才放大）；让组件重新取源清单。
+    updateTileCoverageState();
     invalidateSurfaces();
 }
 
@@ -2009,20 +2228,31 @@ void ViewerModel::bigProgress(int index, quint64 token, quint64 epoch)
 {
     const auto it = m_bigJobs.constFind(index);
     if (it == m_bigJobs.cend() || it->token != token || epoch != m_bigEpoch) return;
-    if (m_webtoon || !m_tileRender
-        || (index != m_shownItemA && index != m_shownItemB))
+    if (!m_tileRender || !m_directItems.contains(index))
+        return;
+    if (!m_webtoon && index != m_shownItemA && index != m_shownItemB)
         return;
     //   新行已落盘：让当前屏的重算/渲染看到更多可读 tile（渲染侧仍有预览垫底）。
+    updateTileCoverageState();
     invalidateSurfaces();
 }
 
 void ViewerModel::pruneBigDecode()
 {
     QSet<int> keep;
-    if (m_tileRender && !m_webtoon) {
-        if (m_shownItemA >= 0) keep.insert(m_shownItemA);
-        if (m_shownItemB >= 0) keep.insert(m_shownItemB);
+    if (m_tileRender && !m_softwareBackend && m_scaleAlgorithm != QStringLiteral("smooth")
+        && m_scaleAlgorithm != QStringLiteral("nearest")) {
+        if (m_webtoon) {
+            for (int i : webtoonPlacedItems()) keep.insert(i);
+        } else {
+            if (m_shownItemA >= 0) keep.insert(m_shownItemA);
+            if (m_shownItemB >= 0) keep.insert(m_shownItemB);
+        }
     }
+    QSet<int> directToCancel;
+    for (int item : m_directItems)
+        if (!keep.contains(item)) directToCancel.insert(item);
+    for (int item : directToCancel) cancelDirectItem(item);
     for (auto it = m_bigJobs.begin(); it != m_bigJobs.end(); ) {
         if (keep.contains(it.key())) { ++it; continue; }
         if (it->cancel) it->cancel->store(true);
@@ -2031,13 +2261,14 @@ void ViewerModel::pruneBigDecode()
     for (auto it = m_bigStores.begin(); it != m_bigStores.end(); ) {
         if (keep.contains(it.key())) { ++it; continue; }
         qCDebug(lcUi).noquote()
-            << QStringLiteral("[ui] huge stream release item=%1").arg(it.key());
+            << QStringLiteral("[ui] direct tile release item=%1").arg(it.key());
         it = m_bigStores.erase(it);
     }
     for (auto it = m_bigTried.begin(); it != m_bigTried.end(); ) {
         if (keep.contains(*it)) { ++it; continue; }
         it = m_bigTried.erase(it);
     }
+    updateTileCoverageState();
 }
 
 bool ViewerModel::itemInPasswordScope(int index, const QString &key) const
@@ -2056,6 +2287,7 @@ void ViewerModel::onIndexStateChanged(int index, const imageread::Loaded &loaded
 {
     if (!m_seq || index < 0 || index >= m_seq->count()) return;
     if (!m_requested.contains(index)) return;
+    if (m_directItems.contains(index)) return;
     ViewState st;
     st.loaded = loaded;
     st.placeholder = loaded.image.isNull() && loaded.passwordLevel < 0 && loaded.hasBytes;
@@ -2383,6 +2615,12 @@ void ViewerModel::supplyPassword(quint64 passwordRequestId, const QString &passw
         }
     }
     if (m_pipe) m_pipe->supplyPassword(passwordRequestId, password);
+    if (!key.isEmpty() && m_seq) {
+        //   密码补上后允许大图重新走 DirectTile（此前因缺密码回退过 P1）。
+        for (int i = 0; i < m_seq->count(); ++i)
+            if (m_bigTried.contains(i) && itemInPasswordScope(i, key))
+                m_bigTried.remove(i);
+    }
     evaluateScreen();
     reconcile();
 }

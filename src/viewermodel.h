@@ -359,6 +359,8 @@ public:
     void  setScaleAlgorithm(const QString &key);   // 键串（nearest|smooth|bilinear|bicubic|lanczos2|lanczos3）
     bool  tileRender() const { return m_tileRender; }
     void  setTileRender(bool on);
+    //   场景图软件后端：没有 GPU 分块纹理路径（DirectTile 必须禁用）。
+    void  setSoftwareBackend(bool on);
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
     //   条漫：滚到第 i 条顶部（时间轴 / 跳转用）
     Q_INVOKABLE void webtoonSeek(int item);
@@ -505,6 +507,7 @@ private:
         imageread::Loaded loaded;
         QImage image;                      // 占位图在这里已经画好（上层渲染用）
         bool placeholder = false;
+        bool direct = false;               // DirectTile：透明占位状态，真实源来自 m_bigStores
     };
     //   ★ 超大图 P2：页模式当前屏的后台顺序流（未完成）/ 已完成的临时源。
     struct BigDecodeJob {
@@ -532,13 +535,15 @@ private:
     void onIndexStateChanged(int index, const imageread::Loaded &loaded);
     void syncRequests(const QHash<int, QSize> &desired);
     void maybeUpgradeCurrent();
-    void maybeStartBigDecode();
     void pruneBigDecode();
+    bool shouldUseDirectTile(int item) const;
+    bool startDirectTile(int item);
+    void cancelDirectItem(int item);
+    void scheduleDirectEval();
     void finishBigDecode(int index, quint64 token, quint64 epoch,
                          const std::shared_ptr<hugeimage::TempRowStore> &store,
                          bool ok, const QString &why);
     void bigProgress(int index, quint64 token, quint64 epoch);
-    bool needsBigDecode(int item, const QImage &preview) const;
     std::shared_ptr<const hugeimage::TempRowStore> hugeSourceForItem(int item) const;
     bool itemInPasswordScope(int index, const QString &key) const;
     QHash<int, ViewState> m_states;        // 仅活跃请求（上层渲染状态）
@@ -547,7 +552,9 @@ private:
     QVector<int> m_stateOrder;             // 已收到的渲染状态，按最近使用排序（保留下屏余量）
     QHash<int, BigDecodeJob> m_bigJobs;    // 在飞（只当前屏）
     QHash<int, std::shared_ptr<hugeimage::TempRowStore>> m_bigStores; // 已流完的完整源
-    QSet<int> m_bigTried;                  // 本屏试过（不支持/磁盘满时不反复起）
+    QSet<int> m_bigTried;                  // DirectTile 启动/流失败过（本屏不再试，回退 P1）
+    QSet<int> m_directItems;               // 当前走 DirectTile 的条目（不向 P1 管线请求）
+    bool m_directEvalPending = false;
     quint64 m_bigNextToken = 1;
     quint64 m_bigEpoch = 1;
     void trimRetainedStates();
@@ -763,6 +770,13 @@ private:
     //     `panDevX/panDevY` 是设备像素（切片在缩放后图像里的起点，与 `m_panX/Y` 同口径）。
     struct TileGeom { qreal x = 0, y = 0, w = 0, h = 0, panDevX = 0, panDevY = 0; };
     TileGeom m_tile[2];
+    QRect  m_tileSrc[2];                 // 页模式：当前可见切片在源图里的矩形（tile 覆盖判据）
+    qreal  m_tileScale[2] = {1.0, 1.0};
+    bool   m_tileCoverageDataReady = false; // DirectTile 源行已覆盖当前视口
+    quint64 m_tileCoverageFrame = 0;        // 该覆盖成立时的 framePresented() 计数
+    bool   screenHasVisibleDirectTile() const;
+    bool   tileRowsCoverViewport() const;
+    void   updateTileCoverageState();
     void recalcTiles();                       // 重算 m_tile[0..1]（画布从这里取留存清单）
     int    m_fitMode = 1;                     // 0 原始 / 1 适应窗口 / 2 适应宽度 / 3 适应高度
     qreal  m_zoom = 1.0, m_panX = 0.0, m_panY = 0.0;
@@ -861,6 +875,7 @@ private:
     bool   m_osdVisible = false;
     QString m_scaleAlgorithm = QStringLiteral("lanczos3");
     bool    m_tileRender = false;
+    bool    m_softwareBackend = false;
     QString m_screenName;                     // 当前这一屏的文件名（上屏时按真实条目算）
     QString m_screenPath;                     // 当前这一屏的路径（同上）
     int   previewItemWidth(int index, int heightPx) const;   // 只给 previewStrip 用

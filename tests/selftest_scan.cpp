@@ -339,6 +339,28 @@ static int runScanSelfTest()
         }
     }
 
+    //   顺序解包流（DirectTile 压缩包成员）：分块回调拼出的字节必须与成员一致。
+    {
+        const QString tarPath = tmp.filePath(QStringLiteral("stream.tar"));
+        if (!writeTarWithSymlink(tarPath)) {
+            check(false, QStringLiteral("⑦b 夹具：流式 tar 写不出来"));
+        } else {
+            ArchiveSource src;
+            const bool opened = src.open(tarPath, QString(), ArchiveSource::Entries::ImagesOnly);
+            QByteArray got;
+            QString why;
+            bool password = false;
+            const bool ok = opened && src.count() == 1
+                            && src.extractAt(0, [&got](const char *d, qint64 n) {
+                                   got.append(d, int(n));
+                                   return true;
+                               }, &password, &why);
+            check(ok && got == QByteArrayLiteral("PNG!") && !password,
+                  QStringLiteral("⑦b 顺序解包流按字节完整（ok=%1 size=%2 why=%3）")
+                      .arg(ok ? 1 : 0).arg(got.size()).arg(why));
+        }
+    }
+
     return check.finish();
 }
 

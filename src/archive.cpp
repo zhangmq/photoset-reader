@@ -83,6 +83,8 @@ struct ArcReader {
 // ── libunrar 的回调上下文与 RAII ─────────────────────────────
 struct UnrarCtx {
     QByteArray *out = nullptr;      // 非空 = 正在解出该条目
+    std::function<bool(const char *, qint64)> *sink = nullptr; // 非空 = 分块顺序输出
+    bool sinkAborted = false;
     qint64 expected = 0;
 };
 
@@ -91,8 +93,16 @@ int CALLBACK unrarCallback(UINT msg, LPARAM userData, LPARAM p1, LPARAM p2)
     auto *ctx = reinterpret_cast<UnrarCtx *>(userData);
     switch (msg) {
     case UCM_PROCESSDATA:
-        if (ctx && ctx->out)
-            ctx->out->append(reinterpret_cast<const char *>(p1), int(p2));
+        if (ctx) {
+            if (ctx->sink) {
+                if (!(*ctx->sink)(reinterpret_cast<const char *>(p1), qint64(p2))) {
+                    ctx->sinkAborted = true;
+                    return 1;                    // 中止本次解压
+                }
+            } else if (ctx->out) {
+                ctx->out->append(reinterpret_cast<const char *>(p1), int(p2));
+            }
+        }
         return 0;                                   // 继续
     case UCM_LARGEDICT:
         return 1;                                   // 1 = 允许大字典（256MB 归档必需）
@@ -551,13 +561,6 @@ qint64 ArchiveSource::sizeAt(int index) const
     return m_sizes.at(index);
 }
 
-QByteArray ArchiveSource::dataAt(int index) const
-{
-    QMutexLocker lock(&m_mutex);
-    if (index < 0 || index >= m_names.size()) return {};
-    return m_backend == Backend::Unrar ? dataUnrar(index) : dataLibarchive(index);
-}
-
 // 顺序游标：扫描是 0,1,2… **顺序**读的 ⇒ 复用同一个 reader 往前走，
 //   不必每条都"重开 + 从头走到 i"（那对每个格式都是白花的钱 —— 用户 2026-10-13）
 struct ArcSeq {
@@ -568,6 +571,196 @@ struct UnrarSeq {
     UnrarReader r;
     int pos = 0;
 };
+
+QByteArray ArchiveSource::dataAt(int index) const
+{
+    QMutexLocker lock(&m_mutex);
+    if (index < 0 || index >= m_names.size()) return {};
+    return m_backend == Backend::Unrar ? dataUnrar(index) : dataLibarchive(index);
+}
+
+bool ArchiveSource::extractAt(int index, const StreamSink &sink, bool *passwordRequired,
+                              QString *why) const
+{
+    QMutexLocker lock(&m_mutex);
+    if (passwordRequired) *passwordRequired = false;
+    if (why) why->clear();
+    if (index < 0 || index >= m_names.size()) {
+        if (why) *why = QStringLiteral("entry not found");
+        return false;
+    }
+    const bool ok = m_backend == Backend::Unrar
+                        ? extractUnrar(index, sink, passwordRequired, why)
+                        : extractLibarchive(index, sink, passwordRequired, why);
+    if (!ok && passwordRequired && m_needsPassword) *passwordRequired = true;
+    return ok;
+}
+
+bool ArchiveSource::extractLibarchive(int index, const StreamSink &sink,
+                                      bool *passwordRequired, QString *why) const
+{
+    const int want = m_archiveOrder.at(index);
+    const qint64 wantSize = m_sizes.at(index);
+    auto fail = [&](const QString &text) {
+        ++m_readFails;
+        if (why) *why = text;
+        qCDebug(lcScan).noquote()
+            << QStringLiteral("[scan] libarchive stream extraction failed: %1 (%2)")
+                   .arg(m_names.at(index), text);
+        return false;
+    };
+    auto *seq = static_cast<ArcSeq *>(m_seqArc);
+    if (!seq || want < seq->pos) {
+        delete seq;
+        seq = new ArcSeq;
+        const bool opened = m_memory ? seq->r.openMemory(m_bytes, m_password)
+                                     : seq->r.open(m_path, m_password);
+        if (!opened) {
+            const QString err = archiveError(seq->r.a);
+            delete seq;
+            m_seqArc = nullptr;
+            if (err.contains(QLatin1String("passphrase"), Qt::CaseInsensitive)
+                || err.contains(QLatin1String("password"), Qt::CaseInsensitive))
+                m_needsPassword = true;
+            return fail(err);
+        }
+        m_seqArc = seq;
+    }
+    struct archive_entry *entry = nullptr;
+    int rc = ARCHIVE_OK;
+    while (seq->pos <= want) {
+        rc = archive_read_next_header(seq->r.a, &entry);
+        if (rc != ARCHIVE_OK) break;
+        const int i = seq->pos;
+        if (i == want) {
+            qint64 total = 0;
+            bool sinkFailed = false;
+            char buf[64 * 1024];
+            while (total < wantSize) {
+                const qint64 room = qMin<qint64>(sizeof(buf), wantSize - total);
+                const la_ssize_t got = archive_read_data(seq->r.a, buf, size_t(room));
+                if (got < 0) {
+                    const QString err = archiveError(seq->r.a);
+                    if (err.contains(QLatin1String("passphrase"), Qt::CaseInsensitive)
+                        || err.contains(QLatin1String("password"), Qt::CaseInsensitive))
+                        m_needsPassword = true;
+                    delete seq;
+                    m_seqArc = nullptr;
+                    if (passwordRequired && m_needsPassword) *passwordRequired = true;
+                    return fail(err);
+                }
+                if (got == 0) break;
+                if (!sink(buf, qint64(got))) { sinkFailed = true; break; }
+                total += got;
+            }
+            ++seq->pos;
+            if (sinkFailed) {
+                if (why) *why = QStringLiteral("cancelled");
+                return false;
+            }
+            if (total != wantSize) {
+                delete seq;
+                m_seqArc = nullptr;
+                return fail(QStringLiteral("extraction incomplete (%1/%2 bytes)")
+                                .arg(total).arg(wantSize));
+            }
+            delete seq;
+            m_seqArc = nullptr;
+            return true;
+        }
+        archive_read_data_skip(seq->r.a);
+        ++seq->pos;
+    }
+    delete seq;
+    m_seqArc = nullptr;
+    if (m_encrypted && !m_password.isEmpty()
+        && (rc == ARCHIVE_FATAL || rc == ARCHIVE_FAILED))
+        m_needsPassword = m_openError.contains(QLatin1String("assphrase"),
+                                               Qt::CaseInsensitive)
+                          || m_openError.contains(QLatin1String("assword"),
+                                                  Qt::CaseInsensitive);
+    return fail(QStringLiteral("entry not found (rc=%1)").arg(rc));
+}
+
+bool ArchiveSource::extractUnrar(int index, const StreamSink &sink, bool *passwordRequired,
+                                 QString *why) const
+{
+    const int want = m_archiveOrder.at(index);
+    const qint64 wantSize = m_sizes.at(index);
+    auto *seq = static_cast<UnrarSeq *>(m_seqUnrar);
+    if (!seq || want < seq->pos) {
+        delete seq;
+        seq = new UnrarSeq;
+        if (!seq->r.open(m_reopenPath, m_password, RAR_OM_EXTRACT)) {
+            const QString err = unrarErrorText(seq->r.openResult);
+            if (seq->r.openResult == ERAR_BAD_PASSWORD
+                || seq->r.openResult == ERAR_MISSING_PASSWORD)
+                m_needsPassword = true;
+            delete seq;
+            m_seqUnrar = nullptr;
+            if (why) *why = err;
+            return false;
+        }
+        m_seqUnrar = seq;
+    }
+    seq->r.ctx.out = nullptr;
+    qint64 received = 0;
+    const StreamSink counted = [&sink, &received](const char *data, qint64 len) {
+        received += len;
+        return sink(data, len);
+    };
+    RARHeaderDataEx hdr;
+    int rc = 0;
+    while (seq->pos <= want) {
+        memset(&hdr, 0, sizeof(hdr));
+        rc = RARReadHeaderEx(seq->r.h, &hdr);
+        if (rc != 0) break;
+        const int i = seq->pos;
+        if (i == want) {
+            seq->r.ctx.sink = const_cast<StreamSink *>(&counted);
+            seq->r.ctx.sinkAborted = false;
+            const int pr = RARProcessFile(seq->r.h, RAR_TEST, nullptr, nullptr);
+            const bool aborted = seq->r.ctx.sinkAborted;
+            seq->r.ctx.sink = nullptr;
+            seq->r.ctx.sinkAborted = false;
+            ++seq->pos;
+            if (aborted) {
+                if (why) *why = QStringLiteral("cancelled");
+                return false;
+            }
+            if (pr != ERAR_SUCCESS) {
+                if (pr == ERAR_BAD_PASSWORD || pr == ERAR_MISSING_PASSWORD
+                    || (m_encrypted && pr == ERAR_BAD_DATA))
+                    m_needsPassword = true;
+                if (passwordRequired && m_needsPassword) *passwordRequired = true;
+                if (why) *why = unrarErrorText(unsigned(pr));
+                delete seq;
+                m_seqUnrar = nullptr;
+                return false;
+            }
+            if (received != wantSize) {
+                if (why) *why = QStringLiteral("extraction incomplete (%1/%2 bytes)")
+                                    .arg(received).arg(wantSize);
+                delete seq;
+                m_seqUnrar = nullptr;
+                return false;
+            }
+            delete seq;
+            m_seqUnrar = nullptr;
+            return true;
+        }
+        RARProcessFile(seq->r.h, RAR_SKIP, nullptr, nullptr);
+        ++seq->pos;
+    }
+    delete seq;
+    m_seqUnrar = nullptr;
+    if (m_encrypted && !m_password.isEmpty()
+        && (rc == ERAR_BAD_PASSWORD || rc == ERAR_MISSING_PASSWORD || rc == ERAR_BAD_DATA))
+        m_needsPassword = true;
+    if (passwordRequired && m_needsPassword) *passwordRequired = true;
+    if (why) *why = unrarErrorText(unsigned(rc));
+    return false;
+}
 
 void ArchiveSource::clearCursors()
 {

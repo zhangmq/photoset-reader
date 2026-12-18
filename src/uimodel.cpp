@@ -381,6 +381,7 @@ void UiModel::buildViewer()
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
     s.vm->setTileRender(m_settings.tileRender());
+    s.vm->setSoftwareBackend(m_softwareBackend);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     // 打开 ⇒ 看第 0 条：初始位置默认 0，装序列时就已经判屏（扫描还在跑时由 `loading` 表达）
     installViewer(s);
@@ -858,6 +859,7 @@ void UiModel::setSoftwareBackend(bool on)
 {
     if (m_softwareBackend == on) return;
     m_softwareBackend = on;
+    if (m_src.vm) m_src.vm->setSoftwareBackend(on);
     emit softwareBackendChanged();
 }
 
@@ -1673,6 +1675,7 @@ bool UiModel::openProgress(const QString &filePath)
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
     s.vm->setTileRender(m_settings.tileRender());
+    s.vm->setSoftwareBackend(m_softwareBackend);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     m_path = QDir::cleanPath(d.meta.sourcePath);   // ★ 统一形态
     //   ★ 恢复 = **初始化时就落在进度位置**（位置 + 版面一起交给 `installViewer`），

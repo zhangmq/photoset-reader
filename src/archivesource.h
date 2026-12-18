@@ -75,6 +75,12 @@ public:
 
     // 解出第 index 个条目的原始字节。失败返回空 QByteArray。
     QByteArray dataAt(int index) const;
+    //   顺序解出第 index 个条目的原始字节（每次最多一块，不整份进内存）。
+    //   返回 false = 失败 / 取消；`sink` 返回 false 也算取消。
+    //   `passwordRequired` = 失败原因是否是密码（缺 / 错）；`why` = 诊断原因。
+    using StreamSink = std::function<bool(const char *data, qint64 len)>;
+    bool extractAt(int index, const StreamSink &sink, bool *passwordRequired = nullptr,
+                   QString *why = nullptr) const;
 
     // 诊断信息
     QString formatName() const { return m_format; }
@@ -111,6 +117,10 @@ private:
     void sortNames();
     QByteArray dataLibarchive(int index) const;
     QByteArray dataUnrar(int index) const;
+    bool extractLibarchive(int index, const StreamSink &sink, bool *passwordRequired,
+                           QString *why) const;
+    bool extractUnrar(int index, const StreamSink &sink, bool *passwordRequired,
+                      QString *why) const;
 
     mutable QMutex m_mutex;
     Backend m_backend = Backend::None;

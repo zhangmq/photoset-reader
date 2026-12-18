@@ -59,6 +59,9 @@ struct WtSequence {
 struct WtPixel {
     bool   placeholder = false;   // true ⇒ GPU 用着色器画占位（不上传、不占显存）
     QImage image;                 // placeholder 时为空
+    //   DirectTile（大图顺序流）：完整源临时存储；有条目时渲染按源 tile 读，
+    //   `image` 可为空/占位，不再依赖 P1 预览。
+    std::shared_ptr<const hugeimage::TempRowStore> huge;
 };
 
 //   业务状态快照（帧的唯一输入）

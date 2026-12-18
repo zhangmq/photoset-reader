@@ -36,7 +36,6 @@ namespace {
 constexpr int kMaxPrefetchAhead = 4;
 constexpr qint64 kContainerOverheadBytes = 4LL * 1024 * 1024;
 constexpr qint64 kUnknownOutputBytes = 48LL * 1024 * 1024;
-constexpr qint64 kMaxCacheEntryCost = 512LL * 1024 * 1024;
 constexpr double kDemandIdleResetMs = 1500.0;
 constexpr int kMaxDemandRatePerS = 100;
 constexpr int kJumpItemThreshold = 8;
@@ -936,7 +935,7 @@ struct DecodePipeline::Impl {
 
     void evictCacheLocked()
     {
-        const qint64 budget = qMax<qint64>(64LL * 1024 * 1024, prefetch::budgetBytes());
+        const qint64 budget = prefetch::budgetBytes();
         while (cacheBytes > budget) {
             int bestIndex = -1;
             QSize bestTarget;
@@ -1208,11 +1207,10 @@ struct DecodePipeline::Impl {
         qint64 bytes = kUnknownOutputBytes;
         if (out.isValid() && !out.isEmpty())
             bytes = qint64(out.width()) * qint64(out.height()) * 4;
-        bytes = qBound<qint64>(1024 * 1024, bytes, 4LL * 1024 * 1024 * 1024);
         const double w = formatWeight(formatGroupOf(item.loc));
         qint64 cost = qint64(double(bytes) * w);
         if (!item.loc.members.isEmpty()) cost += kContainerOverheadBytes;
-        return qMax<qint64>(cost, 1024 * 1024);
+        return qMax<qint64>(1, cost);
     }
 
     void rebuildPrefetchPlan()
@@ -1242,8 +1240,7 @@ struct DecodePipeline::Impl {
                 }
                 if (desired > cap) desired = cap;
 
-                const qint64 budget =
-                    qMax<qint64>(32LL * 1024 * 1024, prefetch::budgetBytes());
+                const qint64 budget = prefetch::budgetBytes();
                 qint64 pressure = 0;
                 int added = 0;
                 for (int idx = boundary + dir;
@@ -1256,7 +1253,8 @@ struct DecodePipeline::Impl {
                     //   目标尺寸由显示层给出（与之后正式请求同一个 target，才能命中）。
                     const QSize target = prefetchTarget(idx);
                     const qint64 cost = estimatePressureBytes(item, target);
-                    if (added > 0 && pressure + cost > budget) break;
+                    //   内存压力优先缩预取窗口（可缩到 0）；不再保留“至少一张”的例外。
+                    if (pressure + cost > budget) break;
                     PrefetchSpec spec;
                     spec.index = idx;
                     spec.target = target;

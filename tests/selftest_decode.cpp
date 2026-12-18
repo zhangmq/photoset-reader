@@ -172,62 +172,63 @@ void testThreeStates(testsupport::Check &check, const QString &dir)
     }
 }
 
-//   ⑥ 超大图 P1 的判据 / 档位（纯函数，不用素材）
+//   ⑥ 大图路由阈值 / P1 档位（纯函数，不用素材）
 //      ★ 这是"普通图必须整解"的回归闸：阈值/档位写错，就会把所有页都解成缩略图。
 void testHugeImagePlan(testsupport::Check &check)
 {
-    const qint64 gib = 1024LL * 1024 * 1024;
     const QSize hd(20000, 15000);                 // 300 MP（基线里的 d_300mp.jpg）
 
     check(hugeimage::decodedBytes(hd) == 1200000000LL,
           QStringLiteral("⑥ 300 MP 整解 = 1.2e9 字节（实际 %1）").arg(hugeimage::decodedBytes(hd)));
-    check(hugeimage::needsDownscale(hd, gib), QStringLiteral("⑥ 300 MP > 1 GiB ⇒ 超大图"));
-    check(!hugeimage::needsDownscale(QSize(8000, 8000), gib),
-          QStringLiteral("⑥ 64 MP 不算超大（必须整解）"));
+    check(hugeimage::isLargeImage(hd), QStringLiteral("⑥ 300 MP 最长边 ≥3840 ⇒ 大图路由"));
+    check(hugeimage::isLargeImage(QSize(3840, 2160)), QStringLiteral("⑥ 4K 也走大图路由"));
+    check(hugeimage::isLargeImage(QSize(2160, 3840)), QStringLiteral("⑥ 竖图按最长边判断"));
+    check(hugeimage::isLargeImage(QSize(3839, 4000)),
+          QStringLiteral("⑥ 最长边 4000 ≥3840"));
+    check(!hugeimage::isLargeImage(QSize(3000, 2000)),
+          QStringLiteral("⑥ 最长边 3000 <3840 不走大图路由"));
 
-    //   档位：取"不小于显示倍率的最小档"；普通图上限 1（允许整解），超大图上限 1/2。
+    //   档位：取"不小于显示倍率的最小档"；上限 1（允许整解），下限 1/8（JPEG DCT）。
     //   ★ 5% 容差：0.1267 只比 1/8 高 1.3% ⇒ 允许 1/8（不动内存 ×4 跳到 1/4）。
-    check(qFuzzyCompare(hugeimage::levelFor(0.15, false), 0.25),
-          QStringLiteral("⑥ 0.15（超大图）⇒ 1/4 档（实际 %1）").arg(hugeimage::levelFor(0.15, false)));
-    check(qFuzzyCompare(hugeimage::levelFor(0.10, false), 0.125),
-          QStringLiteral("⑥ 0.10 ⇒ 1/8 档"));
-    check(qFuzzyCompare(hugeimage::levelFor(0.1267, false), 0.125),
+    check(qFuzzyCompare(hugeimage::levelFor(0.15), 0.25),
+          QStringLiteral("⑥ 0.15 ⇒ 1/4 档（实际 %1）").arg(hugeimage::levelFor(0.15)));
+    check(qFuzzyCompare(hugeimage::levelFor(0.10), 0.125),
+          QStringLiteral("⑥ 0.10 ⇒ 1/8 档（下限）"));
+    check(qFuzzyCompare(hugeimage::levelFor(0.1267), 0.125),
           QStringLiteral("⑥ 0.1267 ⇒ 1/8 档（容差内，实际 %1）")
-              .arg(hugeimage::levelFor(0.1267, false)));
-    check(qFuzzyCompare(hugeimage::levelFor(0.90, false), 0.5),
-          QStringLiteral("⑥ 超大图 0.90 ⇒ 1/2 档（**永不整解**）"));
-    check(qFuzzyCompare(hugeimage::levelFor(0.90, true), 1.0),
-          QStringLiteral("⑥ 普通图 0.90 ⇒ 整解（允许 full）"));
-    check(qFuzzyCompare(hugeimage::levelFor(0.52, true), 0.5),
-          QStringLiteral("⑥ 普通图 0.52 ⇒ 1/2 档（5% 容差内）"));
-    check(qFuzzyCompare(hugeimage::levelFor(0.0, false), 0.125),
-          QStringLiteral("⑥ 视口未知 ⇒ 1/8 档（先模糊，不许整解）"));
+              .arg(hugeimage::levelFor(0.1267)));
+    check(qFuzzyCompare(hugeimage::levelFor(0.90), 1.0),
+          QStringLiteral("⑥ 0.90 ⇒ 整解档（不再有 1/2 硬上限）"));
+    check(qFuzzyCompare(hugeimage::levelFor(0.52), 0.5),
+          QStringLiteral("⑥ 0.52 ⇒ 1/2 档（5% 容差内）"));
+    check(qFuzzyCompare(hugeimage::levelFor(0.0), 0.125),
+          QStringLiteral("⑥ 视口未知 ⇒ 1/8 档（仅档位函数）"));
 
     //   目标尺寸
-    check(hugeimage::targetFor(hd, 0.144, gib, false) == QSize(5000, 3750),
+    check(hugeimage::targetFor(hd, 0.144) == QSize(5000, 3750),
           QStringLiteral("⑥ 300 MP @0.144 ⇒ 5000x3750（实际 %1x%2）")
-              .arg(hugeimage::targetFor(hd, 0.144, gib, false).width())
-              .arg(hugeimage::targetFor(hd, 0.144, gib, false).height()));
-    check(hugeimage::targetFor(hd, 0.1267, gib, false) == QSize(2500, 1875),
+              .arg(hugeimage::targetFor(hd, 0.144).width())
+              .arg(hugeimage::targetFor(hd, 0.144).height()));
+    check(hugeimage::targetFor(hd, 0.1267) == QSize(2500, 1875),
           QStringLiteral("⑥ 300 MP @0.1267 ⇒ 1/8 档（容差，不跳到 1/4）"));
-    check(hugeimage::targetFor(hd, 0.90, gib, true) == QSize(5000, 3750),
-          QStringLiteral("⑥ 超大图即使 allowFull 也永不整解"));
-    check(hugeimage::targetFor(QSize(8000, 8000), 0.90, gib, true).isEmpty(),
+    check(hugeimage::targetFor(hd, 0.90).isEmpty(),
+          QStringLiteral("⑥ 显示期望就是整解 ⇒ 不再被硬压档"));
+    check(hugeimage::targetFor(QSize(8000, 8000), 0.90).isEmpty(),
           QStringLiteral("⑥ 普通图放得下 ⇒ 整解（行为不变）"));
-    check(hugeimage::targetFor(QSize(8000, 8000), 0.50, gib, true) == QSize(4000, 4000),
-          QStringLiteral("⑥ 设置开 + 普通图 ⇒ 按屏幕 1/2"));
-    check(hugeimage::targetFor(QSize(8000, 8000), 0.0, gib, true).isEmpty(),
-          QStringLiteral("⑥ 视口未知的普通图 ⇒ 不猜，整解"));
-    check(hugeimage::targetFor(hd, 0.0, gib, false) == QSize(2500, 1875),
-          QStringLiteral("⑥ 视口未知的超大图 ⇒ 1/8 档"));
+    check(hugeimage::targetFor(QSize(8000, 8000), 0.50) == QSize(4000, 4000),
+          QStringLiteral("⑥ 设置开 ⇒ 按屏幕 1/2"));
+    check(hugeimage::targetFor(QSize(8000, 8000), 0.0).isEmpty(),
+          QStringLiteral("⑥ 视口未知 ⇒ 不猜，整解"));
+    check(hugeimage::targetFor(hd, 0.0).isEmpty(),
+          QStringLiteral("⑥ 视口未知的大图也不预先降档"));
 
     //   ★ 向下取整：20004/8 = 2500.5 —— qRound 会给出 2501，Qt 就会选细一档（1/8→1/4）
-    check(hugeimage::targetFor(QSize(20004, 15003), 0.1, gib, false) == QSize(2500, 1875),
+    check(hugeimage::targetFor(QSize(20004, 15003), 0.1) == QSize(2500, 1875),
           QStringLiteral("⑥ 档位换算向下取整（20004x15003 ⇒ 2500x1875）"));
 
-    //   单张最多占预算 1/4：128 MiB 预算下 300 MP 只能到 1/8 档（18.75 MB）
-    check(hugeimage::targetFor(hd, 0.5, 128LL * 1024 * 1024, false) == QSize(2500, 1875),
-          QStringLiteral("⑥ 单张 ≤ 预算/4（128 MiB ⇒ 1/8 档）"));
+    //   ★ 去掉单张预算 1/4 上限：0.5 显示倍率就是 1/2 档，不再被内存预算压到 1/8。
+    check(hugeimage::targetFor(hd, 0.5) == QSize(10000, 7500),
+          QStringLiteral("⑥ 0.5 ⇒ 1/2 档（无预算压档）"));
 }
 
 //   在 JPEG 的 SOI 之后插一段最小 EXIF APP1（Orientation=6，顺时针 90°）。

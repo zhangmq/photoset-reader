@@ -51,24 +51,24 @@ Item {
             }
         }
 
-        //   ★ 用户 2026-12-12：这个开关是**给用户判断**的，不是自动阈值 ——
-        //     "如果画质差别不大，载入图片先做降采样提速"。描述只回答"是什么/代价是什么"：
-        //     适应窗口下实测几乎无损（整页 PSNR 44.5 dB / SSIM 0.998），所以默认开。
+        //   ★ 这个开关只控制普通图的载入降采样（档位按视口显示倍率，不看内存预算）；
+        //     最长边达到阈值的大图在分块渲染开启时直接走顺序 tile 源，不经过这里。
         SettingsRow {
             label: qsTr("Downsample on load")
-            description: qsTr("Decode at screen size first: faster first paint and less memory; the current screen is sharpened to the original once prefetch is idle. Images that already fit, and formats without scaled decoding, are decoded in full")
+            description: qsTr("Decode at screen size first, using the current display scale: faster first paint and less memory; the current screen is sharpened to the original once prefetch is idle. Images that already fit, formats without scaled decoding, and large images using tile streaming are decoded by their own path")
             Switch {
                 checked: ui.settingsDraft.downsampleOnLoad
                 onToggled: ui.settingsDraft.downsampleOnLoad = !ui.settingsDraft.downsampleOnLoad
             }
         }
 
-        //   ★ 2026-12-17（方案定稿）：分块渲染是用户可见开关，不做隐藏像素阈值。
+        //   ★ 分块渲染是用户可见开关，也是大图 DirectTile 顺序流的前提。
         //     页模式按 2D tile、条漫按"整列宽 × 源行"水平条带，共用源区域缓存/几何。
-        //     默认关，开 = 可见区域从整图解码结果裁出并上传（不改变解码结果/清晰度）。
+        //     开：最长边达到阈值的大图直接顺序解码到临时源，可见 tile 到达即显示；
+        //     关：这些图仍走普通整解/载入降采样（可能占用大量内存）。
         SettingsRow {
             label: qsTr("Tile rendering")
-            description: qsTr("Draw a page as visible tiles, or a webtoon as visible column-width strips, instead of one whole GPU texture. No single texture exceeds the GPU limit, quality is unchanged, and off-screen tiles are evicted from a bounded cache. For oversized images, extra detail is decoded sequentially in the background on demand and kept in a temporary file")
+            description: qsTr("Draw a page as visible tiles, or a webtoon as visible column-width strips, instead of one whole GPU texture. No single texture exceeds the GPU limit, quality is unchanged, and off-screen tiles are evicted from a bounded cache. When enabled, large images (longest side 3840 or more) are decoded sequentially into a temporary source and tiles are shown as they arrive, without waiting for a whole-image preview; archive members are extracted sequentially with the same password rules. When disabled, large images use normal decoding and may require much more memory")
             Switch {
                 checked: ui.settingsDraft.tileRender
                 onToggled: ui.settingsDraft.tileRender = !ui.settingsDraft.tileRender

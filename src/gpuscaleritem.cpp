@@ -1167,13 +1167,13 @@ public:
                         }
                         continue;
                     }
-                    if (px->image.isNull()) {   // 有纹理记录但没像素：不画
+                    if (!px->huge && px->image.isNull()) {   // 有纹理记录但没像素：不画
                         if (diag) dNoImg += b - a;
                         continue;
                     }
                     const QSize full(colW, qMax(1, int(std::ceil(double(item.itemHeight) * G))));
                     //   ★ 采样/条带按**纹理**像素：降采样图只是纹理小，条目几何不变。
-                    const QSize tex = px->image.size();
+                    const QSize tex = px->huge ? px->huge->size() : px->image.size();
                     const float srcPerDst = float(tex.width()) / float(colW);
                     const gpuscale::Plan base = gpuscale::makeItemPlan(
                         tex, full, colX, srcPerDst, winH, m_params);
@@ -1189,8 +1189,20 @@ public:
                         }
                         for (const gpuscale::WtStripGeom &g : geoms) {
                             bool created = false;
-                            TileSrc *ts = ensureTileSrc(px->image, px->image.cacheKey(),
-                                                        g.srcRect, rub, &created);
+                            TileSrc *ts = nullptr;
+                            if (px->huge) {
+                                QImage crop;
+                                if (!px->huge->readRect(g.srcRect, &crop)) {
+                                    if (diag) dNoTex += g.docB - g.docA;
+                                    continue;
+                                }
+                                ts = ensureTileSrcFromCrop(
+                                    crop, (quint64(1) << 63) | px->huge->id(),
+                                    g.srcRect, rub, &created);
+                            } else {
+                                ts = ensureTileSrc(px->image, px->image.cacheKey(),
+                                                   g.srcRect, rub, &created);
+                            }
                             if (!ts) {
                                 if (diag) dNoTex += g.docB - g.docA;
                                 continue;
@@ -1211,6 +1223,11 @@ public:
                         continue;
                     }
                     bool created = false;
+                    if (px->huge) {
+                        //   DirectTile 的完整源只由分块路径消费。
+                        if (diag) dNoTex += b - a;
+                        continue;
+                    }
                     //   ★ 纹理按**解码图尺寸**分配/上传；几何（full/colX）仍是源坐标。
                     WtTex *t = ensureWtTex(item.contentId, px->image, px->image.size(), &created);
                     if (!t) {
