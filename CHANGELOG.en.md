@@ -12,6 +12,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.0-beta.7] — 2026-12-23
+
+Tile rendering / DirectTile huge-image streaming / pseudo-random solid RAR cache / presentation
+receipt state machine.
+
 ### Added
 
 - **Tile rendering (Settings → Image, off by default)**: page and webtoon views upload and draw in
