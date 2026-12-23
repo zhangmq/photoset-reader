@@ -48,6 +48,7 @@ if [ -f "$SO" ] && [ "$FORCE" -ne 1 ]; then
   exit 0
 fi
 
+mkdir -p build
 WORK=$(mktemp -d build/unrar-build-XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 
