@@ -46,11 +46,13 @@ receipt state machine.
 
 ### Fixed
 
-- **Page keys and progress-bar clicks did nothing during a slideshow**: manual paging,
-  timeline jumps and folder switching now stop the slideshow first and execute immediately instead
-  of waiting for the current screen's presentation receipt. Timeline jumps always act on the
-  absolute target immediately even while a screen is loading (no silent drops or delayed snaps).
-  Automatic slideshow advancement still waits for the current screen's presentation receipt.
+- **Page keys and progress-bar clicks did nothing during a slideshow**: restored the single-slot
+  fold for playback — manual paging, timeline jumps and folder switching collapse into one final
+  intent (last wins), take priority over the automatic slideshow dwell timer, and keep playback
+  running; if the current screen is not ready/presented, the intent is consumed once it is. Timeline
+  jumps always act on the absolute target immediately even while loading (no silent drops or
+  delayed snaps while stopped). Automatic slideshow advancement still waits for the current
+  screen's presentation receipt.
 - **Page turns stuck after DirectTile falls back**: if a DirectTile placeholder had been handed to the
   screen and consumed a frame, the receipt gate treated the screen as needing no more frames after
   the fallback, so the QML frame loop stopped and the page stayed `presented=0`. Presentation now

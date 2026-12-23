@@ -164,6 +164,7 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_osdFast = false;
     //   新来源 ⇒ 画面上还没有任何一屏：旧屏的停留闹钟作废（屏由下面的 evaluateScreen 重新上）
     cancelBeat();
+    clearPendingNav();
     m_keyCount   = 0;
     m_shownItemA = -1;
     m_shownItemB = -1;
@@ -357,12 +358,8 @@ void ViewerModel::stepFolder(int delta)
 {
     if (!m_seq || m_seq->count() <= 0) { evaluateScreen(); return; }
     if (m_loop == Loop::Folder) { evaluateScreen(); return; }   // ★ 文件夹内循环：不许切文件夹
-    //   播放中手动切文件夹：先停播再立即执行（不能在等待下一屏回执时把用户操作丢掉）。
-    //   非播放期仍按回执门丢弃，避免快速按键叠加。
-    const bool fromPlayback = m_playing;
-    if (fromPlayback) stopPlaying(QString());
-    if (!fromPlayback && !m_webtoon && (!screenSettled() || !currentScreenPresented())) {
-        evaluateScreen();
+    if (m_playing && !m_webtoon) {
+        foldOrRun(Want::Folder, (delta > 0) ? +1 : -1);
         return;
     }
     int node = adjacentFolderNode(delta);
@@ -395,12 +392,76 @@ void ViewerModel::setLoopMode(int mode)
 //   只有一个 `playing` 状态和一个单发停留闹钟：
 //     · 当前屏拿到呈现回执（`framePresented()` 的第一帧）后才挂闹钟，到点推一屏；
 //     · 当前屏未就绪 / 还没呈现时压根没有闹钟；
-//     · 用户手动翻页 / 跳转 / 切文件夹会先停播并立即执行（不折叠、不排队）；
+//     · 播放中手动翻页 / 跳转 / 切文件夹：能执行就立即执行；当前屏未就绪/未呈现
+//       则压进唯一折叠槽（后到覆盖先到），优先于自动推进并在屏幕到位时消费；
 //     · 推进后下一屏图没就绪 ⇒ 画面保持上一屏，等它就绪、呈现后再挂闹钟。
 
 void ViewerModel::cancelBeat()
 {
     if (m_beat) m_beat->stop();
+}
+
+bool ViewerModel::waitingForCache() const
+{
+    if (!m_seq || m_seq->count() <= 0) return true;
+    return !screenSettled() || !currentScreenPresented();
+}
+
+void ViewerModel::clearPendingNav()
+{
+    m_want = Want::None;
+    m_wantArg = 0;
+}
+
+void ViewerModel::foldOrRun(Want w, int arg)
+{
+    if (waitingForCache()) {
+        m_want = w;
+        m_wantArg = arg;
+        cancelBeat();                   // 手动意图优先于自动闹钟
+        return;
+    }
+    clearPendingNav();
+    runWanted(w, arg, /*folded=*/false);
+}
+
+void ViewerModel::runWanted(Want w, int arg, bool folded)
+{
+    if (!m_seq || m_seq->count() <= 0) return;
+    switch (w) {
+    case Want::Step: {
+        const int next = nextScreen(screenStart(m_pos), arg);
+        if (next < 0) {
+            if (folded) emit notice(tr("End of list"));
+            return;
+        }
+        act(next, arg);
+        return;
+    }
+    case Want::Jump:
+        act(qBound(0, arg, m_seq->count() - 1), 0);
+        return;
+    case Want::Folder: {
+        const int node = adjacentFolderNode(arg);
+        if (node < 0) return;
+        const int target = m_seq->subtreeFirst(node);
+        if (target < 0) return;
+        act(target, 0);
+        return;
+    }
+    case Want::None:
+        return;
+    }
+}
+
+bool ViewerModel::consumePendingNav()
+{
+    if (m_want == Want::None) return false;
+    const Want w = m_want;
+    const int arg = m_wantArg;
+    clearPendingNav();
+    runWanted(w, arg, /*folded=*/true);
+    return true;
 }
 
 //   挂单发闹钟：**剩余 = 最小停留 − 这一屏已经停留的时间**。
@@ -412,7 +473,10 @@ void ViewerModel::armBeat()
 {
     if (!m_beat) return;
     const int cur = screenStart(m_pos);
-    if (!m_playing || m_cursor != cur || m_keyCount == 0) { m_beat->stop(); return; }
+    if (!m_playing || m_want != Want::None || m_cursor != cur || m_keyCount == 0) {
+        m_beat->stop();
+        return;
+    }
     if (!currentScreenPresented()) {
         if (lcUi().isDebugEnabled()) {
             qCDebug(lcUi).noquote()
@@ -489,6 +553,7 @@ void ViewerModel::onStatTick()
 void ViewerModel::onBeat()
 {
     if (!m_playing) return;
+    if (m_want != Want::None) return;   // 手动意图优先于自动推进
     //   ★ 诊断（debug）：闹钟真正到点才打；到点后 `advanceSlideshow()` 还会复核回执。
     if (lcUi().isDebugEnabled()) {
         qCDebug(lcUi).noquote()
@@ -593,6 +658,8 @@ void ViewerModel::framePresented()
             << QStringLiteral("[ui] receipt: pos=%1 cursor=%2 frame=%3")
                    .arg(m_pos).arg(m_cursor).arg(m_presentedFrameCount);
     }
+    if (m_playing && m_want != Want::None)
+        consumePendingNav();
     if (m_playing) armBeat();
     emit presentationPendingChanged();
 }
@@ -609,6 +676,7 @@ bool ViewerModel::screenPresented() const
 void ViewerModel::advanceSlideshow()
 {
     if (!m_playing || m_webtoon) return;
+    if (m_want != Want::None) return;   // 槽里有手动意图：等它消费，不让自动闹钟抢跑
     const int cur = screenStart(m_pos);
     if (m_cursor != cur || m_keyCount == 0) {
         if (lcUi().isDebugEnabled())
@@ -647,6 +715,7 @@ void ViewerModel::stopPlaying(const QString &noticeText)
     if (!m_playing) return;
     m_playing = false;
     cancelBeat();
+    clearPendingNav();
     notifyPlayingChanged();
     if (!noticeText.isEmpty()) emit notice(noticeText);
 }
@@ -657,10 +726,12 @@ void ViewerModel::setPlaying(bool on)
         //   ★ 任何一次 `setPlaying(false)` 都**先清闹钟**（不管当时是不是在播放）
         //     —— 不依赖"闹钟只在播放态存在"这条不变量。
         cancelBeat();
+        clearPendingNav();
         if (m_playing) stopPlaying(QString());
         return;
     }
     if (m_playing) return;
+    clearPendingNav();
     if (!m_seq || m_seq->count() <= 0) return;
     //   条漫：自动滚动（匀速）。判据是"还在不在底部"，与翻页无关。
     if (m_webtoon) {
@@ -1456,6 +1527,7 @@ void ViewerModel::setWebtoon(bool on)
 {
     if (m_webtoon == on) return;
     if (m_playing) setPlaying(false);          // 幻灯片 ↔ 自动滚动 不跨模式
+    clearPendingNav();
     m_webtoon = on;
     m_presentation = Presentation::None;
     pruneBigDecode();
@@ -1724,8 +1796,8 @@ void ViewerModel::zoomToRatio(qreal ratio)
 //   就三件：改位置 → 当场判 → 就位就上屏、没就位就派活再等。
 //   不做排队：一切走主线程正常的 Qt 事件逻辑，一次按键事件处理一次。
 //   翻页 / 跳转 / 切换文件夹都过这一条：**当前屏还有位置没结论（既没备好、也不是坏）**
-//   ⇒ 非播放期这次推进作废——丢弃（不换屏、不算一次操作），不在之后补上屏；
-//   播放期由调用方先停播并立即执行。**坏算"有结论"** ⇒ 那时放行。
+//   ⇒ 非播放期这次推进作废；播放期进入唯一折叠槽（优先于自动推进）。
+//   **坏算"有结论"** ⇒ 那时放行。
 //   ★ 这一条**当场算**，不看 `loading`：`loading` 只管界面浮层（等图片缓存时是假），
 //     拿它来挡按键会让等待期间全放行 ⇒ 一路跳着上屏（跳过一整串）。
 void ViewerModel::stepPage(int delta)
@@ -1745,20 +1817,20 @@ void ViewerModel::stepPage(int delta)
     }
     const int dir = (delta > 0) ? +1 : -1;
 
-    //   播放中手动翻页：先停播再立即执行。否则 0ms / 等待下一屏期间用户按键会
-    //   一直落在 settled=0/presented=0 的窗口里被丢掉。非播放期仍等当前屏回执。
-    const bool fromPlayback = m_playing;
-    if (fromPlayback) stopPlaying(QString());
-    const bool settled = screenSettled();
-    const bool presented = currentScreenPresented();
-    if (!fromPlayback && (!settled || !presented)) {
+    //   ★ 幻灯片：等闹钟时立刻执行，等缓存/回执时压进唯一折叠槽（后到覆盖先到）。
+    if (m_playing) {
+        foldOrRun(Want::Step, dir);
+        return;
+    }
+
+    //   非播放：当前屏还没结论（既没备好、也不是坏）⇒ 这次推进丢掉（旧口径）。
+    if (!screenSettled()) {
         //   ★ 诊断（debug）：每次按键调用都记录结果/原因（含自动重复），用于核对接受时机。
         if (lcUi().isDebugEnabled()) {
             qCDebug(lcUi).noquote()
-                << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> dropped (settled=%4 presented=%5 playing=%6 tile=%7)")
+                << QStringLiteral("[ui] stepPage dir=%1 pos=%2 cursor=%3 -> dropped (settled=0 presented=%4 tile=%5)")
                        .arg(delta).arg(m_pos).arg(m_cursor)
-                       .arg(settled ? 1 : 0).arg(presented ? 1 : 0)
-                       .arg(m_playing ? 1 : 0)
+                       .arg(currentScreenPresented() ? 1 : 0)
                        .arg(m_tileCoverageDataReady ? 1 : 0);
         }
         evaluateScreen(); return;
@@ -1789,10 +1861,12 @@ void ViewerModel::setStartPosition(int imageIndex)
 
 void ViewerModel::jump(int imageIndex)
 {
-    //   进度条点击 = 明确的绝对目标：始终立即接受，不能被当前屏的回执门丢掉
-    //   （否则加载中点击会静默无效，等旧屏回执到了才执行，看起来像乱跳）。
-    //   播放中跳转先停播，跳完由用户决定是否继续播放。
-    if (m_playing) stopPlaying(QString());
+    //   进度条点击 = 明确的绝对目标：非播放期始终立即接受；
+    //   播放期走同一个折叠槽（优先于自动推进，不停止播放）。
+    if (m_playing && !m_webtoon && m_seq && m_seq->count() > 0) {
+        foldOrRun(Want::Jump, qBound(0, imageIndex, m_seq->count() - 1));
+        return;
+    }
     jumpNow(imageIndex);
 }
 
@@ -1817,6 +1891,7 @@ void ViewerModel::setDoublePage(bool on)
     //   ★ 幻灯片：换版面**不停播**（设计 13 §九·补·二 28）；版面变了这一屏要重新上屏，
     //     新屏的呈现回执到了再按新屏挂闹钟。
     if (m_playing) cancelBeat();
+    clearPendingNav();
     m_keyCount   = 0;
     m_shownItemA = -1;
     m_shownItemB = -1;
@@ -2787,7 +2862,9 @@ void ViewerModel::evaluateScreen()
         if (ready > 0) {                  // 全屏稳定且有图 ⇒ **一次**上屏
             if (updateDisplay(start, items)) {   // 只有"换了一屏"才计上屏数
                 ++m_statScreens;                 // 每秒体检：这一秒上新屏的屏数
-                //   这里只把图交给 QML；要等 `framePresented()` 的呈现回执才挂闹钟。
+                //   播放中若槽里压着手动意图：屏幕一到位就消费（优先于自动闹钟）。
+                if (m_playing && m_want != Want::None)
+                    consumePendingNav();
             }
             return;
         }
