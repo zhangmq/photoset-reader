@@ -579,6 +579,18 @@ int runViewerSelfTest(const QString &realDir)
         vm.zoomStep(-1);
         check(qAbs(vm.zoom() - 0.25) < 1e-6,
               QStringLiteral("⑩ fit=50% 时下限保持 25%（实际 %1）").arg(vm.zoom()));
+
+        //   fit=30%：档位表里没有 30%，它本身也必须可回（不然缩到 25% 后只能到 33%）。
+        vm.setViewport(120, 180, 1.0);
+        vm.setFitMode(1);
+        check(qAbs(vm.zoom() - 0.30) < 1e-6,
+              QStringLiteral("⑩ fit=30% 夹具（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑩ 30% 缩小到 25%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(+1);
+        check(qAbs(vm.zoom() - 0.30) < 1e-6,
+              QStringLiteral("⑩ 25% 放大回到 fit=30%（实际 %1）").arg(vm.zoom()));
     }
 
     // ══ ⑪ 双幅 = **一张画布**：尺寸 = 两页拼接，fit / pan 都按整幅算 ══
@@ -1271,6 +1283,28 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑲b 幻灯片：下一屏回执前不再推进（cursor=%1）").arg(vm.cursor()));
             vm.setPlaying(false);
         }
+
+        //   条漫 → 页模式：即使仍是同一屏，也必须重新等一帧回执；
+        //   否则 m_screenReceipt 永远为 false，前进/后退会被 presented=0 卡死。
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqI);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲c 页模式夹具：第一屏上屏"));
+            presentFrame(vm);
+            check(vm.screenPresented(), QStringLiteral("⑲c 页模式首屏回执"));
+            vm.setWebtoon(true);
+            vm.setWebtoon(false);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲c 条漫切回页模式：当前屏仍在"));
+            check(vm.presentationPending(),
+                  QStringLiteral("⑲c 条漫切回页模式后必须重新等呈现回执"));
+            presentFrame(vm);
+            check(vm.screenPresented(), QStringLiteral("⑲c 切回页模式后回执成立"));
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲c 切回页模式后前进有效"));
+        }
     }
 
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
@@ -1491,6 +1525,15 @@ int runViewerSelfTest(const QString &realDir)
                   .arg(cputopology::performanceCores()).arg(cputopology::logicalCores())
                   .arg(cputopology::decodeThreads())
                   .arg(prefetch::budgetBytes() / (1024 * 1024)));
+        const qint64 GiB = 1024LL * 1024 * 1024;
+        check(prefetch::budgetForBytes(16 * GiB, 32 * GiB) == 4 * GiB,
+              QStringLiteral("⑮ 预算：大内存夹在 4 GiB 上限"));
+        check(prefetch::budgetForBytes(1 * GiB, 3 * GiB) == 1 * GiB - 3 * GiB / 16,
+              QStringLiteral("⑮ 预算：可用内存减去总内存 1/16 保留区"));
+        check(prefetch::budgetForBytes(0, 32 * GiB) == 1 * GiB,
+              QStringLiteral("⑮ 预算：读不到可用内存时退回旧口径"));
+        check(prefetch::budgetForBytes(10LL * 1024 * 1024, 32 * GiB) == 64LL * 1024 * 1024,
+              QStringLiteral("⑮ 预算：低于下限时夹到 64 MiB"));
     }
 
     // ══ ⑯ OSD：probe/EXIF 在**工作线程**读（GUI 线程 0 I/O）；快翻时降级 ══

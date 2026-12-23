@@ -2,9 +2,10 @@ import QtQuick
 import AppUi
 
 // ══ 设置 · 图像页（**本文件自足：改这里不会影响别的页签**）══════
-//   两个设置项：**缩放算法**（6 个一级选项，英文名照社区口径，不翻译）与
+//   设置项：**缩放算法**（6 个一级选项，英文名照社区口径，不翻译）、
 //   **载入时降采样**（2026-12-12 用户定：能提速/省内存，代价是放大变软；
-//    做成用户可见的开关，不做藏起来的自动阈值）。
+//    做成用户可见的开关，不做藏起来的自动阈值）、**分块渲染**与
+//   **分块到达即显示**（后者的开关随分块渲染启用）。
 //   ★ 2026-10-20 用户定案：不再有"档位 / 预设 / 二级参数"——
 //     每个算法内部的核宽、色彩空间、是否抑制振铃全部固定（见 gpuscale::Algorithm）。
 //   ★ 值一律读写 ViewModel（`ui.settingsDraft.scaleAlgorithm`，键串唯一事实源在 gpuscale）。
@@ -76,12 +77,14 @@ Item {
         }
 
         //   ★ 分块到达即显示的开关：中间结果（源行/tile）到达即逐次显示；关 = 等最终图。
+        //     ★ 不在设置页做联动禁用：两项独立保存、可任意组合；应用层按
+        //       `tileRender && revealTilesAsTheyArrive` 判断渐进显示是否实际生效。
         SettingsRow {
             label: qsTr("Show tiles as they arrive")
             description: qsTr("Show tiles while a large image is still decoding; some formats are not supported. Off waits for the complete image.")
             Switch {
+                objectName: "revealTilesSwitch"
                 checked: ui.settingsDraft.revealTilesAsTheyArrive
-                enabled: ui.settingsDraft.tileRender
                 onToggled: ui.settingsDraft.revealTilesAsTheyArrive = !ui.settingsDraft.revealTilesAsTheyArrive
             }
         }

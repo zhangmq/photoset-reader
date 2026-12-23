@@ -116,7 +116,16 @@ public:
         // ⚠️ 用**显式构造函数**给默认值（不用默认成员初始值）：`ScanOptions()` 是外层类
         //    成员函数的默认实参，GCC 不允许在那里依赖嵌套类的默认成员初始值。
         qint64 innerArchiveMaxMb;                               // 内层压缩包上限（MB）
-        ScanOptions(qint64 mb = kDefaultInnerArchiveMaxMb) : innerArchiveMaxMb(mb) {}
+        QString archiveCacheDir;                                // 顺序包解码缓存目录
+        ScanOptions(qint64 mb = kDefaultInnerArchiveMaxMb,
+                    const QString &cacheDir = QString())
+            : innerArchiveMaxMb(mb), archiveCacheDir(cacheDir) {}
+    };
+    //   扫描时因为应用限制没有进入的目录/容器入口。只做告知；不自动处理。
+    struct ScanSkip {
+        QString path;       // 相对来源的目录路径，或 "外层包 > 内层包"
+        QString reason;     // "recursion-depth" / "inner-depth" / "inner-size"
+        QString detail;     // 数字/上限等补充信息（可空）
     };
 
     // ★★ v5：**已写入磁盘的那一行**（库表 `item` 与扫描输出**同一个形态**）
@@ -263,6 +272,7 @@ public:
     // ★ v7：**瞬时提示**（扫描线程产出 —— 例如"内层压缩包超过上限，未展开"）。
     //   读取方 = GUI 侧轮询（`UiModel`）⇒ 一律走 `UiModel::notify`；**不写入磁盘、不是失败**。
     QString noticeText() const;
+    QVector<ScanSkip> scanSkips() const;
     //  ★ 给**日志**用的英文原因（与 `unsupportedReason()` 分开：那个是**界面文案**、已翻译；
     //    日志一律英文，不把界面文案写进日志（用户 2026-11-03 口径：日志全英文）。
     QString unsupportedLogReason() const { return m_unsupportedLog; }
@@ -491,6 +501,8 @@ private:
     //   支持性判定里也要**枚举**容器（7z 解析 / 压缩包探测），枚举期间同样要汇报进度。
     QString checkSupported(const QString &path, const std::function<bool()> &progress);
     void setNotice(const QString &text);         // ★ v7：扫描线程写瞬时提示（互斥保护）
+    void addScanSkip(const ScanSkip &skip);
+    void clearScanSkips();
 
     // ★ **唯一的 join 点**：已放弃 ⇒ **跳过**（detached 的生产者线程 join 不了，join 就又卡死）
     void joinWorker();
@@ -583,6 +595,7 @@ private:
 
     mutable QMutex m_noticeMutex;
     QString        m_notice;
+    QVector<ScanSkip> m_scanSkips;
     QString m_root;
     bool m_recursive = false;
     bool m_archivePages = false;

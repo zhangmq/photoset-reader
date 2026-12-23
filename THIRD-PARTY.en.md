@@ -9,7 +9,7 @@ only; they do not affect the licensing of this project's own code.
 
 | Mode | Components | Notes |
 |---|---|---|
-| **Dynamic** | libarchive / libexif / libheif / libunrar / liblzma / zlib | linked at run time against the `.so` / `.dll` provided by the system or distribution; corresponds to LGPL §4(d)(1), the "shared library mechanism" |
+| **Dynamic** | libarchive / libexif / libheif / libunrar / liblzma / zlib / libjpeg-turbo / libpng | linked at run time against the `.so` / `.dll` provided by the system or distribution; libjpeg-turbo / libpng are loaded on demand by `dlopen` for DirectTile sequential streaming; corresponds to LGPL §4(d)(1), the "shared library mechanism" |
 | **Static** | **Qt 6.12.0** (Core / Gui / Quick / Qml / Widgets) | AppImage only: built from the `build-static/` output, with Qt compiled in (single ~64 MB binary, no `libQt6` in `ldd`) ⇒ corresponds to LGPL §4(d)(0); see "Statically linked Qt" below |
 
 ## Overview
@@ -23,13 +23,15 @@ only; they do not affect the licensing of this project's own code.
 | **libunrar** | RAR/CBR reading | dynamic | UnRAR license (not OSI, see below) | restricted, not copyleft |
 | **liblzma** (xz) | 7z header decompression | dynamic | public domain / partly LGPL | permissive |
 | **zlib** | PNG `iCCP` decompression | dynamic | Zlib | permissive |
+| **libjpeg-turbo** | DirectTile sequential JPEG row streaming | runtime dlopen | IJG / BSD-3-Clause, full text in [`LICENSES/libjpeg-turbo-LICENSE.md`](LICENSES/libjpeg-turbo-LICENSE.md) and [`README.ijg`](LICENSES/libjpeg-turbo-README.ijg) | permissive |
+| **libpng** | DirectTile sequential PNG row streaming | runtime dlopen | PNG License v2, full text in [`LICENSES/libpng-LICENSE.txt`](LICENSES/libpng-LICENSE.txt) | permissive |
 | **Material Design Icons font** | UI icons | compiled into resources | Apache-2.0 (see `src/assets/fonts/MDI-LICENSE.txt`) | permissive |
 
 **No GPL / AGPL components.** Qt is used under **LGPL-3.0** (the bundled `GPL-3.0-only.txt` is the full
 text that LGPL §4(b) requires to be included; it does not mean GPL code is used). The only names containing
 `GPL` are `libstdc++` / `libgcc_s`, which are covered by the GCC runtime exception.
 
-> Only **directly linked** components are listed. Qt Quick itself pulls in OpenGL (`libglvnd`), Network,
+> Only **directly used** components (linked or loaded by dlopen) are listed. Qt Quick itself pulls in OpenGL (`libglvnd`), Network,
 > DBus and similar modules; libarchive pulls in transitive dependencies such as curl / OpenSSL.
 > These differ with how a distribution packages them and do not change the conclusions above.
 

@@ -543,6 +543,12 @@ private:
     void maybeUpgradeCurrent();
     void pruneBigDecode();
     bool shouldUseDirectTile(int item) const;
+    //   设置页不再把“到达即显示”绑在“分块渲染”的可用状态上；这里统一做
+    //   应用层判断：没有分块渲染就没有 DirectTile，渐进显示自然不生效。
+    bool effectiveRevealTilesAsTheyArrive() const
+    {
+        return m_tileRender && m_revealTilesAsTheyArrive;
+    }
     bool startDirectTile(int item);
     void cancelDirectItem(int item);
     void scheduleDirectEval();
@@ -701,12 +707,16 @@ private:
     //   ★ "画面上那一屏"真正被呈现的时刻（收到该屏第一帧回执时写）：停留闹钟按它算剩余。
     //     锚点是**呈现回执**那一刻（`framePresented()` 收到该屏的第一帧时写）。
     qint64  m_shownAtMs = 0;
-    //   ★ 呈现回执由帧号比较得出（不另设"已收到"布尔）：
+    //   ★ 帧号记录交屏时刻，`m_screenReceipt` 记录该屏是否已接受回执：
     //     `m_handedAtFrameCount = m_presentedFrameCount` 是交给 QML 的时刻，
-    //     之后第一次 `framePresented()` 把 `m_presentedFrameCount` +1 ⇒ 该屏已呈现过一帧。
+    //     之后 `framePresented()` 把 `m_presentedFrameCount` +1；DirectTile 还要等
+    //     tile 覆盖后，`screenPresentationReady()` 才允许把回执置真。换屏时复位；
+    //     回执接受后不再被视口覆盖状态撤销。
     quint64 m_presentedFrameCount = 0;        // 页模式 framePresented() 的累计次数（唯一写点）
     quint64 m_handedAtFrameCount = 0;         // 当前屏交给 QML 时的帧计数（updateDisplay 写）
-    bool    currentScreenPresented() const;   // 当前目标屏 = 已交给 QML 且之后收到过帧回执
+    bool    screenPresentationReady() const;  // 交给 QML 后已收到足够帧，且 DirectTile 覆盖已齐
+    bool    currentScreenPresented() const;   // 当前屏已拿到过回执（之后视口变化不撤销）
+    bool    m_screenReceipt = false;          // 已接受当前屏的呈现回执；换屏时复位
 
     // ── 幻灯片（13 §九·补·二）────────────────────────────────────────────
     //   当前屏未就绪时没有闹钟；用户进度事件不折叠、不排队，等待期间直接丢弃。

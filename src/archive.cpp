@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QDebug>
 #include <QMutexLocker>
 #include <QTemporaryFile>
@@ -275,6 +276,39 @@ bool ArchiveSource::open(const QString &path, const QString &password, Entries e
     return true;
 }
 
+bool ArchiveSource::adoptListing(const QString &path, const QString &password,
+                                 const QStringList &names, const QVector<qint64> &sizes,
+                                 const QVector<int> &archiveOrder, const QString &format,
+                                 bool encrypted, bool solid)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != QLatin1String("rar") && suffix != QLatin1String("cbr"))
+        return false;
+    if (names.isEmpty() || names.size() != sizes.size()
+        || names.size() != archiveOrder.size())
+        return false;
+    if (encrypted && password.isEmpty())
+        return false;
+
+    QMutexLocker lock(&m_mutex);
+    close();
+    m_password = password;
+    m_needsPassword = false;
+    m_openError.clear();
+    m_backend = Backend::Unrar;
+    m_names = names;
+    m_sizes = sizes;
+    m_archiveOrder = archiveOrder;
+    m_format = format;
+    m_encrypted = encrypted;
+    m_solid = solid;
+    m_path = QFileInfo(path).absoluteFilePath();
+    m_reopenPath = m_path;
+    m_memory = false;
+    m_bytes.clear();
+    return true;
+}
+
 int ArchiveSource::countUnlocked() const
 {
     return m_names.size();
@@ -284,14 +318,15 @@ int ArchiveSource::countUnlocked() const
 //   · RAR（按**魔数**判定，不看扩展名）⇒ 落临时文件 + `openUnrar`（libunrar 只能按路径开）；
 //   · 其余 ⇒ libarchive 的 `archive_read_open_memory`（不写入磁盘）。
 bool ArchiveSource::openBytes(const QByteArray &bytes, const QString &label,
-                              const QString &password, Entries entries, ProgressFn progress)
+                              const QString &password, Entries entries, ProgressFn progress,
+                              const QString &tempDir)
 {
     QMutexLocker lock(&m_mutex);
     close();
     if (bytes.isEmpty()) return false;
     m_password = password;
     if (looksLikeRar(bytes))
-        return openUnrarBytes(bytes, label, password, entries, progress);
+        return openUnrarBytes(bytes, label, password, entries, progress, tempDir);
 
     m_memory = true;
     m_bytes = bytes;                       // 自己持有一份（`archive_read_open_memory` 只借指针）
@@ -464,10 +499,9 @@ bool ArchiveSource::openUnrar(const QString &path, const QString &password, Entr
     m_solid = (r.flags & ROADF_SOLID) != 0;
     //   ★ 同一个包会被**每个解码线程各打开一次** ⇒ 这条按"每个包只报一次"限流
     //     （否则一份多卷收藏会刷几十上百行，把关键日志淹没，用户 2026-11-03）
-    if (m_solid
-        && iblog::firstTime(QStringLiteral("scan/archive-solid:") + QFileInfo(path).absoluteFilePath()))
-        qCWarning(lcScan).noquote() << QStringLiteral("[scan] solid archive, random access unsupported: %1")
-                                   .arg(QFileInfo(path).fileName());
+    if (m_solid && iblog::firstTime(QStringLiteral("scan/archive-solid:") + QFileInfo(path).absoluteFilePath()))
+        qCDebug(lcScan).noquote() << QStringLiteral("[scan] solid archive (sequential cache): %1")
+                                  .arg(QFileInfo(path).fileName());
     m_backend = Backend::Unrar;
     sortNames();
     return true;
@@ -479,9 +513,17 @@ bool ArchiveSource::openUnrar(const QString &path, const QString &password, Entr
 //   `close()` / 析构即删除。写完 `close()` 让句柄落下 —— 别的库（libunrar）要按路径开它。
 bool ArchiveSource::openUnrarBytes(const QByteArray &bytes, const QString &label,
                                    const QString &password, Entries entries,
-                                   const ProgressFn &progress)
+                                   const ProgressFn &progress, const QString &tempDir)
 {
-    m_temp = new QTemporaryFile(QDir::tempPath() + QStringLiteral("/photoset-reader-inner-XXXXXX.rar"));
+    QString dir = tempDir;
+    if (dir.isEmpty()) {
+        dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        if (dir.isEmpty())
+            dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        dir += QStringLiteral("/archive-cache");
+    }
+    QDir().mkpath(dir);
+    m_temp = new QTemporaryFile(dir + QStringLiteral("/photoset-reader-inner-XXXXXX.rar"));
     if (!m_temp->open()) {
         qCWarning(lcScan).noquote() << QStringLiteral("[scan] libunrar: cannot create temp file: %1")
                                    .arg(m_temp->errorString());
@@ -532,6 +574,7 @@ void ArchiveSource::sortNames()
 void ArchiveSource::close()
 {
     clearCursors();                              // 顺序游标一起清（reader 句柄在析构里关）
+    clearDecodedCache();
     delete m_temp;                               // ★ v7：RAR 内存通路的临时文件（删除即删文件）
     m_temp = nullptr;
     m_solid = false;
@@ -572,6 +615,75 @@ struct UnrarSeq {
     int pos = 0;
 };
 
+void ArchiveSource::clearDecodedCache()
+{
+    delete m_cacheFile;
+    m_cacheFile = nullptr;
+    m_decodedCache.clear();
+    m_cacheableOrders.clear();
+    m_cacheContainers = false;
+}
+
+void ArchiveSource::enableDecodedCache(const QString &cacheDir, bool cacheContainers)
+{
+    QMutexLocker lock(&m_mutex);
+    clearDecodedCache();
+    if (m_backend != Backend::Unrar || !m_solid) return;
+
+    QString dir = cacheDir;
+    if (dir.isEmpty()) {
+        QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        if (base.isEmpty())
+            base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        dir = base + QStringLiteral("/archive-cache");
+    }
+    if (dir.isEmpty() || !QDir().mkpath(dir)) {
+        qCWarning(lcScan).noquote() << QStringLiteral("[scan] cannot create archive cache dir: %1").arg(dir);
+        return;
+    }
+    auto *f = new QTemporaryFile(dir + QStringLiteral("/rar-cache-XXXXXX"));
+    f->setAutoRemove(true);
+    if (!f->open()) {
+        qCWarning(lcScan).noquote() << QStringLiteral("[scan] cannot create archive cache file in %1").arg(dir);
+        delete f;
+        return;
+    }
+    m_cacheFile = f;
+    m_cacheContainers = cacheContainers;
+    for (int i = 0; i < m_names.size(); ++i) {
+        const QString leaf = QFileInfo(m_names.at(i)).fileName();
+        if (isImageSuffix(QFileInfo(leaf).suffix())
+            || (cacheContainers && ArchiveSource::isArchive(m_names.at(i)))
+            || (cacheContainers && ArchiveSource::isArchive(leaf)))
+            m_cacheableOrders.insert(m_archiveOrder.at(i));
+    }
+}
+
+bool ArchiveSource::cacheStore(int archiveOrder, const QByteArray &bytes) const
+{
+    if (!m_cacheFile || m_cacheFile->isOpen() == false) return false;
+    const qint64 off = m_cacheFile->size();
+    if (!m_cacheFile->seek(off)) return false;
+    if (m_cacheFile->write(bytes) != bytes.size()) return false;
+    m_decodedCache.insert(archiveOrder, CacheEntry{ off, bytes.size() });
+    return true;
+}
+
+QByteArray ArchiveSource::cacheRead(int archiveOrder) const
+{
+    if (!m_cacheFile) return {};
+    const auto it = m_decodedCache.constFind(archiveOrder);
+    if (it == m_decodedCache.constEnd()) return {};
+    QByteArray b;
+    b.resize(int(it->length));
+    if (it->length > 0) {
+        if (!m_cacheFile->seek(it->offset)) return {};
+        const qint64 got = m_cacheFile->read(b.data(), it->length);
+        if (got != it->length) return {};
+    }
+    return b;
+}
+
 QByteArray ArchiveSource::dataAt(int index) const
 {
     QMutexLocker lock(&m_mutex);
@@ -592,7 +704,11 @@ bool ArchiveSource::extractAt(int index, const StreamSink &sink, bool *passwordR
     const bool ok = m_backend == Backend::Unrar
                         ? extractUnrar(index, sink, passwordRequired, why)
                         : extractLibarchive(index, sink, passwordRequired, why);
-    if (!ok && passwordRequired && m_needsPassword) *passwordRequired = true;
+    //   取消不是“需要密码”：之前同进程里其它容器失败留下的 m_needsPassword
+    //   不能把一次 sink abort 误报成密码挑战。
+    if (!ok && passwordRequired && m_needsPassword
+        && (!why || *why != QLatin1String("cancelled")))
+        *passwordRequired = true;
     return ok;
 }
 
@@ -653,11 +769,15 @@ bool ArchiveSource::extractLibarchive(int index, const StreamSink &sink,
                 if (!sink(buf, qint64(got))) { sinkFailed = true; break; }
                 total += got;
             }
-            ++seq->pos;
             if (sinkFailed) {
+                //   reader 停在当前成员中间，必须丢掉；否则下一次顺序读取会从
+                //   半截状态继续，游标与真实归档位置不一致。
+                delete seq;
+                m_seqArc = nullptr;
                 if (why) *why = QStringLiteral("cancelled");
                 return false;
             }
+            ++seq->pos;
             if (total != wantSize) {
                 delete seq;
                 m_seqArc = nullptr;
@@ -723,11 +843,13 @@ bool ArchiveSource::extractUnrar(int index, const StreamSink &sink, bool *passwo
             const bool aborted = seq->r.ctx.sinkAborted;
             seq->r.ctx.sink = nullptr;
             seq->r.ctx.sinkAborted = false;
-            ++seq->pos;
             if (aborted) {
+                delete seq;
+                m_seqUnrar = nullptr;
                 if (why) *why = QStringLiteral("cancelled");
                 return false;
             }
+            ++seq->pos;
             if (pr != ERAR_SUCCESS) {
                 if (pr == ERAR_BAD_PASSWORD || pr == ERAR_MISSING_PASSWORD
                     || (m_encrypted && pr == ERAR_BAD_DATA))
@@ -849,6 +971,10 @@ QByteArray ArchiveSource::dataUnrar(int index) const
     const int want = m_archiveOrder.at(index);
     const qint64 wantSize = m_sizes.at(index);
 
+    //   命中已解出的条目：直接读缓存，不碰顺序游标。
+    if (m_cacheFile && m_decodedCache.contains(want))
+        return cacheRead(want);
+
     auto *seq = static_cast<UnrarSeq *>(m_seqUnrar);
     if (!seq || want < seq->pos) {
         delete seq;
@@ -909,7 +1035,29 @@ QByteArray ArchiveSource::dataUnrar(int index) const
                 m_seqUnrar = nullptr;
                 return {};
             }
+            if (m_cacheFile)
+                cacheStore(want, out);
             return out;
+        }
+        //   序列里的中间条目：正常解出并落缓存；不在序列里的条目仍可 skip。
+        if (m_cacheFile && m_cacheableOrders.contains(i)) {
+            QByteArray intermediate;
+            seq->r.ctx.out = &intermediate;
+            const int pr = RARProcessFile(seq->r.h, RAR_TEST, nullptr, nullptr);
+            seq->r.ctx.out = nullptr;
+            if (pr != ERAR_SUCCESS) {
+                qCWarning(lcScan).noquote()
+                    << QStringLiteral("[scan] libunrar cache extraction failed at %1: %2")
+                           .arg(i).arg(unrarErrorText(unsigned(pr)));
+                if (pr == ERAR_BAD_PASSWORD || pr == ERAR_MISSING_PASSWORD)
+                    m_needsPassword = true;
+                delete seq;
+                m_seqUnrar = nullptr;
+                return {};
+            }
+            cacheStore(i, intermediate);
+            ++seq->pos;
+            continue;
         }
         RARProcessFile(seq->r.h, RAR_SKIP, nullptr, nullptr);
         ++seq->pos;

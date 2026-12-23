@@ -80,7 +80,7 @@ void main()
     float off    = p2.w;
     float flipY  = p3.x;
     float axisSize = p3.y;
-    //   p3.w = 2 × tile 目标原点行 + (是否 tile)；p4.w = 源采样平移
+    //   p4.w = 源采样平移
     const float targetFlags = p3.w;
     //   p3.w = 4 × 目标原点行 + crop(2) + tile(1)
     const float originY = (axis == 1) ? floor(targetFlags * 0.25) : 0.0;

@@ -29,6 +29,8 @@ struct Location {
     QStringList members;
     int         page = 0;
     qint64      innerArchiveMaxMb = kDefaultInnerArchiveMaxMb;
+    //   顺序包（solid RAR）的解码缓存目录；空 = 默认 CacheLocation/archive-cache。
+    QString     archiveCacheDir;
     //   ★ **每层容器的密码**（2026-11-03 加密压缩包）：与 `members` 对齐 ——
     //     `passwords[0]` = 最外层容器（`diskPath`），`passwords[i]` = 第 i 层嵌套容器
     //     （即 `members[i-1]`）；最后一项（叶子本身）没用。
@@ -87,7 +89,8 @@ struct Raw {
 Raw    readRaw(const Location &loc);
 //   ★ `target` 非空 = 超大图的**降采样显示解码**（P1，issue #11）：由调用方按显示倍率
 //     算好、与源图同坐标系（EXIF 旋转后）；空 = 整解（所有普通图走这条，行为不变）。
-//     ★ 输出图尺寸 = target，**不是**源尺寸；源尺寸仍可从 `Sequence::Item::size` 拿到。
+//     ★ 支持原生缩放的 provider 输出 = target；PNG 等不支持缩放的 provider 可能
+//       返回整解源尺寸。源尺寸始终可从 `Sequence::Item::size` 拿到。
 Loaded decodeRaw(const Raw &raw, int page, const QSize &target = QSize());
 
 // 不解码读像素尺寸（扫描判宽窄用）

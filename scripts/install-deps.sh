@@ -34,13 +34,14 @@ DESKTOP=${XDG_CURRENT_DESKTOP:-}
 # ── 各发行版的包名 ─────────────────────────────────────────────────────────
 # 运行依赖：Qt6（Core/Gui/Quick/Qml/Widgets + imageformats/svg）、libarchive、
 #           libexif、libheif、liblzma、zlib、libunrar
+# 构建可选：libjpeg-turbo、libpng（DirectTile 顺序流；运行时 dlopen）
 case "$DISTRO_ID $DISTRO_LIKE" in
   *arch*)
     RUN_PKGS=(qt6-base qt6-declarative qt6-imageformats qt6-svg
               libarchive libexif libheif xz zlib libunrar)
     BUILD_PKGS=(cmake ninja gcc pkgconf
                 qt6-base qt6-declarative qt6-shadertools qt6-imageformats qt6-svg
-                libarchive libexif libheif xz zlib libunrar)
+                libarchive libexif libheif xz zlib libunrar libjpeg-turbo libpng)
     PM=pacman; INSTALL=(sudo pacman -S --needed --noconfirm)
     QUERY=(pacman -Si);;
   *debian*|*ubuntu*)
@@ -52,7 +53,7 @@ case "$DISTRO_ID $DISTRO_LIKE" in
                 qt6-base-dev qt6-declarative-dev qt6-shadertools-dev
                 qt6-image-formats-plugins qt6-svg-dev
                 libarchive-dev libexif-dev libheif-dev liblzma-dev zlib1g-dev
-                libunrar-dev)
+                libunrar-dev libjpeg-dev libpng-dev)
     PM=apt; INSTALL=(sudo apt-get install -y)
     QUERY=(apt-cache show);;
   *fedora*|*rhel*)
@@ -63,7 +64,7 @@ case "$DISTRO_ID $DISTRO_LIKE" in
                 qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel
                 qt6-qtimageformats qt6-qtsvg
                 libarchive-devel libexif-devel libheif-devel xz-devel zlib-ng-compat-devel
-                libunrar-devel)
+                libunrar-devel libjpeg-turbo-devel libpng-devel)
     PM=dnf; INSTALL=(sudo dnf install -y)
     QUERY=(dnf info);;
   *suse*|*opensuse*)
@@ -75,13 +76,14 @@ case "$DISTRO_ID $DISTRO_LIKE" in
                 qt6-base-devel qt6-declarative-devel qt6-shadertools-devel
                 qt6-imageformats-devel qt6-svg-devel
                 libarchive-devel libexif-devel libheif-devel liblzma-devel zlib-devel
-                libunrar-devel)
+                libunrar-devel libjpeg-devel libpng16-devel)
     PM=zypper; INSTALL=(sudo zypper install -y)
     QUERY=(zypper info);;
   *)
     echo "没有为这个发行版（ID='$DISTRO_ID'）准备包名。"
     echo "可以手动安装：Qt6（Core/Gui/Quick/Qml/Widgets + imageformats/svg）、"
-    echo "libarchive、libexif、libheif、liblzma、zlib、libunrar。"
+    echo "libarchive、libexif、libheif、liblzma、zlib、libunrar；"
+    echo "顺序流另可选 libjpeg-turbo、libpng（运行时 dlopen，缺库只禁用流式）。"
     exit 2;;
 esac
 

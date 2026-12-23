@@ -163,6 +163,9 @@ struct AppSettings
     int  innerArchiveMaxMb() const { return m_innerArchiveMaxMb; }   // 默认 512，范围 64–8192
     //   ★ 2026-10-31：收藏夹路径（空 = 默认 `<配置目录>/favorites`；用户可改成任意目录，含外部盘）
     QString favoritesDir() const { return m_favoritesDir; }
+    //   顺序包（solid RAR）的解码缓存目录（空 = 默认 CacheLocation/archive-cache；不默认 /tmp）。
+    QString archiveCacheDir() const { return m_archiveCacheDir; }
+    QString effectiveArchiveCacheDir() const;
 
     // 界面语言：**空串 = 跟随系统**；否则是语言代码（`zh_CN` / `en` …）。
     //   ★ 与 vsr-player 同口径（那边叫 `lang`，空 = 系统 locale）：**新增语言 = 加一份 .ts**，
@@ -186,6 +189,7 @@ struct AppSettings
     void setRevealTilesAsTheyArrive(bool on) { m_revealTilesAsTheyArrive = on; m_dirty = true; }
     void setInnerArchiveMaxMb(int v) { m_innerArchiveMaxMb = qBound(64, v, 8192); m_dirty = true; }
     void setFavoritesDir(const QString &v) { m_favoritesDir = v; m_dirty = true; }
+    void setArchiveCacheDir(const QString &v) { m_archiveCacheDir = v; m_dirty = true; }
     void setLanguage(const QString &v) { m_language = v; m_dirty = true; }
 
     QString filePath() const;
@@ -211,6 +215,7 @@ private:
     bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）
+    QString m_archiveCacheDir;          // 顺序包解码缓存目录（空 = 默认 CacheLocation/archive-cache）
     QString m_language;                 // 界面语言代码（空 = 跟随系统）
     bool m_dirty = false;               // unsaved changes (only saveNow() clears it)
 };

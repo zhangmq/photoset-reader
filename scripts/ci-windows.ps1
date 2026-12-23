@@ -619,6 +619,7 @@ function Invoke-Tests {
         @{ exe = 'ib-test-meta' },
         @{ exe = 'ib-test-viewer' },
         @{ exe = 'ib-test-decode' },
+        @{ exe = 'ib-test-pipeline' },
         @{ exe = 'ib-test-instance' },
         @{ exe = 'ib-test-progresslock' },
         @{ exe = 'ib-test-ui' },
@@ -792,7 +793,7 @@ function Invoke-Package {
     Copy-Item (Join-Path $RepoRoot 'LICENSE') $stage
     Copy-Item (Join-Path $RepoRoot 'THIRD-PARTY.md') $stage
     Copy-Item (Join-Path $RepoRoot 'THIRD-PARTY.en.md') $stage
-    Get-ChildItem (Join-Path $RepoRoot 'LICENSES') -Filter '*.txt' | ForEach-Object { Copy-Item $_.FullName $stage }
+    Get-ChildItem (Join-Path $RepoRoot 'LICENSES') -File | ForEach-Object { Copy-Item $_.FullName $stage }
 
     $dlls = Get-ChildItem $stage -Filter '*.dll' | Measure-Object -Property Length -Sum
     Write-Host ("  DLLs: {0} files / {1:N1} MB" -f $dlls.Count, ($dlls.Sum / 1MB))

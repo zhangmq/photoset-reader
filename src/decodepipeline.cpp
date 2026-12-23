@@ -45,6 +45,9 @@ constexpr int kJumpItemThreshold = 8;
 //   试探性加 1 个，观察 1.5s 吞吐增益后保留或退回；队列空/无需求持续一段时间
 //   再慢慢回收。硬上限仍由性能核数与预取窗口给出，不按机器型号写死。
 constexpr int kWorkerBudgetTickMs = 250;
+constexpr qint64 kIdleReclaimAfterMs = 3000;
+constexpr qint64 kIdleDeepReclaimAfterMs = 8000;
+constexpr qint64 kBudgetRecheckDeltaBytes = 4LL * 1024 * 1024;
 constexpr qint64 kWorkerBudgetWindowMs = 1500;
 constexpr qint64 kWorkerBudgetWarmupMs = kWorkerBudgetWindowMs;
 constexpr qint64 kWorkerBudgetProbeMs = kWorkerBudgetWindowMs;
@@ -244,7 +247,6 @@ public:
     void planPrefetch(quint64 epoch, const QVector<PrefetchSpec> &specs)
     {
         std::lock_guard<std::mutex> lk(m_mutex);
-        m_prefetchHold = false;
         if (m_stop) return;
 
         std::vector<bool> used(size_t(specs.size()), false);
@@ -328,13 +330,22 @@ public:
         m_cvGate.notify_one();
     }
 
+    //   密码失败期间 readLoop 暂停读更远的预取；只有主线程登记了密码屏障
+    //   （或密码已提交/拒绝）之后才恢复，不能被无关的 request/cancel 顺手清掉。
+    void clearPrefetchHold()
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        if (!m_prefetchHold) return;
+        m_prefetchHold = false;
+        m_cvRead.notify_all();
+    }
+
     int liveCount() const
     {
         std::lock_guard<std::mutex> lk(m_mutex);
-        int n = 0;
-        for (const auto &it : m_live)
-            if (!it.second->stale.load()) ++n;
-        return n;
+        //   被 cancel 的 Reading / Decoding 任务仍占着 worker，不能因为 stale 就从
+        //   排空计数里消失；否则退出排空 / maybeUpgradeCurrent 会提前认为已空闲。
+        return int(m_live.size());
     }
 
     int workerCount() const
@@ -672,9 +683,14 @@ struct DecodePipeline::Impl {
         core->start();
         extraWorkers = initialWorkerBudget(core->poolStats().maxWorkers);
         core->setExtraPrefetchWorkers(extraWorkers);
+        lastActivityMs = monotonicNowMs();
+        lastBudgetBytes = prefetch::budgetBytes();
         budgetTimer = new QTimer(q);
         budgetTimer->setInterval(kWorkerBudgetTickMs);
-        QObject::connect(budgetTimer, &QTimer::timeout, q, [this] { tickWorkerBudget(); });
+        QObject::connect(budgetTimer, &QTimer::timeout, q, [this] {
+            tickIdleReclaim();
+            tickWorkerBudget();
+        });
         budgetTimer->start();
     }
 
@@ -710,6 +726,9 @@ struct DecodePipeline::Impl {
     int lastDemandCenter = 0;
     qint64 lastDemandMs = 0;
     qint64 lastDemandMoveMs = 0;
+    qint64 lastActivityMs = 0;
+    qint64 lastBudgetBytes = 0;
+    int idleReclaimStage = 0;          // 0 活跃 / 1 只留 1 张预取 / 2 清空预取窗口
     int direction = 0;                 // 0 = 还没从连续需求里推断出方向
     double demandRate = 0.0;           // 张/秒
     bool demandScheduled = false;
@@ -1120,6 +1139,48 @@ struct DecodePipeline::Impl {
     }
 
     // ── 需求节奏 / 预取计划 ───────────────────────────────────────────────
+    void noteActivity()
+    {
+        lastActivityMs = monotonicNowMs();
+        idleReclaimStage = 0;
+        lastBudgetBytes = prefetch::budgetBytes();
+    }
+
+    //   250 ms 定时器：可用内存下降时立即重算；空闲 3 s / 8 s 两级逐步收缩预取窗口。
+    //   只淘汰缓存/预取，不丢当前屏；当前屏的 active 与已显示 QImage 由显示层持有。
+    void tickIdleReclaim()
+    {
+        if (!core) return;
+        const qint64 now = monotonicNowMs();
+        const qint64 budget = prefetch::budgetBytes();
+        if (lastBudgetBytes <= 0) {
+            lastBudgetBytes = budget;
+        } else if (budget + kBudgetRecheckDeltaBytes < lastBudgetBytes) {
+            lastBudgetBytes = budget;
+            rebuildPrefetchPlan();
+            evictCacheLocked();
+        } else if (budget > lastBudgetBytes + kBudgetRecheckDeltaBytes) {
+            lastBudgetBytes = budget;          // 空闲时不自动扩张；等用户活动再重算
+        }
+
+        const PoolStats st = core->poolStats();
+        const bool busy = st.activeJobs > 0 || st.prefetchQueued > 0
+                          || st.prefetchDecoding > 0;
+        if (busy || now - lastActivityMs < kIdleReclaimAfterMs) return;
+        if (idleReclaimStage == 0) {
+            idleReclaimStage = 1;
+            qCDebug(lcDecode).noquote()
+                << QStringLiteral("[decode] idle reclaim: stage=1 prefetch window -> 1");
+            rebuildPrefetchPlan();
+        }
+        if (idleReclaimStage == 1 && now - lastActivityMs >= kIdleDeepReclaimAfterMs) {
+            idleReclaimStage = 2;
+            qCDebug(lcDecode).noquote()
+                << QStringLiteral("[decode] idle reclaim: stage=2 prefetch window -> 0");
+            rebuildPrefetchPlan();
+        }
+    }
+
     void scheduleDemand()
     {
         if (demandScheduled) return;
@@ -1245,10 +1306,13 @@ struct DecodePipeline::Impl {
             if (lo <= hi) {
                 const int dir = (direction != 0) ? direction : +1;
                 const int boundary = (dir > 0) ? hi : lo;
-                const int cap = (direction == 0) ? 1 : kMaxPrefetchAhead;
-                int desired = 1;
+                const int baseCap = (direction == 0) ? 1 : kMaxPrefetchAhead;
+                const int idleCap = idleReclaimStage >= 2 ? 0
+                                    : (idleReclaimStage == 1 ? 1 : kMaxPrefetchAhead);
+                const int cap = qMin(baseCap, idleCap);
+                int desired = cap > 0 ? 1 : 0;
                 const qint64 now = monotonicNowMs();
-                if (haveTiming && demandRate > 0.0
+                if (cap > 0 && haveTiming && demandRate > 0.0
                     && now - lastDemandMoveMs <= qint64(kDemandIdleResetMs)) {
                     const double totalMs = predictedTotalMs(seq->at(boundary).loc);
                     const int need = int(std::ceil(demandRate * totalMs / 1000.0)) + 1;
@@ -1294,6 +1358,7 @@ struct DecodePipeline::Impl {
     void request(int index, const QSize &target)
     {
         if (!seq || index < 0 || index >= seq->count()) return;
+        noteActivity();
         auto old = active.find(index);
         if (old != active.end()) {
             if (old->jobId != 0) core->cancelJob(old->jobId);
@@ -1311,6 +1376,7 @@ struct DecodePipeline::Impl {
     {
         auto it = active.find(index);
         if (it == active.end()) return;
+        noteActivity();
         if (it->jobId != 0) core->cancelJob(it->jobId);
         active.erase(it);
         scheduleDemand();
@@ -1320,6 +1386,7 @@ struct DecodePipeline::Impl {
     {
         const auto cit = challengeScope.constFind(id);
         if (cit == challengeScope.constEnd()) return;
+        noteActivity();
         const QString key = cit.value();
         auto sit = scopes.find(key);
         if (sit == scopes.end() || sit->declined) return;
@@ -1346,12 +1413,14 @@ struct DecodePipeline::Impl {
             prepareActive(idx);
         }
         rebuildPrefetchPlan();
+        core->clearPrefetchHold();
     }
 
     void declinePassword(quint64 id)
     {
         const auto cit = challengeScope.constFind(id);
         if (cit == challengeScope.constEnd()) return;
+        noteActivity();
         const QString key = cit.value();
         challengeScope.remove(id);
         auto sit = scopes.find(key);
@@ -1372,6 +1441,7 @@ struct DecodePipeline::Impl {
             setActiveLoaded(it.key(), missingLoaded());
         }
         rebuildPrefetchPlan();
+        core->clearPrefetchHold();
     }
 
     // ── 完成回填 ─────────────────────────────────────────────────────────
@@ -1379,6 +1449,13 @@ struct DecodePipeline::Impl {
     {
         if (!seq || c.epoch != epoch) return;
         if (c.index < 0 || c.index >= seq->count()) return;
+        //   活跃请求被同 index 的新 target 替换后，旧任务可能在取消前已经
+        //   把 Completion 排进主线程事件队列。它不能改新请求的 active / scope 状态；
+        //   预取（gen == 0）没有对应的正式请求，继续走缓存/缺失/密码处理。
+        if (c.gen != 0) {
+            const auto ait = active.constFind(c.index);
+            if (ait == active.cend() || ait->gen != c.gen) return;
+        }
 
         noteTiming(c.loc, c.loaded);
 
@@ -1416,6 +1493,7 @@ struct DecodePipeline::Impl {
             }
             ensureChallenge(key);
             rebuildPrefetchPlan();
+            core->clearPrefetchHold();
             return;
         }
 
@@ -1463,6 +1541,8 @@ struct DecodePipeline::Impl {
         readEma = 0.0;
         decodeEma = 0.0;
         groupTiming.clear();
+        idleReclaimStage = 0;
+        noteActivity();
         resetWorkerBudgetFeedback(true);
         rebuildPrefetchPlan();
     }
@@ -1470,18 +1550,21 @@ struct DecodePipeline::Impl {
     void sequenceAppended()
     {
         if (!seq) return;
+        noteActivity();
         rebuildPrefetchPlan();
     }
 
     void setPrefetchEnabled(bool on)
     {
         prefetchEnabled = on;
+        noteActivity();
         rebuildPrefetchPlan();
     }
 
     void setPrefetchTargetResolver(std::function<QSize(int)> resolve)
     {
         prefetchTarget = std::move(resolve);
+        noteActivity();
         rebuildPrefetchPlan();
     }
 

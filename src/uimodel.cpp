@@ -270,6 +270,14 @@ void UiModel::releaseLater(const Source &s)
 void UiModel::dropSource()
 {
     //   ★ 运行时序列要销毁了（切来源 / 退出）：先把进度补写一次（用户 2026-11-01）
+    if (!m_scanSkips.isEmpty() || m_scanSkipsVisible) {
+        m_scanSkips.clear();
+        m_scanSkipsVisible = false;
+        m_scanSkipsCollected = false;
+        emit scanSkipsChanged();
+    }
+    m_passwordChallengeQueue.clear();
+    ++m_passwordAskToken;
     cancelRescan();              // 后台重扫一并作废（不替换）
     autosaveProgress();
     stopTrackingProgress();      // 新来源会重新决定"关不关联"
@@ -361,6 +369,11 @@ void UiModel::buildViewer()
 {
     if (m_path.isEmpty()) return;
 
+    m_scanSkips.clear();
+    m_scanSkipsVisible = false;
+    m_scanSkipsCollected = false;
+    emit scanSkipsChanged();
+
     Source s;
     s.seq = new Sequence;          // 新来源 ⇒ 空密码表（"密码随来源"）
     // ★★ **序列只有一个消费者 = 本类（GUI 线程）**：唤醒 = 序列自带的**发布钩子**
@@ -376,7 +389,8 @@ void UiModel::buildViewer()
     // ★ **建序列只有一条路**：`Sequence::startScan`（目录 / 压缩包 / 单图 / 多页 同一套；
     //   条目里的**磁盘路径 + 容器成员链 + 页号**由它派生 —— 那是解码唯一认识的形态）。
     s.seq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
-                     Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
+                     Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()),
+                                                    m_settings.effectiveArchiveCacheDir() });
     // 本类只给 viewer **预取开关**（它不读设置；深度由 viewer 自己按速度/核数算）
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
@@ -513,6 +527,13 @@ void UiModel::notify(const QString &text)
     ++m_notificationSeq;
     qCDebug(lcUi).noquote() << QStringLiteral("[ui] toast: %1").arg(text);
     emit notificationChanged();
+}
+
+void UiModel::dismissScanSkips()
+{
+    if (!m_scanSkipsVisible) return;
+    m_scanSkipsVisible = false;
+    emit scanSkipsChanged();
 }
 
 // ── 幻灯片间隔（值全在 `m_settings`；本类只发通知）─────────────────────────
@@ -788,6 +809,28 @@ void UiModel::setInnerArchiveMaxMb(int v)
     // ★ v7：**不重建 viewer**（避免无谓的重新扫描）；上限在"下一次展开"生效。
 }
 
+QString UiModel::effectiveArchiveCacheDir() const
+{
+    return m_settings.effectiveArchiveCacheDir();
+}
+
+void UiModel::setArchiveCacheDir(const QString &dir)
+{
+    const QString v = dir.isEmpty() ? QString() : QDir::cleanPath(dir);
+    if (m_settings.archiveCacheDir() == v) return;
+    m_settings.setArchiveCacheDir(v);
+    emit archiveCacheDirChanged();
+}
+
+void UiModel::chooseArchiveCacheDirForDraft()
+{
+    const QString start = m_draft->effectiveArchiveCacheDir();
+    const QString dir = QFileDialog::getExistingDirectory(
+        nullptr, tr("Choose archive cache folder"), start);
+    if (dir.isEmpty()) return;
+    m_draft->setArchiveCacheDir(QDir::cleanPath(dir));
+}
+
 //   ★ **恢复所有设置为默认值**（2026-11-05 用户要求，设置对话框底部那个按钮）。
 //     · 默认值的**唯一来源** = `AppSettings` 的成员初值（这里现场构造一份，不抄数字）；
 //     · 逐项调**现有 setter**：写盘、发信号、各自的副作用（语言重装 / 日志级别 / 预取下发给
@@ -818,6 +861,7 @@ void UiModel::applySettingsEdit()
     setRevealTilesAsTheyArrive(d.revealTilesAsTheyArrive());
     setDiagnostics(d.diagnostics());
     setInnerArchiveMaxMb(d.innerArchiveMaxMb());
+    setArchiveCacheDir(d.archiveCacheDir());
     setFavoritesDir(d.favoritesDir());
     setLogLevel(d.logLevel());
     setLanguage(d.language());                // 最后：会重装翻译并重算界面
@@ -848,6 +892,7 @@ void UiModel::resetSettingsToDefaults()
     setRevealTilesAsTheyArrive(def.revealTilesAsTheyArrive());
     setDiagnostics(def.diagnostics());
     setInnerArchiveMaxMb(def.innerArchiveMaxMb());
+    setArchiveCacheDir(def.archiveCacheDir());
     setFavoritesDir(def.favoritesDir());
     setLogLevel(def.logLevel());
     setLanguage(def.language());                  // 语言最后：会重装翻译并重算界面
@@ -959,7 +1004,8 @@ void UiModel::submitPassword(const QString &pw, bool reuseForSubsequent, bool sa
         m_passwordPromptError.clear();
         emit passwordPromptChanged();
         owner->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
-                         Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
+                         Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()),
+                                                    m_settings.effectiveArchiveCacheDir() });
         qCInfo(lcUi).noquote() << QStringLiteral("[ui] password submitted (rescan restarted)");
         return;
     }
@@ -974,7 +1020,8 @@ void UiModel::submitPassword(const QString &pw, bool reuseForSubsequent, bool sa
         m_rescanSeq->notePasswordEntered(key, pw);
         if (reuseForSubsequent) m_rescanSeq->setPasswordDefault(pw);
         m_rescanSeq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
-                               Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
+                               Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()),
+                                                    m_settings.effectiveArchiveCacheDir() });
     }
     const bool decodeTime = m_pendingPasswordDecode;
     const quint64 requestId = m_pendingPasswordRequestId;
@@ -998,12 +1045,14 @@ void UiModel::submitPassword(const QString &pw, bool reuseForSubsequent, bool sa
                                       .arg(ok ? QStringLiteral("ok") : QStringLiteral("failed"));
         }
         qCInfo(lcUi).noquote() << QStringLiteral("[ui] password submitted (retrying one item)");
+        schedulePasswordQueue();
         return;
     }
     qCInfo(lcUi).noquote() << QStringLiteral("[ui] password submitted (retrying scan)");
     //   ★ **同一个序列对象**再扫一次（`startScan` 自己先 join + 重置行）；
     //     不新建序列 ⇒ 密码表（在序列里）自然带着，不必拷贝。
     restartScan();
+    schedulePasswordQueue();
 }
 
 //   同一个来源重扫（提交密码后）：复用当前 `Sequence`，只把 viewer 的槽位/坏因复位
@@ -1011,7 +1060,8 @@ void UiModel::restartScan()
 {
     if (!m_src.seq) return;
     m_src.seq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
-                         Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
+                         Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()),
+                                                    m_settings.effectiveArchiveCacheDir() });
     if (m_src.vm) m_src.vm->setSequence(m_src.seq);      // 槽位 / 坏因 / 位置复位
     m_pendingJump = -1;
     if (m_sessionProbe) m_sessionProbe->start();
@@ -1049,6 +1099,7 @@ void UiModel::cancelPassword()
         //   模块把该作用域里等待中的活跃请求降级成"缺"并由状态事件重判。
         if (m_src.vm && requestId != 0) m_src.vm->declinePassword(requestId);
         qCInfo(lcUi).noquote() << QStringLiteral("[ui] password cancelled (item stays unreadable)");
+        schedulePasswordQueue();
         return;
     }
     qCInfo(lcUi).noquote() << QStringLiteral("[ui] password cancelled; source closed");
@@ -1058,18 +1109,49 @@ void UiModel::cancelPassword()
 //   ★ 解码期挑战：浏览进度文件时，模块按容器作用域发一次密码挑战。
 void UiModel::onPasswordRequired(quint64 requestId, bool retry)
 {
-    if (requestId == 0 || !m_src.seq) return;
-    //   延迟一拍：打开进度文件时窗口会先落 0、再跳到链位置（瞬态那屏也可能"空着等密码"），
-    //   而同一批解码可能同时撞墙 ⇒ 只留最后一次 token，一个容器只问一次。
+    if (requestId == 0 || !m_src.seq || !m_src.vm) return;
+    const QString key = m_src.vm->passwordScopeKey(requestId);
+    if (key.isEmpty()) return;
+    //   同一作用域的重试只替换队列里的 retry 状态；不同作用域全部保留，
+    //   否则双幅/同一屏两个加密容器时，先到的那个 challenge 会被静默丢掉。
+    for (auto &entry : m_passwordChallengeQueue) {
+        if (m_src.vm->passwordScopeKey(entry.first) == key) {
+            entry = { requestId, retry };
+            schedulePasswordQueue();
+            return;
+        }
+    }
+    if (key == m_pendingPasswordKey) return;   // 这个包已经在弹框
+    m_passwordChallengeQueue.append({ requestId, retry });
+    schedulePasswordQueue();
+}
+
+void UiModel::schedulePasswordQueue()
+{
+    if (m_passwordChallengeQueue.isEmpty()) return;
+    //   延迟一拍：打开进度文件时窗口会先落 0、再跳到链位置，瞬态那屏也可能"空着等密码"。
     const int token = ++m_passwordAskToken;
-    m_passwordAskRequestId = requestId;
-    m_passwordAskRetry = retry;
     QTimer::singleShot(300, this, [this, token] {
         if (token != m_passwordAskToken) return;
-        if (!m_src.vm || !m_src.seq) return;
-        if (!m_src.vm->screenNeedsPassword()) return;
-        askPasswordNow(m_passwordAskRequestId, m_passwordAskRetry);
+        processPasswordQueue();
     });
+}
+
+void UiModel::processPasswordQueue()
+{
+    if (!m_src.vm || !m_src.seq) return;
+    if (!m_pendingPasswordKey.isEmpty()) return;       // 当前弹框关闭后由 submit/cancel 再调度
+    if (!m_src.vm->screenNeedsPassword()) {
+        m_passwordChallengeQueue.clear();
+        return;
+    }
+    while (!m_passwordChallengeQueue.isEmpty()) {
+        const auto entry = m_passwordChallengeQueue.takeFirst();
+        const QString key = m_src.vm->passwordScopeKey(entry.first);
+        if (key.isEmpty() || m_src.seq->isPasswordDeclined(key)) continue;
+        askPasswordNow(entry.first, entry.second);
+        return;
+    }
 }
 
 //   真正弹框（延迟复核通过之后）
@@ -1216,12 +1298,41 @@ void UiModel::refreshScanning()
     //   扫描时长 ≥ 10 s 才弹完成提示（用户 2026-11-02）：小目录瞬间扫完，弹 toast 只是噪音。
     if (now && !m_scanning) {
         m_scanStartedMs = QDateTime::currentMSecsSinceEpoch();
+        m_scanSkipsCollected = false;
+        if (!m_scanSkips.isEmpty() || m_scanSkipsVisible) {
+            m_scanSkips.clear();
+            m_scanSkipsVisible = false;
+            emit scanSkipsChanged();
+        }
     } else if (!now && m_scanning && m_scanStartedMs > 0) {
         const qint64 ms = QDateTime::currentMSecsSinceEpoch() - m_scanStartedMs;
         m_scanStartedMs = 0;
         const qint64 threshold = kScanToastMinMs;
         if (ms >= threshold)
             notify(tr("Scan finished: %1 files").arg(m_src.seq ? m_src.seq->count() : 0));
+    }
+    //   即使扫描在第一次刷新前就结束，也要收一次（快扫不能漏驻留提示）。
+    if (m_src.seq && m_src.seq->scanFinished() && !m_scanSkipsCollected) {
+        m_scanSkipsCollected = true;
+        const QVector<Sequence::ScanSkip> skips = m_src.seq->scanSkips();
+        QVariantList rows;
+        for (const Sequence::ScanSkip &s : skips) {
+            QVariantMap row;
+            row.insert(QStringLiteral("path"), s.path);
+            row.insert(QStringLiteral("reason"),
+                       s.reason == QLatin1String("recursion-depth")
+                           ? tr("Recursion depth limit")
+                           : (s.reason == QLatin1String("inner-depth")
+                                  ? tr("Inner package depth limit")
+                                  : (s.reason == QLatin1String("inner-size")
+                                         ? tr("Inner package size limit")
+                                         : s.reason)));
+            row.insert(QStringLiteral("detail"), s.detail);
+            rows.append(row);
+        }
+        m_scanSkips = rows;
+        m_scanSkipsVisible = !rows.isEmpty();
+        emit scanSkipsChanged();
     }
     //   被用户停下的扫描 = **不完整**（ScanStoped；ScanStoped 也算 scanFinished）
     const bool incomplete = m_src.seq && m_src.seq->state() == Sequence::State::ScanStoped;
@@ -1285,7 +1396,8 @@ void UiModel::startRescan()
         }, Qt::QueuedConnection);
     });
     m_rescanSeq->startScan(m_path, m_settings.recurseDepth(), m_settings.scanHidden(),
-                           Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()) });
+                           Sequence::ScanOptions{ qint64(m_settings.innerArchiveMaxMb()),
+                                                    m_settings.effectiveArchiveCacheDir() });
     qCInfo(lcUi).noquote() << QStringLiteral("[ui] rescan started: %1").arg(m_path);
     refreshScanning();
 }
@@ -1332,6 +1444,7 @@ void UiModel::applyRescan()
 
     Sequence *old = m_src.seq;
     m_src.seq = fresh;
+    m_scanSkipsCollected = false;          // 重扫结果要重新收一次限制跳过表
     m_src.vm->setSequence(fresh);          // 位置归零 + 清槽（版面/缩放/循环保持）
     const int idx = m_rescanChain.isEmpty()
                         ? -1
@@ -1672,7 +1785,10 @@ bool UiModel::openProgress(const QString &filePath)
     Source s;
     s.seq = new Sequence;
     //   ★ 恢复 = 行 → 序列（**同一份 `Sequence::Row`**，与扫描共用一套表示）
-    s.seq->restore(d.meta.sourcePath, d.rows, d.meta.sourceKind == Sequence::Kind::Archive);
+    s.seq->restore(d.meta.sourcePath, d.rows, d.meta.sourceKind == Sequence::Kind::Archive,
+                   QString(), Sequence::ScanOptions{
+                       qint64(m_settings.innerArchiveMaxMb()),
+                       m_settings.effectiveArchiveCacheDir() });
     //   ★ 加密压缩包（2026-11-03）：进度文件里存了密码的容器行 ⇒ 灌进序列（条目已建好，
     //     `applyRowPasswords()` 会把每个条目的 `loc.passwords` 一并补齐）⇒ 浏览时不再弹框。
     const QString srcKey = QDir::cleanPath(QFileInfo(d.meta.sourcePath).absoluteFilePath());

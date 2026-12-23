@@ -32,7 +32,7 @@
   等；Windows 上还有 WIC 覆盖的 RAW/HEIF 等（取决于系统装的编解码器）。
   SVG 由 QtSvg 提供（AppImage 已内置；动态版用系统的 `qt6-svg`）；系统另装 librsvg 时
   gdk-pixbuf 那条路也会兜底。
-- **压缩文件支持**：ZIP/CBZ、RAR/CBR、7Z/CB7、TAR/CBT（solid 包不支持，因为无法随机读）。
+- **压缩文件支持**：ZIP/CBZ、RAR/CBR、7Z/CB7、TAR/CBT。solid RAR（含加密）会按顺序解出序列内条目并写入磁盘缓存；solid 7z 仍不支持。内层包只支持一层。
   ZIP（ZipCrypto / AES-256）与 RAR 支持输入密码。
 - **设置**：修改走**草稿**——只有按「确定」才应用并落盘，「放弃修改」什么都不写；
   「恢复默认」只重置表单。
@@ -49,6 +49,7 @@
 
 Linux 依赖：CMake ≥ 3.21、C++20、**Qt 6.9+**（含 Concurrent）、libarchive、libexif、liblzma、
 zlib、libunrar。`libheif` **可选**（运行期 dlopen，只影响 HEIC/AVIF 的 Exif/ICC 元数据）。
+libjpeg-turbo、libpng **可选**（DirectTile 顺序流；运行期 dlopen，缺库只关闭流式，Qt 整解照常）。
 
 一键装依赖（Arch / Debian·Ubuntu / Fedora / openSUSE 自动识别）：
 

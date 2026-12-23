@@ -21,7 +21,6 @@
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QVariantMap>
-#include <QPointer>
 #include <QMetaObject>
 #include <QThread>
 #include <QTimer>
@@ -151,6 +150,7 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_directItems.clear();
     m_tileCoverageDataReady = false;
     m_tileCoverageFrame = 0;
+    m_screenReceipt = false;
     m_tileSrc[0] = m_tileSrc[1] = QRect();
     m_pipe->setSequence(seq);
     m_wtSeq.reset();
@@ -501,6 +501,7 @@ void ViewerModel::onBeat()
 bool ViewerModel::presentationPending() const
 {
     if (m_webtoon || m_keyCount <= 0) return false;
+    if (m_screenReceipt) return false;
     if (m_handedAtFrameCount >= m_presentedFrameCount) return true;
     //   DirectTile：源行覆盖视口后，还要等一帧把 tile 真正画出来，才给呈现回执。
     return m_tileRender && screenHasVisibleDirectTile()
@@ -508,9 +509,8 @@ bool ViewerModel::presentationPending() const
             && m_presentedFrameCount <= m_tileCoverageFrame;
 }
 
-//   当前**目标**屏 = 已经交给 QML 的那一屏，并且在交出之后收到过至少一次帧回调。
-//   ★ 只由两个数比较得出；没有"已呈现"布尔副本。
-bool ViewerModel::currentScreenPresented() const
+//   还没有接受回执时的就绪条件：DirectTile 必须等源行覆盖视口，再等渲染帧。
+bool ViewerModel::screenPresentationReady() const
 {
     if (!m_seq || m_webtoon || m_keyCount <= 0) return false;
     if (m_cursor != screenStart(m_pos)
@@ -519,6 +519,17 @@ bool ViewerModel::currentScreenPresented() const
     if (m_tileRender && screenHasVisibleDirectTile())
         return m_tileCoverageDataReady && m_presentedFrameCount > m_tileCoverageFrame;
     return true;
+}
+
+bool ViewerModel::currentScreenPresented() const
+{
+    if (!m_seq || m_webtoon || m_keyCount <= 0) return false;
+    if (m_cursor != screenStart(m_pos)
+        || m_handedAtFrameCount >= m_presentedFrameCount)
+        return false;
+    //   回执一旦接受就保持到下次换屏；拖动到已解码范围之外不能把"已呈现"撤销
+    //   （否则翻页/切文件夹/幻灯片/OSD 会被 tile coverage 反向卡住）。
+    return m_screenReceipt;
 }
 
 //   ★ **呈现回执**：条漫由 `FrameAnimation` 每帧调一次；页模式由窗口
@@ -568,7 +579,9 @@ void ViewerModel::framePresented()
     const bool wasPending = presentationPending();
     ++m_presentedFrameCount;
     if (!wasPending) return;
-    if (currentScreenPresented()) {
+    if (screenPresentationReady())
+        m_screenReceipt = true;
+    if (m_screenReceipt) {
         //   停留计时从**真正被呈现**这一刻起算；回执到了才允许挂闹钟。
         m_shownAtMs = nowMs();
         //   ★ 诊断（debug）：呈现回执与目标/游标，和 `beat arm` 对照看挂钟时机。
@@ -830,9 +843,9 @@ void ViewerModel::updateTileCoverageState()
                          && screenHasVisibleDirectTile() && tileRowsCoverViewport();
     if (covered == m_tileCoverageDataReady) return;
     m_tileCoverageDataReady = covered;
-    //   源行齐了不代表上一帧已经在渲染线程看到它；多等一帧，确保 tile 纹理已在
-    //   覆盖后的那一帧里真正建出来/画出来（日志里 receipt/beat 不会早于 tile create）。
-    if (covered) m_tileCoverageFrame = m_presentedFrameCount + 1;
+    //   源行齐了不代表当前帧已经在渲染线程看到它；下一帧回调（framePresented）
+    //   就是覆盖后真正画出来的那一帧。
+    if (covered) m_tileCoverageFrame = m_presentedFrameCount;
     qCDebug(lcUi).noquote()
         << QStringLiteral("[ui] tile cover %1: pos=%2 cursor=%3 frame=%4")
                .arg(covered ? QStringLiteral("ready") : QStringLiteral("pending"))
@@ -1364,7 +1377,8 @@ app::WtSnapshot ViewerModel::webtoonSnapshot() const
         if (it->direct) {
             const auto store = m_bigStores.value(i);
             if (!store) continue;
-            if (m_revealTilesAsTheyArrive ? store->writtenRows() <= 0 : !store->complete())
+            if (effectiveRevealTilesAsTheyArrive() ? store->writtenRows() <= 0
+                                                     : !store->complete())
                 continue;
         }
         app::WtPixel p;
@@ -1435,6 +1449,11 @@ void ViewerModel::setWebtoon(bool on)
     if (m_webtoon == on) return;
     if (m_playing) setPlaying(false);          // 幻灯片 ↔ 自动滚动 不跨模式
     m_webtoon = on;
+    m_screenReceipt = false;
+    //   模式切换后页模式的“交给画面”时刻必须重置：否则从条漫切回页时，
+    //   若这一屏内容没变、updateDisplay 不重设 handed 帧号，m_screenReceipt
+    //   永远等不到回执，翻页会一直因 presented=0 被丢弃。
+    m_handedAtFrameCount = m_presentedFrameCount;
     pruneBigDecode();
     emit presentationPendingChanged();         // 模式变了 ⇒ 页模式的等回执状态作废/重来
     //   ★ OSD 的在途 probe 换代（模式切换后结论不混用）；解码请求由 reconcile 按新窗口同步。
@@ -1619,8 +1638,8 @@ void ViewerModel::zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY)
 //     · 整幅适配比例 fitWindow；半屏缩放 = fitWindow / 2；
 //     · 若 25% 已经小于半屏（fitWindow >= 50%），下限保持 25%；
 //     · 否则下限 = fitWindow / 2（不低于绝对硬下限 2%）。
-//   整幅 fit 本身也作为档位（当它小于 25% 时），否则从 fit 放大后再按缩小
-//   会跳过 fit，回不到用户那个"自适应"大小。
+//   整幅 fit 本身也作为档位；否则从 fit 放大后再按缩小会跳过 fit，
+//   回不到用户那个"自适应"大小。
 //   档位表里 `dir` 方向的**下一个**倍率（0 = 已经到头，不动）。
 qreal ViewerModel::nextZoomStep(qreal cur, int dir, qreal fitWindow)
 {
@@ -1643,8 +1662,7 @@ qreal ViewerModel::nextZoomStep(qreal cur, int dir, qreal fitWindow)
     };
     for (qreal s : steps) consider(s);
     consider(floor);
-    if (fitWindow > 0 && fitWindow < 0.25)
-        consider(fitWindow);
+    if (fitWindow > 0) consider(fitWindow);
     return best;
 }
 
@@ -1794,6 +1812,7 @@ void ViewerModel::setDoublePage(bool on)
     m_keyCount   = 0;
     m_shownItemA = -1;
     m_shownItemB = -1;
+    m_screenReceipt = false;
     m_handedAtFrameCount = m_presentedFrameCount;
     evaluateScreen();
     reconcile();
@@ -1840,7 +1859,25 @@ qreal ViewerModel::decodeDisplayScale(int item) const
         return qreal(webtoonColWPx()) / qreal(src.width());
     }
     if (m_viewportPx.isEmpty()) return 0.0;
-    if (m_zoomLocked && m_zoom > 0) return m_zoom;              // 锁定：换页沿用
+    if (m_zoomLocked && m_zoom > 0) {
+        //   锁定缩放时仍要乘本页的高度对齐系数；双幅不等高时，
+        //   矮页在画面上被放大到与高页同高，解码目标也必须跟上。
+        qreal align = 1.0;
+        if (item == m_shownItemA && !m_imageA.isNull()) {
+            align = pageHeightAlign(0);
+        } else if (item == m_shownItemB && !m_imageB.isNull()) {
+            align = pageHeightAlign(1);
+        } else {
+            const QVector<int> screen = screenItems(screenStart(item));
+            const QSize a = itemSourceSize(screen.value(0, -1));
+            const QSize b = itemSourceSize(screen.value(1, -1));
+            if (screen.size() > 1 && !a.isEmpty() && !b.isEmpty() && src.height() > 0) {
+                const qreal H = qMax(a.height(), b.height());
+                align = H / qreal(src.height());
+            }
+        }
+        return m_zoom * align;
+    }
     //   ★ 已经在屏幕上：用**实际**显示倍率（源像素/设备像素；双幅含对高）。
     if (item == m_shownItemA && !m_imageA.isNull())
         return m_zoom * pageHeightAlign(0);
@@ -2078,11 +2115,14 @@ bool ViewerModel::startDirectTile(int item)
     const quint64 epoch = job.epoch;
     auto cancel = job.cancel;
     const imageread::Location loc = si.loc;
-    QPointer<ViewerModel> self(this);
+    //   worker 不碰 ViewerModel：只把结果 post 给长期存在的主线程 sink，
+    //   再在主线程通过 Poster 的 target 落回；析构后 target 为空，结果自然丢弃。
+    const std::shared_ptr<Poster> poster = m_poster;
+    static QObject *const sink = new QObject;
     qCDebug(lcUi).noquote()
         << QStringLiteral("[ui] direct tile start item=%1 %2x%3")
                .arg(item).arg(src.width()).arg(src.height());
-    QtConcurrent::run([self, item, token, epoch, source, src, cancel, store, loc]() mutable {
+    QtConcurrent::run([poster, item, token, epoch, source, src, cancel, store, loc]() mutable {
         QString error;
         QVector<std::shared_ptr<QTemporaryFile>> rawChain;
         if (!loc.members.isEmpty()) {
@@ -2139,9 +2179,10 @@ bool ViewerModel::startDirectTile(int item)
             }
             if (!error.isEmpty()) {
                 QMetaObject::invokeMethod(
-                    self.data(),
-                    [self, item, token, epoch, store, error]() {
-                        if (self) self->finishBigDecode(item, token, epoch, store, false, error);
+                    sink,
+                    [poster, item, token, epoch, store, error]() {
+                        if (!poster->valid || !poster->target) return;
+                        poster->target->finishBigDecode(item, token, epoch, store, false, error);
                     },
                     Qt::QueuedConnection);
                 return;
@@ -2153,11 +2194,11 @@ bool ViewerModel::startDirectTile(int item)
         progressClock.start();
         int lastNotified = 0;
         const auto postProgress = [&]() {
-            if (!self) return;
             QMetaObject::invokeMethod(
-                self.data(),
-                [self, item, token, epoch]() {
-                    if (self) self->bigProgress(item, token, epoch);
+                sink,
+                [poster, item, token, epoch]() {
+                    if (!poster->valid || !poster->target) return;
+                    poster->target->bigProgress(item, token, epoch);
                 },
                 Qt::QueuedConnection);
         };
@@ -2176,12 +2217,11 @@ bool ViewerModel::startDirectTile(int item)
                 return true;
             },
             &error);
-        if (!self) return;
         QMetaObject::invokeMethod(
-            self.data(),
-            [self, item, token, epoch, store, ok, error]() {
-                if (self)
-                    self->finishBigDecode(item, token, epoch, store, ok, error);
+            sink,
+            [poster, item, token, epoch, store, ok, error]() {
+                if (!poster->valid || !poster->target) return;
+                poster->target->finishBigDecode(item, token, epoch, store, ok, error);
             },
             Qt::QueuedConnection);
     });
@@ -2245,11 +2285,15 @@ void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
         || !m_tileRender) {
         if (m_bigStores.value(index) == store) m_bigStores.remove(index);
         //   流式路径不可用/失败：当前屏回退普通解码路径（P1 / 整解），本屏不再重试。
-        if (current && m_directItems.contains(index)) {
+        //   离开页面后完成也一样：store 已丢弃，不能留下一个“有 direct 状态但没 store”
+        //   的条目，否则回到这一条时 syncRequests 会跳过它、entryReady 永远 false。
+        if (m_directItems.contains(index)) {
             cancelDirectItem(index);
-            m_bigTried.insert(index);
-            QMetaObject::invokeMethod(this, [this]() { reconcile(); },
-                                      Qt::QueuedConnection);
+            if (current) m_bigTried.insert(index);
+            if (current) {
+                QMetaObject::invokeMethod(this, [this]() { reconcile(); },
+                                          Qt::QueuedConnection);
+            }
         }
         qCDebug(lcUi).noquote()
             << QStringLiteral("[ui] direct tile drop item=%1 ok=%2 why=%3")
@@ -2284,7 +2328,7 @@ void ViewerModel::bigProgress(int index, quint64 token, quint64 epoch)
     if (!m_webtoon && !entryReady(index)) return;   // DirectTile 未就绪：旧屏保持不动
     //   新行已落盘：让当前屏的重算/渲染看到更多可读 tile（渲染侧仍有预览垫底）。
     updateTileCoverageState();
-    if (m_revealTilesAsTheyArrive && !m_webtoon) scheduleDirectEval();
+    if (effectiveRevealTilesAsTheyArrive() && !m_webtoon) scheduleDirectEval();
     else invalidateSurfaces();
 }
 
@@ -2369,7 +2413,8 @@ bool ViewerModel::entryReady(int item) const
         //   避免源流在头部就失败时先画出透明占位。
         const auto store = m_bigStores.value(item);
         if (!store) return false;
-        return m_revealTilesAsTheyArrive ? store->writtenRows() > 0 : store->complete();
+        return effectiveRevealTilesAsTheyArrive() ? store->writtenRows() > 0
+                                                  : store->complete();
     }
     return true;
 }
@@ -2855,6 +2900,7 @@ bool ViewerModel::updateDisplay(int start, const QVector<int> &items)
     if (screenChanged) {
         //   画面上那一屏换了：记下**交给 QML 时的帧计数**（之后第一帧回调算回执）。
         //   停留计时与挂闹钟都等回执（`framePresented()`）才写。
+        m_screenReceipt = false;
         m_handedAtFrameCount = m_presentedFrameCount;
         emit presentationPendingChanged();
         if (!m_zoomLocked) applyFit();

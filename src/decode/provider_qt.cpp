@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QImageIOHandler>
 #include <QImageReader>
+#include <QLibrary>
 
 #include <csetjmp>
 #include <cstdio>
@@ -20,6 +21,64 @@ namespace decode {
 namespace {
 
 #ifdef IB_HAVE_LIBJPEG
+//   流式解码用的 libjpeg 全部运行期解析：主程序不链接 libjpeg，
+//   缺库时只有顺序流不可用，Qt 整解/降采样路径照常。
+struct JpegApi {
+    decltype(&::jpeg_std_error) std_error = nullptr;
+    decltype(&::jpeg_stdio_src) stdio_src = nullptr;
+    decltype(&::jpeg_save_markers) save_markers = nullptr;
+    decltype(&::jpeg_read_header) read_header = nullptr;
+    decltype(&::jpeg_has_multiple_scans) has_multiple_scans = nullptr;
+    decltype(&::jpeg_start_decompress) start_decompress = nullptr;
+    decltype(&::jpeg_read_scanlines) read_scanlines = nullptr;
+    decltype(&::jpeg_destroy_decompress) destroy_decompress = nullptr;
+    decltype(&::jpeg_CreateDecompress) create_decompress = nullptr;
+    bool loaded = false;
+};
+
+template <typename T>
+bool jpegResolve(QLibrary &lib, const char *name, T &slot)
+{
+    slot = reinterpret_cast<T>(lib.resolve(name));
+    return slot != nullptr;
+}
+
+JpegApi makeJpegApi()
+{
+    JpegApi api;
+    static QLibrary lib;
+    //   发行版里的 soname 不一致；先按常见 soname 试，最后让 QLibrary 走系统搜索。
+    static const char *const names[] = {
+        "libjpeg.so.8", "libjpeg.so.62", "libjpeg.so", "jpeg",
+        "libjpeg", "jpeg62", "jpeg8"
+    };
+    for (const char *name : names) {
+        lib.setFileName(QString::fromLatin1(name));
+        if (!lib.load()) continue;
+        if (!jpegResolve(lib, "jpeg_std_error", api.std_error)
+            || !jpegResolve(lib, "jpeg_stdio_src", api.stdio_src)
+            || !jpegResolve(lib, "jpeg_save_markers", api.save_markers)
+            || !jpegResolve(lib, "jpeg_read_header", api.read_header)
+            || !jpegResolve(lib, "jpeg_has_multiple_scans", api.has_multiple_scans)
+            || !jpegResolve(lib, "jpeg_start_decompress", api.start_decompress)
+            || !jpegResolve(lib, "jpeg_read_scanlines", api.read_scanlines)
+            || !jpegResolve(lib, "jpeg_destroy_decompress", api.destroy_decompress)
+            || !jpegResolve(lib, "jpeg_CreateDecompress", api.create_decompress)) {
+            lib.unload();
+            continue;
+        }
+        api.loaded = true;
+        return api;
+    }
+    return api;
+}
+
+JpegApi &jpegApi()
+{
+    static JpegApi api = makeJpegApi();
+    return api;
+}
+
 struct JpegErrorMgr {
     jpeg_error_mgr pub;
     jmp_buf jb;
@@ -38,6 +97,11 @@ void jpegErrorExit(j_common_ptr cinfo)
 bool streamJpeg(const QString &path, const QSize &expectedSize,
                 const Provider::StreamSink &sink, QString *why)
 {
+    JpegApi &api = jpegApi();
+    if (!api.loaded) {
+        if (why) *why = QStringLiteral("libjpeg unavailable");
+        return false;
+    }
     const QByteArray encoded = QFile::encodeName(path);
     FILE *fp = std::fopen(encoded.constData(), "rb");
     if (!fp) {
@@ -46,7 +110,7 @@ bool streamJpeg(const QString &path, const QSize &expectedSize,
     }
     jpeg_decompress_struct cinfo{};
     JpegErrorMgr jerr{};
-    cinfo.err = jpeg_std_error(&jerr.pub);
+    cinfo.err = api.std_error(&jerr.pub);
     jerr.pub.error_exit = jpegErrorExit;
     bool created = false;
     bool ok = false;
@@ -55,18 +119,18 @@ bool streamJpeg(const QString &path, const QSize &expectedSize,
         if (why) *why = QString::fromLocal8Bit(jerr.msg);
         goto done;
     }
-    jpeg_create_decompress(&cinfo);
+    api.create_decompress(&cinfo, JPEG_LIB_VERSION, sizeof(cinfo));
     created = true;
-    jpeg_stdio_src(&cinfo, fp);
-    jpeg_save_markers(&cinfo, JPEG_APP0 + 2, 0xFFFF);
-    jpeg_read_header(&cinfo, TRUE);
+    api.stdio_src(&cinfo, fp);
+    api.save_markers(&cinfo, JPEG_APP0 + 2, 0xFFFF);
+    api.read_header(&cinfo, TRUE);
     if (cinfo.image_width == 0 || cinfo.image_height == 0
         || expectedSize.width() != int(cinfo.image_width)
         || expectedSize.height() != int(cinfo.image_height)) {
         if (why) *why = QStringLiteral("size mismatch");
         goto done;
     }
-    if (jpeg_has_multiple_scans(&cinfo)) {
+    if (api.has_multiple_scans(&cinfo)) {
         if (why) *why = QStringLiteral("progressive/multi-scan unsupported");
         goto done;
     }
@@ -85,7 +149,7 @@ bool streamJpeg(const QString &path, const QSize &expectedSize,
     cinfo.out_color_space = JCS_RGB;
     cinfo.scale_num = 1;
     cinfo.scale_denom = 1;
-    jpeg_start_decompress(&cinfo);
+    api.start_decompress(&cinfo);
     {
         const int w = int(cinfo.output_width);
         const int h = int(cinfo.output_height);
@@ -100,7 +164,7 @@ bool streamJpeg(const QString &path, const QSize &expectedSize,
             //   部分 libjpeg 构建一次只吐 1 行（rec_outbuf_height=1），这里自己攒满一条带。
             while (got < want) {
                 const JDIMENSION n =
-                    jpeg_read_scanlines(&cinfo, rows + got, JDIMENSION(want - got));
+                    api.read_scanlines(&cinfo, rows + got, JDIMENSION(want - got));
                 if (n == 0) break;
                 got += int(n);
             }
@@ -127,16 +191,100 @@ bool streamJpeg(const QString &path, const QSize &expectedSize,
     }
     ok = true;
 done:
-    if (created) jpeg_destroy_decompress(&cinfo);
+    if (created) api.destroy_decompress(&cinfo);
     std::fclose(fp);
     return ok;
 }
 #endif
 
 #ifdef IB_HAVE_LIBPNG
+struct PngApi {
+    decltype(&::png_create_read_struct) create_read_struct = nullptr;
+    decltype(&::png_create_info_struct) create_info_struct = nullptr;
+    decltype(&::png_destroy_read_struct) destroy_read_struct = nullptr;
+    decltype(&::png_init_io) init_io = nullptr;
+    decltype(&::png_read_info) read_info = nullptr;
+    decltype(&::png_get_image_width) get_image_width = nullptr;
+    decltype(&::png_get_image_height) get_image_height = nullptr;
+    decltype(&::png_get_bit_depth) get_bit_depth = nullptr;
+    decltype(&::png_get_color_type) get_color_type = nullptr;
+    decltype(&::png_get_interlace_type) get_interlace_type = nullptr;
+    decltype(&::png_get_iCCP) get_iCCP = nullptr;
+    decltype(&::png_get_valid) get_valid = nullptr;
+    decltype(&::png_set_palette_to_rgb) set_palette_to_rgb = nullptr;
+    decltype(&::png_set_tRNS_to_alpha) set_tRNS_to_alpha = nullptr;
+    decltype(&::png_set_gray_to_rgb) set_gray_to_rgb = nullptr;
+    decltype(&::png_set_add_alpha) set_add_alpha = nullptr;
+    decltype(&::png_read_update_info) read_update_info = nullptr;
+    decltype(&::png_get_channels) get_channels = nullptr;
+    decltype(&::png_get_rowbytes) get_rowbytes = nullptr;
+    decltype(&::png_read_row) read_row = nullptr;
+    decltype(&::png_set_longjmp_fn) set_longjmp_fn = nullptr;
+    bool loaded = false;
+};
+
+template <typename T>
+bool pngResolve(QLibrary &lib, const char *name, T &slot)
+{
+    slot = reinterpret_cast<T>(lib.resolve(name));
+    return slot != nullptr;
+}
+
+PngApi makePngApi()
+{
+    PngApi api;
+    static QLibrary lib;
+    static const char *const names[] = {
+        "libpng16.so.16", "libpng16.so", "libpng.so", "libpng",
+        "png16", "libpng16", "png"
+    };
+    for (const char *name : names) {
+        lib.setFileName(QString::fromLatin1(name));
+        if (!lib.load()) continue;
+        if (!pngResolve(lib, "png_create_read_struct", api.create_read_struct)
+            || !pngResolve(lib, "png_create_info_struct", api.create_info_struct)
+            || !pngResolve(lib, "png_destroy_read_struct", api.destroy_read_struct)
+            || !pngResolve(lib, "png_init_io", api.init_io)
+            || !pngResolve(lib, "png_read_info", api.read_info)
+            || !pngResolve(lib, "png_get_image_width", api.get_image_width)
+            || !pngResolve(lib, "png_get_image_height", api.get_image_height)
+            || !pngResolve(lib, "png_get_bit_depth", api.get_bit_depth)
+            || !pngResolve(lib, "png_get_color_type", api.get_color_type)
+            || !pngResolve(lib, "png_get_interlace_type", api.get_interlace_type)
+            || !pngResolve(lib, "png_get_iCCP", api.get_iCCP)
+            || !pngResolve(lib, "png_get_valid", api.get_valid)
+            || !pngResolve(lib, "png_set_palette_to_rgb", api.set_palette_to_rgb)
+            || !pngResolve(lib, "png_set_tRNS_to_alpha", api.set_tRNS_to_alpha)
+            || !pngResolve(lib, "png_set_gray_to_rgb", api.set_gray_to_rgb)
+            || !pngResolve(lib, "png_set_add_alpha", api.set_add_alpha)
+            || !pngResolve(lib, "png_read_update_info", api.read_update_info)
+            || !pngResolve(lib, "png_get_channels", api.get_channels)
+            || !pngResolve(lib, "png_get_rowbytes", api.get_rowbytes)
+            || !pngResolve(lib, "png_read_row", api.read_row)
+            || !pngResolve(lib, "png_set_longjmp_fn", api.set_longjmp_fn)) {
+            lib.unload();
+            continue;
+        }
+        api.loaded = true;
+        return api;
+    }
+    return api;
+}
+
+PngApi &pngApi()
+{
+    static PngApi api = makePngApi();
+    return api;
+}
+
+jmp_buf *pngJmpBuf(png_structp png)
+{
+    return (*pngApi().set_longjmp_fn)(png, longjmp, sizeof(jmp_buf));
+}
+
 void pngErrorFn(png_structp png, png_const_charp)
 {
-    longjmp(png_jmpbuf(png), 1);
+    longjmp(*pngJmpBuf(png), 1);
 }
 void pngWarnFn(png_structp, png_const_charp) {}
 
@@ -145,14 +293,19 @@ void pngWarnFn(png_structp, png_const_charp) {}
 bool streamPng(const QString &path, const QSize &expectedSize,
                const Provider::StreamSink &sink, QString *why)
 {
+    PngApi &api = pngApi();
+    if (!api.loaded) {
+        if (why) *why = QStringLiteral("libpng unavailable");
+        return false;
+    }
     const QByteArray encoded = QFile::encodeName(path);
     FILE *fp = std::fopen(encoded.constData(), "rb");
     if (!fp) {
         if (why) *why = QStringLiteral("cannot open");
         return false;
     }
-    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr,
-                                             pngErrorFn, pngWarnFn);
+    png_structp png = api.create_read_struct(PNG_LIBPNG_VER_STRING, nullptr,
+                                            pngErrorFn, pngWarnFn);
     png_infop info = nullptr;
     bool ok = false;
     if (!png) {
@@ -160,29 +313,29 @@ bool streamPng(const QString &path, const QSize &expectedSize,
         if (why) *why = QStringLiteral("png init failed");
         return false;
     }
-    info = png_create_info_struct(png);
+    info = api.create_info_struct(png);
     if (!info) {
-        png_destroy_read_struct(&png, nullptr, nullptr);
+        api.destroy_read_struct(&png, nullptr, nullptr);
         std::fclose(fp);
         if (why) *why = QStringLiteral("png info failed");
         return false;
     }
-    if (setjmp(png_jmpbuf(png))) {
+    if (setjmp(*pngJmpBuf(png))) {
         if (why) *why = QStringLiteral("PNG decode error");
         goto done;
     }
-    png_init_io(png, fp);
-    png_read_info(png, info);
+    api.init_io(png, fp);
+    api.read_info(png, info);
     {
-        const png_uint_32 w = png_get_image_width(png, info);
-        const png_uint_32 h = png_get_image_height(png, info);
-        const int bitDepth = png_get_bit_depth(png, info);
-        const int colorType = png_get_color_type(png, info);
+        const png_uint_32 w = api.get_image_width(png, info);
+        const png_uint_32 h = api.get_image_height(png, info);
+        const int bitDepth = api.get_bit_depth(png, info);
+        const int colorType = api.get_color_type(png, info);
         if (w != png_uint_32(expectedSize.width()) || h != png_uint_32(expectedSize.height())) {
             if (why) *why = QStringLiteral("size mismatch");
             goto done;
         }
-        if (png_get_interlace_type(png, info) != PNG_INTERLACE_NONE) {
+        if (api.get_interlace_type(png, info) != PNG_INTERLACE_NONE) {
             if (why) *why = QStringLiteral("interlaced PNG unsupported");
             goto done;
         }
@@ -200,24 +353,24 @@ bool streamPng(const QString &path, const QSize &expectedSize,
         int iccCompression = 0;
         png_bytep iccProfile = nullptr;
         png_uint_32 iccLen = 0;
-        if (png_get_iCCP(png, info, &iccName, &iccCompression, &iccProfile, &iccLen)) {
+        if (api.get_iCCP(png, info, &iccName, &iccCompression, &iccProfile, &iccLen)) {
             if (why) *why = QStringLiteral("iCCP needs color conversion");
             goto done;
         }
-        if (colorType == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
-        if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+        const bool hasTrns = api.get_valid(png, info, PNG_INFO_tRNS) != 0;
+        if (colorType == PNG_COLOR_TYPE_PALETTE) api.set_palette_to_rgb(png);
+        if (hasTrns) api.set_tRNS_to_alpha(png);
         if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA)
-            png_set_gray_to_rgb(png);
-        if (colorType == PNG_COLOR_TYPE_RGB || colorType == PNG_COLOR_TYPE_GRAY) {
-            if (!png_get_valid(png, info, PNG_INFO_tRNS))
-                png_set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
-        }
-        png_read_update_info(png, info);
-        if (png_get_channels(png, info) != 4 || png_get_bit_depth(png, info) != 8) {
+            api.set_gray_to_rgb(png);
+        if ((colorType == PNG_COLOR_TYPE_RGB || colorType == PNG_COLOR_TYPE_GRAY
+             || colorType == PNG_COLOR_TYPE_PALETTE) && !hasTrns)
+            api.set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
+        api.read_update_info(png, info);
+        if (api.get_channels(png, info) != 4 || api.get_bit_depth(png, info) != 8) {
             if (why) *why = QStringLiteral("PNG did not expand to RGBA8");
             goto done;
         }
-        const int rowBytes = int(png_get_rowbytes(png, info));
+        const int rowBytes = int(api.get_rowbytes(png, info));
         if (rowBytes != int(w) * 4) {
             if (why) *why = QStringLiteral("PNG row layout mismatch");
             goto done;
@@ -228,7 +381,7 @@ bool streamPng(const QString &path, const QSize &expectedSize,
             const int rows = qMin(bandH, int(h) - y);
             QImage band(int(w), rows, QImage::Format_RGBA8888);
             for (int r = 0; r < rows; ++r)
-                png_read_row(png, band.scanLine(r), nullptr);
+                api.read_row(png, band.scanLine(r), nullptr);
             if (!sink(y, rows, band)) {
                 if (why) *why = QStringLiteral("sink stopped");
                 goto done;
@@ -238,7 +391,7 @@ bool streamPng(const QString &path, const QSize &expectedSize,
     }
     ok = true;
 done:
-    png_destroy_read_struct(&png, &info, nullptr);
+    api.destroy_read_struct(&png, &info, nullptr);
     std::fclose(fp);
     return ok;
 }

@@ -171,6 +171,34 @@ int runPipelineSelfTest()
         check(testsupport::waitFor([&] { return targetAsked.contains(1); }, 1000),
               QStringLiteral("① 预取目标由显示层 resolver 给出（问过 index 1）"));
 
+        //   旧 Completion 已排队、主线程还没消费时，同 index 又发新请求：
+        //   旧结果不能改写新 active 的状态（尤其 image==null 的占位/缺图结果）。
+        {
+            fetch::DecodePipeline stalePipe;
+            stalePipe.setPrefetchEnabled(false);
+            Recorder staleRec;
+            connectRecorder(stalePipe, staleRec);
+            stalePipe.setSequence(&sq);
+            stalePipe.request(0, QSize(20, 30));
+            QElapsedTimer waited;
+            waited.start();
+            //   不 processEvents：让旧结果留在主线程事件队列里。
+            while (stalePipe.inFlightCount() > 0 && waited.elapsed() < 10000)
+                QThread::msleep(2);
+            QThread::msleep(80);
+            check(stalePipe.inFlightCount() == 0 && staleRec.states.value(0).isEmpty(),
+                  QStringLiteral("①b 夹具：旧完成已排队但尚未消费"));
+            stalePipe.request(0, QSize(20, 30));
+            check(testsupport::waitFor([&] {
+                      return !staleRec.states.value(0).isEmpty();
+                  }, 5000),
+                  QStringLiteral("①b 新请求能正常完成"));
+            testsupport::waitFor([] { return false; }, 300);
+            check(staleRec.states.value(0).size() == 1,
+                  QStringLiteral("①b 旧 completion 不覆盖新请求（事件数 %1）")
+                      .arg(staleRec.states.value(0).size()));
+        }
+
         //   预取由模块内做，但不产生上层状态事件。
         QElapsedTimer settle;
         settle.start();
@@ -214,6 +242,7 @@ int runPipelineSelfTest()
         check(waitState(rec, 4, [](const imageread::Loaded &l) {
                   return l.image.isNull() && !l.hasBytes && l.passwordLevel < 0;
               }), QStringLiteral("① 缺图 = 终态 missing"));
+
 
         //   正常序列追加不清缓存 / 活跃请求（这里只验证调用不惊动事件）。
         const int before0 = rec.states.value(0).size();

@@ -37,6 +37,8 @@ class SettingsDraft : public QObject
     Q_PROPERTY(QString diagnosticsDir READ diagnosticsDir CONSTANT)
     Q_PROPERTY(int innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb NOTIFY changed)
     Q_PROPERTY(QString favoritesDir READ favoritesDir WRITE setFavoritesDir NOTIFY changed)
+    Q_PROPERTY(QString archiveCacheDir READ archiveCacheDir WRITE setArchiveCacheDir NOTIFY changed)
+    Q_PROPERTY(QString effectiveArchiveCacheDir READ effectiveArchiveCacheDir NOTIFY changed)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
 
 public:
@@ -65,6 +67,8 @@ public:
     QString diagnosticsDir() const;                    // 日志/崩溃文件目录（给设置页显示）
     int innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
     QString favoritesDir() const { return m_settings.favoritesDir(); }
+    QString archiveCacheDir() const { return m_settings.archiveCacheDir(); }
+    QString effectiveArchiveCacheDir() const { return m_settings.effectiveArchiveCacheDir(); }
     QString language() const { return m_settings.language(); }
 
     void setDiagnostics(bool on) { if (on == m_settings.diagnostics()) return;
@@ -86,6 +90,7 @@ public:
     void setRevealTilesAsTheyArrive(bool on) { m_settings.setRevealTilesAsTheyArrive(on); emit changed(); }
     void setInnerArchiveMaxMb(int v) { m_settings.setInnerArchiveMaxMb(v); emit changed(); }
     void setFavoritesDir(const QString &v) { m_settings.setFavoritesDir(v); emit changed(); }
+    void setArchiveCacheDir(const QString &v) { m_settings.setArchiveCacheDir(v); emit changed(); }
     void setLanguage(const QString &v) { m_settings.setLanguage(v); emit changed(); }
 
 signals:

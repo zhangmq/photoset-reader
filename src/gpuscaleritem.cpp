@@ -522,15 +522,19 @@ public:
                 bool created = false;
                 TileSrc *ts = nullptr;
                 if (s.huge) {
-                    QImage crop;
-                    //   源行还没流到：这一块跳过，由预览底图垫着；下次进度/完成再补。
-                    if (!s.huge->readRect(spec.srcRect, &crop)) {
-                        ++skipped;
-                        continue;
+                    //   已缓存就直接复用；不要每帧都从临时文件重读同一块。
+                    const quint64 sourceKey = (quint64(1) << 63) | s.huge->id();
+                    ts = findTileSrc(sourceKey, spec.srcRect);
+                    if (!ts) {
+                        QImage crop;
+                        //   源行还没流到：这一块跳过，由预览底图垫着；下次进度/完成再补。
+                        if (!s.huge->readRect(spec.srcRect, &crop)) {
+                            ++skipped;
+                            continue;
+                        }
+                        ts = ensureTileSrcFromCrop(crop, sourceKey, spec.srcRect,
+                                                   rub, &created);
                     }
-                    ts = ensureTileSrcFromCrop(
-                        crop, (quint64(1) << 63) | s.huge->id(), spec.srcRect,
-                        rub, &created);
                 } else {
                     ts = ensureTileSrc(s.image, s.image.cacheKey(), spec.srcRect,
                                        rub, &created);
@@ -1191,14 +1195,17 @@ public:
                             bool created = false;
                             TileSrc *ts = nullptr;
                             if (px->huge) {
-                                QImage crop;
-                                if (!px->huge->readRect(g.srcRect, &crop)) {
-                                    if (diag) dNoTex += g.docB - g.docA;
-                                    continue;
+                                const quint64 sourceKey = (quint64(1) << 63) | px->huge->id();
+                                ts = findTileSrc(sourceKey, g.srcRect);
+                                if (!ts) {
+                                    QImage crop;
+                                    if (!px->huge->readRect(g.srcRect, &crop)) {
+                                        if (diag) dNoTex += g.docB - g.docA;
+                                        continue;
+                                    }
+                                    ts = ensureTileSrcFromCrop(crop, sourceKey,
+                                                               g.srcRect, rub, &created);
                                 }
-                                ts = ensureTileSrcFromCrop(
-                                    crop, (quint64(1) << 63) | px->huge->id(),
-                                    g.srcRect, rub, &created);
                             } else {
                                 ts = ensureTileSrc(px->image, px->image.cacheKey(),
                                                    g.srcRect, rub, &created);
@@ -1207,6 +1214,7 @@ public:
                                 if (diag) dNoTex += g.docB - g.docA;
                                 continue;
                             }
+                            ts->lastUse = m_frame;
                             usedTileKeys.insert(ts->key);
                             WtStrip st;
                             st.id = item.contentId;

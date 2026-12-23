@@ -434,8 +434,11 @@ void testStreamDecode(testsupport::Check &check, const QString &dir)
             return;
         }
         if (!ok) {
-            qInfo().noquote() << QStringLiteral("[decodetest] 跳过⑧ %1：provider 不支持（%2）")
-                                     .arg(QString::fromLatin1(label)).arg(why);
+            //   这些用例在编译期已确认有对应 libjpeg/libpng；仍返回 false 是回归，
+            //   不能把“应当支持却回退”伪装成跳过。
+            check(false, QStringLiteral("⑧ %1：期望顺序流但 provider 返回 false（%2）")
+                             .arg(QString::fromLatin1(label))
+                             .arg(why.isEmpty() ? QStringLiteral("unsupported") : why));
             return;
         }
         decode::Result normal = caps.decode(s, 0);
@@ -491,6 +494,20 @@ void testStreamDecode(testsupport::Check &check, const QString &dir)
         const QString p = dir + QStringLiteral("/stream.png");
         check(src.save(p, "PNG"), QStringLiteral("⑧ 夹具：8-bit RGBA PNG"));
         run(p, true, "PNG", 1.0, 8);
+    }
+    {
+        //   调色板 PNG（无 tRNS）：libpng 展开成 RGB 后必须补 alpha 才能流式。
+        QImage pal(sz, QImage::Format_Indexed8);
+        QVector<QRgb> colors;
+        for (int i = 0; i < 256; ++i)
+            colors << qRgb(i, (i * 3) % 256, (i * 7) % 256);
+        pal.setColorTable(colors);
+        for (int y = 0; y < sz.height(); ++y)
+            for (int x = 0; x < sz.width(); ++x)
+                pal.setPixel(x, y, (x + y * 3) % 256);
+        const QString p = dir + QStringLiteral("/stream_palette.png");
+        check(pal.save(p, "PNG"), QStringLiteral("⑧ 夹具：8-bit 调色板 PNG（无 tRNS）"));
+        run(p, true, "palette PNG", 0.0, 0);
     }
 #endif
     {

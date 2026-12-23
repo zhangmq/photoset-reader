@@ -132,8 +132,7 @@ cp "$ROOT/assets/icons/photoset-reader-256.png" "$APPDIR/photoset-reader.png"
 #   ★ Qt 在这里是静态链入的 ⇒ LGPL §4(b) 要求同时附上 GPL 与 LGPL 全文
 mkdir -p "$APPDIR/usr/share/doc/photoset-reader"
 cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY.md" "$ROOT/THIRD-PARTY.en.md" \
-   "$ROOT/LICENSES/GPL-3.0-only.txt" "$ROOT/LICENSES/LGPL-3.0-only.txt" \
-   "$APPDIR/usr/share/doc/photoset-reader/"
+   "$ROOT"/LICENSES/* "$APPDIR/usr/share/doc/photoset-reader/"
 
 mkdir -p "$(dirname "$OUT")"
 cd "$ROOT/.tmp/appimage"

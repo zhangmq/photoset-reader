@@ -62,7 +62,8 @@ else()
     #   没装也照常编、照常看图 —— 顺带 Windows 包里可以彻底去掉 heif.dll（1.4 MB）。
 endif()
 find_package(ZLIB REQUIRED)
-#   超大图顺序流（P2）：基线 JPEG / PNG 逐行解码。缺开发库时只是流式不可用，
+#   超大图顺序流（P2）：基线 JPEG / PNG 逐行解码。这里只找头文件供编译；
+#   libjpeg/libpng 通过运行时 dlopen 使用，缺库时只是流式不可用，
 #   现有 Qt 整解/降采样路径照常（不假装流式）。
 find_package(JPEG QUIET)
 find_package(PNG QUIET)
@@ -121,7 +122,14 @@ if(UNIX AND NOT APPLE)
     endif()
 endif()
 
-# libunrar：只读 RAR 用途；无 pkg-config，手动找
+# libunrar：只读 RAR 用途；无 pkg-config，手动找。
+# 2026-12-23：优先用本仓自编的 no-SMP libunrar，绝不让本地 build 树悄悄回退到系统包。
+file(GLOB _psr_self_unrar "${CMAKE_BINARY_DIR}/libunrar/*/libunrar.so")
+if(_psr_self_unrar)
+  list(SORT _psr_self_unrar)
+  list(GET _psr_self_unrar -1 _psr_self_unrar_lib)
+  set(UNRAR_LIBRARY "${_psr_self_unrar_lib}" CACHE FILEPATH "libunrar library" FORCE)
+endif()
 find_library(UNRAR_LIBRARY NAMES unrar REQUIRED)
 find_path(UNRAR_INCLUDE_DIR NAMES unrar/dll.hpp REQUIRED)
 
@@ -253,8 +261,6 @@ target_link_libraries(ibcore PUBLIC
     ${LIBARCHIVE_LIBRARIES}
     ${LIBEXIF_LIBRARIES}
     ZLIB::ZLIB
-    ${JPEG_LIBRARIES}
-    ${PNG_LIBRARIES}
     LibLZMA::LibLZMA
     ${UNRAR_LIBRARY}
     #   WIC（Windows 系统编解码器）：windowscodecs = WIC 实现，ole32 = COM
@@ -358,6 +364,8 @@ install(FILES LICENSE THIRD-PARTY.md THIRD-PARTY.en.md
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 #   ★ LGPL §4(b) 要求随二进制附上 GPL 与 LGPL 全文（Qt 在 AppImage 里是静态链入的）
 install(FILES LICENSES/GPL-3.0-only.txt LICENSES/LGPL-3.0-only.txt
+              LICENSES/libjpeg-turbo-LICENSE.md LICENSES/libjpeg-turbo-README.ijg
+              LICENSES/libpng-LICENSE.txt
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 
 # ══ 应用图标：编进资源（窗口图标 / X11 任务栏用；桌面入口与 hicolor 由安装规则铺）══

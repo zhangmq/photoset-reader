@@ -43,8 +43,10 @@ to software rendering automatically when no usable GPU is available.
   WIC covers on Windows (RAW/HEIF, depending on installed codecs). SVG is handled by QtSvg (bundled
   in the AppImage; the dynamically linked build uses the system `qt6-svg`); the gdk-pixbuf librsvg
   loader is an extra fallback when available.
-- **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT (solid archives are not supported: they cannot
-  be read randomly). ZIP (ZipCrypto / AES-256) and RAR passwords are supported.
+- **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT. Solid RAR archives (including encrypted
+  ones) are decoded sequentially and the sequence's entries are cached on disk; solid 7z is still
+  unsupported. Nested archives are supported one level deep. ZIP (ZipCrypto / AES-256) and RAR
+  passwords are supported.
 - **Settings**: edits go through a **draft** — only “OK” applies them and writes the file, “Discard”
   writes nothing, and “Restore defaults” only resets the form.
 - **Log level**: Settings → System → Log level (default `warning`), or `--log-level` for one run.
@@ -60,6 +62,8 @@ to software rendering automatically when no usable GPU is available.
 
 Linux requires CMake ≥ 3.21, C++20, **Qt 6.9+** (with Concurrent), libarchive, libexif, liblzma, zlib
 and libunrar. `libheif` is **optional** (loaded at runtime; it only affects EXIF/ICC for HEIC/AVIF).
+`libjpeg-turbo` and `libpng` are **optional** (DirectTile sequential streaming; loaded at runtime
+with dlopen; missing libraries only disable streaming while Qt full decoding keeps working).
 
 ```bash
 ./scripts/install-deps.sh --build        # Arch / Debian·Ubuntu / Fedora / openSUSE

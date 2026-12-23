@@ -12,6 +12,16 @@
 
 namespace app {
 
+QString AppSettings::effectiveArchiveCacheDir() const
+{
+    if (!m_archiveCacheDir.isEmpty())
+        return QDir::cleanPath(m_archiveCacheDir);
+    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return QDir::cleanPath(base + QStringLiteral("/archive-cache"));
+}
+
 // ⚠️ 这里**没有** `instance()` —— 设计 14 §9.3：设置**没有单例、没有静态状态**。
 //    运行期实例挂在 `UiModel` 上；其他组件需要值一律调用时传参。
 
@@ -134,6 +144,7 @@ void AppSettings::load()
     m_innerArchiveMaxMb = qBound(64, o.value(QStringLiteral("innerArchiveMaxMb"))
                                          .toInt(m_innerArchiveMaxMb), 8192);
     m_favoritesDir  = o.value(QStringLiteral("favoritesDir")).toString();
+    m_archiveCacheDir = o.value(QStringLiteral("archiveCacheDir")).toString();
     m_language      = o.value(QStringLiteral("language")).toString();
 }
 
@@ -162,6 +173,7 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("diagnostics"), m_diagnostics);
     o.insert(QStringLiteral("innerArchiveMaxMb"), m_innerArchiveMaxMb);
     o.insert(QStringLiteral("favoritesDir"), m_favoritesDir);
+    o.insert(QStringLiteral("archiveCacheDir"), m_archiveCacheDir);
     o.insert(QStringLiteral("language"), m_language);
 
     //   整文件全量写入（最后写的赢），但**原子**写：`QSaveFile` 先写临时文件再 rename
