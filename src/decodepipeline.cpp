@@ -1532,8 +1532,11 @@ struct DecodePipeline::Impl {
         unlockScopesForSuccess(c.loc);
         storeCache(c.index, c.target, c.loaded);
 
+        //   预取完成（gen == 0）只进缓存，不能回写 active：它可能是活跃请求
+        //   创建前就已在主线队列里的旧结果；回写会以一屏两次状态事件/两次渲染
+        //   的竞态覆盖新的活跃结果（双幅 0ms 翻页压测可复现 A 多刷）。
         auto ait = active.find(c.index);
-        if (ait != active.end()) {
+        if (c.gen != 0 && ait != active.end()) {
             if (ait->jobId == c.id) ait->jobId = 0;
             const bool matches = c.loaded.image.isNull() || ait->target == c.target;
             if (matches) setActiveLoaded(c.index, c.loaded);
