@@ -381,6 +381,7 @@ void UiModel::buildViewer()
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
     s.vm->setTileRender(m_settings.tileRender());
+    s.vm->setRevealTilesAsTheyArrive(m_settings.revealTilesAsTheyArrive());
     s.vm->setSoftwareBackend(m_softwareBackend);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     // 打开 ⇒ 看第 0 条：初始位置默认 0，装序列时就已经判屏（扫描还在跑时由 `loading` 表达）
@@ -764,6 +765,18 @@ void UiModel::setTileRender(bool on)
     if (m_src.vm) m_src.vm->setTileRender(on);
 }
 
+bool UiModel::revealTilesAsTheyArrive() const { return m_settings.revealTilesAsTheyArrive(); }
+
+void UiModel::setRevealTilesAsTheyArrive(bool on)
+{
+    if (m_settings.revealTilesAsTheyArrive() == on) return;
+    m_settings.setRevealTilesAsTheyArrive(on);
+    qCInfo(lcUi).noquote() << QStringLiteral("[ui] reveal tiles as they arrive -> %1")
+                                  .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    emit revealTilesAsTheyArriveChanged();
+    if (m_src.vm) m_src.vm->setRevealTilesAsTheyArrive(on);
+}
+
 int UiModel::innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
 
 void UiModel::setInnerArchiveMaxMb(int v)
@@ -802,6 +815,7 @@ void UiModel::applySettingsEdit()
     setPrefetch(d.prefetch());
     setDownsampleOnLoad(d.downsampleOnLoad());
     setTileRender(d.tileRender());
+    setRevealTilesAsTheyArrive(d.revealTilesAsTheyArrive());
     setDiagnostics(d.diagnostics());
     setInnerArchiveMaxMb(d.innerArchiveMaxMb());
     setFavoritesDir(d.favoritesDir());
@@ -831,6 +845,7 @@ void UiModel::resetSettingsToDefaults()
     setPrefetch(def.prefetch());
     setDownsampleOnLoad(def.downsampleOnLoad());
     setTileRender(def.tileRender());
+    setRevealTilesAsTheyArrive(def.revealTilesAsTheyArrive());
     setDiagnostics(def.diagnostics());
     setInnerArchiveMaxMb(def.innerArchiveMaxMb());
     setFavoritesDir(def.favoritesDir());
@@ -1675,6 +1690,7 @@ bool UiModel::openProgress(const QString &filePath)
     s.vm = new fetch::ViewerModel(m_settings.prefetch(), m_settings.downsampleOnLoad(),
                                   m_idle);
     s.vm->setTileRender(m_settings.tileRender());
+    s.vm->setRevealTilesAsTheyArrive(m_settings.revealTilesAsTheyArrive());
     s.vm->setSoftwareBackend(m_softwareBackend);
     s.vm->setPreviewStore(m_previewStore);      // 时间轴预览：位置表归本类，provider 读它
     m_path = QDir::cleanPath(d.meta.sourcePath);   // ★ 统一形态

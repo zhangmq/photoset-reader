@@ -582,6 +582,12 @@ void ViewerModel::framePresented()
     emit presentationPendingChanged();
 }
 
+bool ViewerModel::screenPresented() const
+{
+    if (m_webtoon) return true;
+    return currentScreenPresented();
+}
+
 //   幻灯片推进一屏：单发停留闹钟到点后走这里。闹钟只在当前屏拿到呈现回执之后挂，
 //   所以正常情况下这里看到的当前屏就是画面上那一屏；没就绪 / 没回执时不挂钟。
 //   推进后下一屏交给画面并拿到它的回执时，`framePresented()` 会重新挂停留闹钟。
@@ -973,6 +979,14 @@ void ViewerModel::setTileRender(bool on)
     reconcile();
 }
 
+void ViewerModel::setRevealTilesAsTheyArrive(bool on)
+{
+    if (m_revealTilesAsTheyArrive == on) return;
+    m_revealTilesAsTheyArrive = on;
+    evaluateScreen();
+    invalidateSurfaces();
+}
+
 void ViewerModel::setSoftwareBackend(bool on)
 {
     if (m_softwareBackend == on) return;
@@ -1347,6 +1361,12 @@ app::WtSnapshot ViewerModel::webtoonSnapshot() const
     for (int i = 0; i < n; ++i) {
         const auto it = m_states.constFind(i);
         if (it == m_states.cend() || it->image.isNull()) continue;
+        if (it->direct) {
+            const auto store = m_bigStores.value(i);
+            if (!store) continue;
+            if (m_revealTilesAsTheyArrive ? store->writtenRows() <= 0 : !store->complete())
+                continue;
+        }
         app::WtPixel p;
         p.placeholder = it->placeholder;
         if (it->direct) {
@@ -1595,22 +1615,37 @@ void ViewerModel::zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY)
 //   （`m_freeZoom = true`，否则下一次视口变化会被 applyFit 覆盖回去）。
 //   Chrome 的缩放档位（110% / 125% / 150% …）。以**当前 zoom × 100** 找相邻档，
 //   而不是按倍率连乘 —— 这样从 43%（fit）按一次“放大”会落到 50%，符合预期。
+//   页模式的自适应下限（用户 2026-12-23）：
+//     · 整幅适配比例 fitWindow；半屏缩放 = fitWindow / 2；
+//     · 若 25% 已经小于半屏（fitWindow >= 50%），下限保持 25%；
+//     · 否则下限 = fitWindow / 2（不低于绝对硬下限 2%）。
+//   整幅 fit 本身也作为档位（当它小于 25% 时），否则从 fit 放大后再按缩小
+//   会跳过 fit，回不到用户那个"自适应"大小。
 //   档位表里 `dir` 方向的**下一个**倍率（0 = 已经到头，不动）。
-//   ★ 到头就是**到头**：旧实现在 cur < 25%（fit 到比最小档还小）按"缩小"会跳回 25%
-//     —— 缩小反而变大；cur > 500% 按"放大"会跳到 500% —— 放大反而变小。
-qreal ViewerModel::nextZoomStep(qreal cur, int dir)
+qreal ViewerModel::nextZoomStep(qreal cur, int dir, qreal fitWindow)
 {
     static const qreal steps[] = {0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90, 1.00,
                                   1.10, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00};
-    const int n = int(sizeof(steps) / sizeof(steps[0]));
-    if (dir > 0) {
-        for (int i = 0; i < n; ++i)
-            if (steps[i] > cur * 1.001) return steps[i];
-    } else {
-        for (int i = n - 1; i >= 0; --i)
-            if (steps[i] < cur * 0.999) return steps[i];
-    }
-    return 0;
+    constexpr qreal kHardMin = 0.02;
+    qreal floor = 0.25;
+    if (fitWindow > 0)
+        floor = qMin(floor, fitWindow * 0.5);
+    floor = qMax(floor, kHardMin);
+
+    qreal best = 0;
+    const auto consider = [&](qreal s) {
+        if (!(s >= floor - 1e-9)) return;
+        if (dir > 0) {
+            if (s > cur * 1.001 && (best == 0 || s < best)) best = s;
+        } else if (s < cur * 0.999 && s > best) {
+            best = s;
+        }
+    };
+    for (qreal s : steps) consider(s);
+    consider(floor);
+    if (fitWindow > 0 && fitWindow < 0.25)
+        consider(fitWindow);
+    return best;
 }
 
 void ViewerModel::zoomStep(int dir)
@@ -1621,8 +1656,11 @@ void ViewerModel::zoomStep(int dir)
         webtoonZoomBy(dir > 0 ? 1.1 : (1.0 / 1.1));
         return;
     }
-    const qreal t = nextZoomStep(m_zoom, dir);
-    if (t > 0) zoomToRatio(t);
+    //   键盘 / 菜单缩放没有指针锚点 ⇒ 以**视口中心**为锚点；
+    //   不能再走 `zoomToRatio()`：那会把 pan 归零（放大后跳回左上角）。
+    const qreal anchorX = (m_dpr > 0) ? m_viewportPx.width() / (2.0 * m_dpr) : 0.0;
+    const qreal anchorY = (m_dpr > 0) ? m_viewportPx.height() / (2.0 * m_dpr) : 0.0;
+    zoomStepAt(dir, anchorX, anchorY);
 }
 
 //   页模式滚轮缩放：**以指针为锚点**（设计 01 §591）—— 缩放前后，锚点下面的内容不动。
@@ -1633,7 +1671,12 @@ void ViewerModel::zoomStepAt(int dir, qreal anchorX, qreal anchorY)
         zoomStep(dir);
         return;
     }
-    const qreal t = nextZoomStep(m_zoom, dir);
+    const QSize c = canvasSize();
+    const qreal fitWindow = (!c.isEmpty() && !m_viewportPx.isEmpty())
+                                ? gpuscale::zoomForFit(c, m_viewportPx,
+                                                       gpuscale::Fit::Window)
+                                : 0.0;
+    const qreal t = nextZoomStep(m_zoom, dir, fitWindow);
     if (!(t > 0) || !(m_zoom > 0)) return;
     zoomAtPoint(t / m_zoom, anchorX, anchorY);
 }
@@ -1927,9 +1970,9 @@ void ViewerModel::syncRequests(const QHash<int, QSize> &desired)
 
 void ViewerModel::trimRetainedStates()
 {
-    //   下屏 / 回滚时，刚刚还显示过的条目立即还有图（结果归模块，这里只留已交付的
-    //   渲染状态，共享 QImage 数据）。上限只防长时间滚动无限累积。
-    constexpr int kMaxRetainedStates = 32;
+    //   页模式只保留当前屏（单幅 1 / 双幅 2）的渲染状态；旧页的 QImage 直接释放，
+    //   不要把 32 张毫秒级用过的图留在上层（用户 2026-12-18：翻页后内存只涨不降）。
+    constexpr int kMaxRetainedStates = 2;
     while (m_states.size() > kMaxRetainedStates) {
         bool removed = false;
         for (int i = 0; i < m_stateOrder.size(); ++i) {
@@ -2124,7 +2167,8 @@ bool ViewerModel::startDirectTile(int item)
             (int y, int rows, const QImage &band) {
                 if (cancel->load(std::memory_order_relaxed)) return false;
                 if (!store->appendRows(y, band, nullptr)) return false;
-                if (y + rows - lastNotified >= 512 || progressClock.elapsed() >= 200) {
+                if (lastNotified == 0 || y + rows - lastNotified >= 512
+                    || progressClock.elapsed() >= 200) {
                     lastNotified = y + rows;
                     progressClock.restart();
                     postProgress();
@@ -2192,9 +2236,11 @@ void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
     const auto it = m_bigJobs.find(index);
     if (it == m_bigJobs.cend() || it->token != token) return;
     m_bigJobs.erase(it);
+    //   DirectTile 完成前还没上屏（entryReady=false），所以“当前”要按目标屏判断，
+    //   不能只看已经显示的 m_shownItem* —— 否则失败回退 P1 的路径会被漏掉。
     const bool current = m_webtoon
                              ? webtoonPlacedItems().contains(index)
-                             : (index == m_shownItemA || index == m_shownItemB);
+                             : screenItems(screenStart(m_pos)).contains(index);
     if (!ok || !store || !store->complete() || epoch != m_bigEpoch || !current
         || !m_tileRender) {
         if (m_bigStores.value(index) == store) m_bigStores.remove(index);
@@ -2219,9 +2265,9 @@ void ViewerModel::finishBigDecode(int index, quint64 token, quint64 epoch,
     qCDebug(lcUi).noquote()
         << QStringLiteral("[ui] direct tile ready item=%1 %2x%3")
                .arg(index).arg(store->size().width()).arg(store->size().height());
-    //   当前屏可能已经放大（或稍后才放大）；让组件重新取源清单。
+    //   DirectTile 完成前不进入上屏判定（见 entryReady）；完成后由 evaluate 一次上屏。
     updateTileCoverageState();
-    invalidateSurfaces();
+    scheduleDirectEval();
 }
 
 void ViewerModel::bigProgress(int index, quint64 token, quint64 epoch)
@@ -2230,11 +2276,16 @@ void ViewerModel::bigProgress(int index, quint64 token, quint64 epoch)
     if (it == m_bigJobs.cend() || it->token != token || epoch != m_bigEpoch) return;
     if (!m_tileRender || !m_directItems.contains(index))
         return;
-    if (!m_webtoon && index != m_shownItemA && index != m_shownItemB)
+    const bool target = m_webtoon
+                            ? webtoonPlacedItems().contains(index)
+                            : screenItems(screenStart(m_pos)).contains(index);
+    if (!target)
         return;
+    if (!m_webtoon && !entryReady(index)) return;   // DirectTile 未就绪：旧屏保持不动
     //   新行已落盘：让当前屏的重算/渲染看到更多可读 tile（渲染侧仍有预览垫底）。
     updateTileCoverageState();
-    invalidateSurfaces();
+    if (m_revealTilesAsTheyArrive && !m_webtoon) scheduleDirectEval();
+    else invalidateSurfaces();
 }
 
 void ViewerModel::pruneBigDecode()
@@ -2312,7 +2363,15 @@ void ViewerModel::onIndexStateChanged(int index, const imageread::Loaded &loaded
 bool ViewerModel::entryReady(int item) const
 {
     const auto it = m_states.constFind(item);
-    return it != m_states.constEnd() && !it->image.isNull();
+    if (it == m_states.constEnd() || it->image.isNull()) return false;
+    if (it->direct) {
+        //   DirectTile：默认等源流完成；渐进模式也只认“已真的解出第一批源行”，
+        //   避免源流在头部就失败时先画出透明占位。
+        const auto store = m_bigStores.value(item);
+        if (!store) return false;
+        return m_revealTilesAsTheyArrive ? store->writtenRows() > 0 : store->complete();
+    }
+    return true;
 }
 
 bool ViewerModel::isMissing(int item) const

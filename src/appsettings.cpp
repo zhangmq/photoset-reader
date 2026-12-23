@@ -123,6 +123,14 @@ void AppSettings::load()
     }
     m_downsampleOnLoad = o.value(QStringLiteral("downsampleOnLoad")).toBool(m_downsampleOnLoad);
     m_tileRender = o.value(QStringLiteral("tileRender")).toBool(m_tileRender);
+    if (o.contains(QStringLiteral("revealTilesAsTheyArrive"))) {
+        m_revealTilesAsTheyArrive =
+            o.value(QStringLiteral("revealTilesAsTheyArrive")).toBool(m_revealTilesAsTheyArrive);
+    } else if (o.contains(QStringLiteral("progressiveTileReveal"))) {
+        //   旧键迁移（2026-12-23）：只搬值，旧键不主动写回；下一次 saveNow 写新键。
+        m_revealTilesAsTheyArrive =
+            o.value(QStringLiteral("progressiveTileReveal")).toBool(m_revealTilesAsTheyArrive);
+    }
     m_innerArchiveMaxMb = qBound(64, o.value(QStringLiteral("innerArchiveMaxMb"))
                                          .toInt(m_innerArchiveMaxMb), 8192);
     m_favoritesDir  = o.value(QStringLiteral("favoritesDir")).toString();
@@ -150,6 +158,7 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("prefetch"), m_prefetch);
     o.insert(QStringLiteral("downsampleOnLoad"), m_downsampleOnLoad);
     o.insert(QStringLiteral("tileRender"), m_tileRender);
+    o.insert(QStringLiteral("revealTilesAsTheyArrive"), m_revealTilesAsTheyArrive);
     o.insert(QStringLiteral("diagnostics"), m_diagnostics);
     o.insert(QStringLiteral("innerArchiveMaxMb"), m_innerArchiveMaxMb);
     o.insert(QStringLiteral("favoritesDir"), m_favoritesDir);

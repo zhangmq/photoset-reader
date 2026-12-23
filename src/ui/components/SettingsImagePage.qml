@@ -68,10 +68,21 @@ Item {
         //     关：这些图仍走普通整解/载入降采样（可能占用大量内存）。
         SettingsRow {
             label: qsTr("Tile rendering")
-            description: qsTr("Draw a page as visible tiles, or a webtoon as visible column-width strips, instead of one whole GPU texture. No single texture exceeds the GPU limit, quality is unchanged, and off-screen tiles are evicted from a bounded cache. When enabled, large images (longest side 3840 or more) are decoded sequentially into a temporary source and tiles are shown as they arrive, without waiting for a whole-image preview; archive members are extracted sequentially with the same password rules. When disabled, large images use normal decoding and may require much more memory")
+            description: qsTr("Render in tiles instead of one GPU texture. Large images (longest side ≥ 3840) use a sequential temporary source.")
             Switch {
                 checked: ui.settingsDraft.tileRender
                 onToggled: ui.settingsDraft.tileRender = !ui.settingsDraft.tileRender
+            }
+        }
+
+        //   ★ 分块到达即显示的开关：中间结果（源行/tile）到达即逐次显示；关 = 等最终图。
+        SettingsRow {
+            label: qsTr("Show tiles as they arrive")
+            description: qsTr("Show tiles while a large image is still decoding; some formats are not supported. Off waits for the complete image.")
+            Switch {
+                checked: ui.settingsDraft.revealTilesAsTheyArrive
+                enabled: ui.settingsDraft.tileRender
+                onToggled: ui.settingsDraft.revealTilesAsTheyArrive = !ui.settingsDraft.revealTilesAsTheyArrive
             }
         }
     }

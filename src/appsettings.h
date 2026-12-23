@@ -150,6 +150,9 @@ struct AppSettings
     //     同时也是 DirectTile 大图顺序流的前提：开启后源图最长边达到阈值（4K）
     //     走后台顺序解码 + 临时源，不依赖 P1 预览；关掉时仍走普通整解/降采样。
     bool tileRender() const { return m_tileRender; }
+    //   ★ 分块到达即显示的开关：中间结果（源行/tile）到达即逐次显示；关 = 等最终图
+    //     （不展示中间态）。
+    bool revealTilesAsTheyArrive() const { return m_revealTilesAsTheyArrive; }
     //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
     //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），
     //   崩溃时同目录写 crash-*.log（含 backtrace）。不上传、不联网。
@@ -180,6 +183,7 @@ struct AppSettings
     void setPrefetch(bool on) { m_prefetch = on; m_dirty = true; }
     void setDownsampleOnLoad(bool on) { m_downsampleOnLoad = on; m_dirty = true; }
     void setTileRender(bool on) { m_tileRender = on; m_dirty = true; }
+    void setRevealTilesAsTheyArrive(bool on) { m_revealTilesAsTheyArrive = on; m_dirty = true; }
     void setInnerArchiveMaxMb(int v) { m_innerArchiveMaxMb = qBound(64, v, 8192); m_dirty = true; }
     void setFavoritesDir(const QString &v) { m_favoritesDir = v; m_dirty = true; }
     void setLanguage(const QString &v) { m_language = v; m_dirty = true; }
@@ -203,6 +207,7 @@ private:
     bool m_prefetch = true;
     bool m_downsampleOnLoad = true;
     bool m_tileRender = false;
+    bool m_revealTilesAsTheyArrive = false;
     bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）

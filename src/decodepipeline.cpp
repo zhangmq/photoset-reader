@@ -696,6 +696,7 @@ struct DecodePipeline::Impl {
 
     QHash<int, Active> active;
     QHash<int, QHash<QSize, CacheEntry>> cache;
+    QSet<int> plannedPrefetch;          // 当前预取窗口的条目下标
     QSet<int> missing;
     qint64 cacheBytes = 0;
     quint64 cacheClock = 0;
@@ -961,6 +962,22 @@ struct DecodePipeline::Impl {
         }
     }
 
+    //   只保留当前活跃屏 + 当前预取窗口的缓存；翻过去的页立即释放。
+    //   内存预算管“能不能再放”，这里管“是不是已经离开窗口”——避免可用内存很大时
+    //   旧页 QImage 一直攒着，翻页后 RSS 只涨不降。
+    void pruneCacheToWindowLocked()
+    {
+        for (auto iit = cache.begin(); iit != cache.end(); ) {
+            if (active.contains(iit.key()) || plannedPrefetch.contains(iit.key())) {
+                ++iit;
+                continue;
+            }
+            for (const CacheEntry &e : iit.value())
+                cacheBytes -= imageBytes(e.loaded.image);
+            iit = cache.erase(iit);
+        }
+    }
+
     void storeCache(int index, const QSize &target, const imageread::Loaded &loaded)
     {
         auto &byTarget = cache[index];
@@ -975,6 +992,7 @@ struct DecodePipeline::Impl {
         byTarget.insert(target, e);
         cacheBytes += imageBytes(loaded.image);
         evictCacheLocked();
+        pruneCacheToWindowLocked();
     }
 
     bool lookupCache(int index, const QSize &target, imageread::Loaded *out)
@@ -1266,7 +1284,10 @@ struct DecodePipeline::Impl {
                 }
             }
         }
+        plannedPrefetch.clear();
+        for (const PrefetchSpec &s : specs) plannedPrefetch.insert(s.index);
         core->planPrefetch(epoch, specs);
+        pruneCacheToWindowLocked();
     }
 
     // ── 请求 / 取消 / 密码作答 ────────────────────────────────────────────

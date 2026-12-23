@@ -273,6 +273,9 @@ public:
     //   ★ 呈现回执：条漫由 `QtQuick.FrameAnimation` 每帧调一次（自动滚动）；
     //     页模式由窗口 `afterFrameEnd` 在**本帧渲染提交之后**调一次（人工翻页与幻灯片共用）。
     Q_INVOKABLE void framePresented();
+    //   OSD 等"画面上已经是这一屏"再读：页模式等呈现回执，条漫没有屏
+    //   （直接返回 true，由 OSD 自己按当前窗口顶部条目读）。
+    Q_INVOKABLE bool screenPresented() const;
 
     // ── 幻灯片 ────────────────────────────────────────────────────────────
     //   ★ 没有幻灯片对象：只有 `playing` 一个状态 + 一个**单发停留闹钟**。
@@ -359,6 +362,8 @@ public:
     void  setScaleAlgorithm(const QString &key);   // 键串（nearest|smooth|bilinear|bicubic|lanczos2|lanczos3）
     bool  tileRender() const { return m_tileRender; }
     void  setTileRender(bool on);
+    bool  revealTilesAsTheyArrive() const { return m_revealTilesAsTheyArrive; }
+    void  setRevealTilesAsTheyArrive(bool on);
     //   场景图软件后端：没有 GPU 分块纹理路径（DirectTile 必须禁用）。
     void  setSoftwareBackend(bool on);
     Q_INVOKABLE void setViewport(qreal logicalW, qreal logicalH, qreal dpr);
@@ -409,8 +414,9 @@ public:
     void setPreviewStore(const std::shared_ptr<PreviewStore> &store) { m_previewStore = store; }
     //   把 pan 夹回当前 zoom/视口允许的范围（视口/dpr 变化后必须调，否则 VM 与渲染不一致）
     void clampPan();
-    //   档位表里 `dir` 方向的下一个倍率（0 = 到头）；页/条漫共用这一份定义
-    static qreal nextZoomStep(qreal cur, int dir);
+    //   档位表里 `dir` 方向的下一个倍率（0 = 到头）。页模式；`fitWindow` 用来
+    //   算"半屏"自适应下限与整幅 fit 落点（条漫走自己的连续倍率）。
+    static qreal nextZoomStep(qreal cur, int dir, qreal fitWindow);
     //   换了一屏之后**位置**归位：向前 ⇒ 左上角；向后 ⇒ 右下角（x/y 同一规则，issue #9）
     void placePanForNewScreen();
     Q_INVOKABLE void zoomAtPoint(qreal factor, qreal anchorX, qreal anchorY);
@@ -875,6 +881,7 @@ private:
     bool   m_osdVisible = false;
     QString m_scaleAlgorithm = QStringLiteral("lanczos3");
     bool    m_tileRender = false;
+    bool    m_revealTilesAsTheyArrive = false;
     bool    m_softwareBackend = false;
     QString m_screenName;                     // 当前这一屏的文件名（上屏时按真实条目算）
     QString m_screenPath;                     // 当前这一屏的路径（同上）

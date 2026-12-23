@@ -537,6 +537,48 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.zoom() - 1.10) < 1e-6 && qAbs(vm.panX() - 115.0) < 1.0,
               QStringLiteral("⑩ 滚轮以指针为锚点：zoom 1.1、panX 115（实际 %1 / %2）")
                   .arg(vm.zoom()).arg(vm.panX()));
+
+        //   ★ 键盘/菜单的 +/- 没有指针 ⇒ 以**视口中心**为锚点；不能走 zoomToRatio
+        //     （那会把 pan 归零，画面跳回左上角）。1:1、pan=(100,100) 时，
+        //     中心 (100,100) 放大一档：内容中心 200×1.1=220 ⇒ pan 120。
+        vm.zoomToRatio(1.0);
+        vm.panBy(-100, -100);                       // panX=100, panY=100
+        vm.zoomStep(+1);                            // 1.00 → 1.10，以视口中心为锚点
+        check(qAbs(vm.zoom() - 1.10) < 1e-6
+                  && qAbs(vm.panX() - 120.0) < 1.0
+                  && qAbs(vm.panY() - 120.0) < 1.0,
+              QStringLiteral("⑩ 键盘 +/- 以屏幕中心缩放且保留 pan：zoom 1.1、pan 120/120（实际 %1 / %2 / %3）")
+                  .arg(vm.zoom()).arg(vm.panX()).arg(vm.panY()));
+
+        //   ★ 缩放下限（用户 2026-12-23）：25% 已小于半屏时下限 25%，否则按半屏缩放。
+        //     400×600 在 72×108 视口下 fit=18%，半屏=9%；fit 本身也要是档位。
+        vm.setViewport(72, 108, 1.0);
+        vm.setFitMode(1);                            // 适应窗口 ⇒ 18%
+        check(qAbs(vm.zoom() - 0.18) < 1e-6,
+              QStringLiteral("⑩ 下限夹具：fit=18%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(+1);
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑩ 18% 放大到 25%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.18) < 1e-6,
+              QStringLiteral("⑩ 25% 缩小回到整幅 fit=18%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.09) < 1e-6,
+              QStringLiteral("⑩ 18% 缩小到半屏下限 9%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.09) < 1e-6,
+              QStringLiteral("⑩ 半屏下限以下不再缩小（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(+1);
+        check(qAbs(vm.zoom() - 0.18) < 1e-6,
+              QStringLiteral("⑩ 从半屏下限放大回 18%（实际 %1）").arg(vm.zoom()));
+
+        //   fit=50% ⇒ 25% 正好是半屏，下限保持 25%，不再生成 12.5% 档
+        vm.setViewport(200, 300, 1.0);
+        vm.setFitMode(1);
+        vm.zoomToRatio(0.25);
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑩ fit=50% 时下限保持 25%（实际 %1）").arg(vm.zoom()));
     }
 
     // ══ ⑪ 双幅 = **一张画布**：尺寸 = 两页拼接，fit / pan 都按整幅算 ══
@@ -1324,10 +1366,15 @@ int runViewerSelfTest(const QString &realDir)
             s.load();                                   // 文件不存在 ⇒ 成员初值
             check(s.prefetch(), QStringLiteral("⑥ 设置：默认**开**"));
             check(!s.tileRender(), QStringLiteral("⑥ 设置：分块渲染默认**关**"));
+            check(!s.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 设置：分块到达即显示默认**关**（先等新屏就绪）"));
             s.setPrefetch(false);
             s.setTileRender(true);
+            s.setRevealTilesAsTheyArrive(true);
             check(!s.prefetch(), QStringLiteral("⑥ 设置：可以关掉"));
             check(s.tileRender(), QStringLiteral("⑥ 设置：分块渲染可以打开"));
+            check(s.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 设置：分块到达即显示可以打开"));
             check(s.dirty(), QStringLiteral("⑥ 设置：setter 只标脏、不写盘"));
             s.saveNow();
             check(!s.dirty(), QStringLiteral("⑥ 设置：saveNow 清脏标记"));
@@ -1337,6 +1384,21 @@ int runViewerSelfTest(const QString &realDir)
             after.load();
             check(!after.prefetch(), QStringLiteral("⑥ 设置：saveNow 之后文件里是**关**"));
             check(after.tileRender(), QStringLiteral("⑥ 设置：saveNow 之后分块渲染是**开**"));
+            check(after.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 设置：saveNow 之后分块到达即显示是**开**"));
+        }
+        //   ★ 旧键迁移（2026-12-23）：设置改名不能把用户已经打开的开关丢掉。
+        if (writeSettings("{\"progressiveTileReveal\":true}")) {
+            app::AppSettings mig;
+            mig.load();
+            check(mig.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 迁移：旧键 progressiveTileReveal ⇒ 分块到达即显示"));
+        }
+        if (writeSettings("{\"progressiveTileReveal\":true,\"revealTilesAsTheyArrive\":false}")) {
+            app::AppSettings both;
+            both.load();
+            check(!both.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 迁移：新键 revealTilesAsTheyArrive 优先于旧键"));
         }
         //   ★ 迁移：旧键 `prefetchWindow`(0–8) ⇒ 开关（> 0 = 开）；旧键**不删**
         //     （用户自己的配置文件，不替人做清理）。
