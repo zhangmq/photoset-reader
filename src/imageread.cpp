@@ -87,9 +87,19 @@ void rememberListing(const QString &path, const QString &password,
 ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QString(),
                                const QString &archiveCacheDir = QString())
 {
+    const QString key = listingKey(path, password);
+    const auto fp = fileFingerprint(path);
+    auto cit = t_listings.find(key);
     ArchiveSlot *slot = nullptr;
     for (ArchiveSlot &s : t_archives) {
         if (s.path == path && s.password == password && s.src.isOpen()) {
+            //   ★★ 已打开的句柄必须**直接复用**：solid RAR 的顺序游标/解码缓存
+            //     都挂在这个 ArchiveSource 上；每读一页重开 = 游标和缓存全丢，
+            //     会从该卷开头重复解码（用户 2026-12-23 报“解码很慢”的根因）。
+            //     只有文件确实换了才重新打开。
+            const bool fileSame = (cit == t_listings.end()
+                                   || (cit->fileSize == fp.first && cit->mtimeMs == fp.second));
+            if (fileSame) return &s;
             slot = &s;
             break;
         }
@@ -108,9 +118,6 @@ ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QS
     }
     //   有元数据就只恢复可读状态，不再让 libunrar 重新枚举整包头部。
     //   文件大小/mtime 变了 ⇒ 旧表作废，回退普通 open。
-    const QString key = listingKey(path, password);
-    const auto fp = fileFingerprint(path);
-    auto cit = t_listings.find(key);
     if (cit != t_listings.end()
         && cit->fileSize == fp.first && cit->mtimeMs == fp.second) {
         slot->index.clear();
