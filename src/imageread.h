@@ -105,6 +105,11 @@ QImage imageScaled(const Location &loc, const QSize &target);
 //     而给**缺图**留空 —— 原先两者都是空图，分不开（三态：缺图 / 占位 / 残图）。
 QImage imageScaled(const Location &loc, const QSize &target, bool *hasBytes);
 
+//   ★ 2026-12-23：把下一卷的 open 放到后台线程（伪随机 solid RAR wrapper 的一部分）。
+//     只预打开并保留句柄；真正解压仍由后台线程按 dataAt 需求从 cursor 顺序进行。
+//     loc 必须是“盘上容器里的一级成员”（`members.size() == 1`）；其它情况下静默忽略。
+void prewarmArchive(const Location &loc);
+
 // 一张源图有几页（多页 TIFF 等）；1 = 普通单页图
 int pageCount(const QString &path);
 

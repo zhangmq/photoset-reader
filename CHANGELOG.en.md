@@ -14,6 +14,20 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Added
 
+- **Tile rendering (Settings → Image, off by default)**: page and webtoon views upload and draw in
+  tiles so a single GPU texture never exceeds the limit. Images with a longest side ≥ 3840 prefer the
+  **DirectTile sequential stream into a temporary row store**, falling back to a normal full decode
+  when streaming is unsupported; “Reveal tiles as they arrive” (off by default) shows progressive
+  output. Ordinary images are still decoded in full in RAM; tiles mainly bound GPU textures.
+- **Pseudo-random reader wrapper for solid RAR (including encrypted)**: callers keep the ordinary
+  indexed `dataAt(i)` interface. A background thread extracts on demand from its sequential cursor to
+  `i` and writes a disk cache; the read thread only reads already-decoded cache entries, and the next
+  volume is opened in the background ahead of time. Entries outside the sequence are not cached;
+  nested archives are supported one level deep; skipped directories/nested archives are reported by
+  a persistent scan notice.
+- **New settings**: Image page — “Downsample on load” (on), “Tile rendering” (off), “Reveal tiles as
+  they arrive” (off); System page — “Archive cache folder” (empty by default = `archive-cache` under
+  the cache directory).
 - **Webtoon mode**: an independent reading interaction (bottom-bar toggle) that switches the whole
   view to **continuous vertical scrolling** — every item is scaled to the column width (1× = full
   width, can zoom out) and stacked with **no gaps**. Wheel / drag / page keys all scroll, `PgUp/PgDn`
@@ -27,6 +41,12 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Fixed
 
+- **Page turns stuck after DirectTile falls back**: if a DirectTile placeholder had been handed to the
+  screen and consumed a frame, the receipt gate treated the screen as needing no more frames after
+  the fallback, so the QML frame loop stopped and the page stayed `presented=0`. Presentation now
+  uses an explicit state machine (None / WaitingCoverage / WaitingFrame / Presented); DirectTile
+  fallback, original-image upgrades and webtoon→page switches all re-enter the waiting state. Added
+  a regression test with a large ICC JPEG that triggers DirectTile failure.
 - **Downsample on load (Settings → Image, on by default)**: the first paint uses a downsampled
   decode (JPEG uses libjpeg's DCT 1/2, 1/4, 1/8). A 50 MP page (1500×950 window): 123 → 66 ms to
   first screen and 346 → 169 MB peak; **once prefetch is idle the current screen is upgraded to

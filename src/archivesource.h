@@ -8,8 +8,10 @@
 #include <QMutex>
 #include <QHash>
 #include <QSet>
+#include <QWaitCondition>
 
 #include <functional>
+#include <thread>
 
 class QTemporaryFile;          // RAR 的 openBytes 落临时文件用（定义在 archive.cpp）
 
@@ -143,6 +145,9 @@ private:
     bool cacheStore(int archiveOrder, const QByteArray &bytes) const;
     QByteArray cacheRead(int archiveOrder) const;
     void clearDecodedCache();
+    void closeLocked();
+    void stopCacheThread();
+    void cacheExtractLoop();
 
     struct CacheEntry { qint64 offset = 0; qint64 length = 0; };
 
@@ -172,6 +177,13 @@ private:
     mutable QSet<int> m_cacheableOrders;
     mutable QTemporaryFile *m_cacheFile = nullptr;
     bool m_cacheContainers = false;
+    //  solid RAR 的后台顺序解压线程：只把缓存写盘，读线程 dataAt 只读缓存/等缓存。
+    std::thread       m_cacheThread;
+    mutable QWaitCondition m_cacheCond;
+    mutable bool      m_cacheThreadRunning = false;
+    mutable bool      m_cacheThreadStop = false;
+    mutable bool      m_cacheFailed = false;
+    mutable int       m_cacheDemand = -1;       // 读线程要求解到的 archiveOrder
     // ★ v7：RAR 的 openBytes 落的临时文件（**本对象拥有**，close()/析构即删）。
     //   裸指针：QTemporaryFile 只前向声明（析构在 archive.cpp 里做，那里类型完整）。
     QTemporaryFile *m_temp = nullptr;

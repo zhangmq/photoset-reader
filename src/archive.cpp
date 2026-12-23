@@ -209,8 +209,8 @@ bool ArchiveSource::isArchive(const QString &path)
 bool ArchiveSource::open(const QString &path, const QString &password, Entries entries,
                          ProgressFn progress)
 {
-    QMutexLocker lock(&m_mutex);
     close();
+    QMutexLocker lock(&m_mutex);
     m_password = password;
     m_needsPassword = false;
     m_openError.clear();
@@ -254,7 +254,7 @@ bool ArchiveSource::open(const QString &path, const QString &password, Entries e
 
     if (m_names.isEmpty()) {
         qCWarning(lcScan).noquote() << QStringLiteral("[scan] no usable entries: %1").arg(path);
-        close();
+        closeLocked();
         return false;
     }
 
@@ -290,8 +290,8 @@ bool ArchiveSource::adoptListing(const QString &path, const QString &password,
     if (encrypted && password.isEmpty())
         return false;
 
-    QMutexLocker lock(&m_mutex);
     close();
+    QMutexLocker lock(&m_mutex);
     m_password = password;
     m_needsPassword = false;
     m_openError.clear();
@@ -321,8 +321,8 @@ bool ArchiveSource::openBytes(const QByteArray &bytes, const QString &label,
                               const QString &password, Entries entries, ProgressFn progress,
                               const QString &tempDir)
 {
-    QMutexLocker lock(&m_mutex);
     close();
+    QMutexLocker lock(&m_mutex);
     if (bytes.isEmpty()) return false;
     m_password = password;
     if (looksLikeRar(bytes))
@@ -331,7 +331,7 @@ bool ArchiveSource::openBytes(const QByteArray &bytes, const QString &label,
     m_memory = true;
     m_bytes = bytes;                       // 自己持有一份（`archive_read_open_memory` 只借指针）
     if (!openLibarchiveBytes(m_bytes, password, entries, progress)) {
-        close();
+        closeLocked();
         return false;
     }
     m_path = label;
@@ -573,6 +573,13 @@ void ArchiveSource::sortNames()
 
 void ArchiveSource::close()
 {
+    stopCacheThread();
+    QMutexLocker lock(&m_mutex);
+    closeLocked();
+}
+
+void ArchiveSource::closeLocked()
+{
     clearCursors();                              // 顺序游标一起清（reader 句柄在析构里关）
     clearDecodedCache();
     delete m_temp;                               // ★ v7：RAR 内存通路的临时文件（删除即删文件）
@@ -622,10 +629,15 @@ void ArchiveSource::clearDecodedCache()
     m_decodedCache.clear();
     m_cacheableOrders.clear();
     m_cacheContainers = false;
+    m_cacheThreadRunning = false;
+    m_cacheThreadStop = false;
+    m_cacheFailed = false;
+    m_cacheDemand = -1;
 }
 
 void ArchiveSource::enableDecodedCache(const QString &cacheDir, bool cacheContainers)
 {
+    stopCacheThread();
     QMutexLocker lock(&m_mutex);
     clearDecodedCache();
     if (m_backend != Backend::Unrar || !m_solid) return;
@@ -657,6 +669,136 @@ void ArchiveSource::enableDecodedCache(const QString &cacheDir, bool cacheContai
             || (cacheContainers && ArchiveSource::isArchive(leaf)))
             m_cacheableOrders.insert(m_archiveOrder.at(i));
     }
+    if (m_cacheableOrders.isEmpty()) return;
+
+    //   ★ 2026-12-23：顺序 solid RAR 的后台解压线程。读线程只从磁盘缓存取字节；
+    //     打开/顺序解压/写缓存全在这里，不再占读线程（伪随机读 wrapper 的核心）。
+    m_cacheThreadRunning = true;
+    m_cacheThreadStop = false;
+    m_cacheFailed = false;
+    m_cacheThread = std::thread([this] { cacheExtractLoop(); });
+}
+
+void ArchiveSource::stopCacheThread()
+{
+    {
+        QMutexLocker lock(&m_mutex);
+        m_cacheThreadStop = true;
+        m_cacheCond.wakeAll();
+    }
+    if (m_cacheThread.joinable())
+        m_cacheThread.join();
+}
+
+void ArchiveSource::cacheExtractLoop()
+{
+    QString reopenPath;
+    QString password;
+    QSet<int> cacheable;
+    QHash<int, qint64> expected;
+    int total = 0;
+    {
+        QMutexLocker lock(&m_mutex);
+        reopenPath = m_reopenPath;
+        password = m_password;
+        cacheable = m_cacheableOrders;
+        total = m_archiveOrder.size();
+        for (int i = 0; i < m_archiveOrder.size(); ++i)
+            expected.insert(m_archiveOrder.at(i), m_sizes.at(i));
+    }
+
+    bool failed = false;
+    bool needsPassword = false;
+    QString why;
+    {
+        UnrarSeq seq;
+        if (!seq.r.open(reopenPath, password, RAR_OM_EXTRACT)) {
+            failed = true;
+            if (seq.r.openResult == ERAR_BAD_PASSWORD
+                || seq.r.openResult == ERAR_MISSING_PASSWORD)
+                needsPassword = true;
+            why = QStringLiteral("background unrar open failed");
+        } else {
+            seq.r.ctx.out = nullptr;
+            seq.r.ctx.expected = 0;
+            RARHeaderDataEx hdr;
+            int pos = 0;
+            while (pos < total) {
+                //   ★ 按需解压：没有读线程的 dataAt(i) 需求就停在当前 cursor；
+                //     有需求才从 cursor 顺序解到 i。绝不一次性把整卷解完。
+                {
+                    QMutexLocker lock(&m_mutex);
+                    while (!m_cacheThreadStop && m_cacheDemand < pos)
+                        m_cacheCond.wait(&m_mutex);
+                    if (m_cacheThreadStop) break;
+                }
+                memset(&hdr, 0, sizeof(hdr));
+                const int rc = RARReadHeaderEx(seq.r.h, &hdr);
+                if (rc != 0) {
+                    failed = true;
+                    why = QStringLiteral("background unrar read header failed");
+                    if ((rc == ERAR_BAD_PASSWORD || rc == ERAR_MISSING_PASSWORD
+                         || rc == ERAR_BAD_DATA) && m_encrypted)
+                        needsPassword = true;
+                    break;
+                }
+                if (cacheable.contains(pos)) {
+                    QByteArray out;
+                    out.reserve(int(expected.value(pos)));
+                    seq.r.ctx.out = &out;
+                    seq.r.ctx.expected = 0;
+                    const int pr = RARProcessFile(seq.r.h, RAR_TEST, nullptr, nullptr);
+                    seq.r.ctx.out = nullptr;
+                    if (pr != ERAR_SUCCESS) {
+                        failed = true;
+                        why = QStringLiteral("background unrar extract failed at %1: %2")
+                                  .arg(pos)
+                                  .arg(unrarErrorText(unsigned(pr)));
+                        if (pr == ERAR_BAD_PASSWORD || pr == ERAR_MISSING_PASSWORD)
+                            needsPassword = true;
+                        break;
+                    }
+                    const qint64 wantSize = expected.value(pos, 0);
+                    if (out.size() != wantSize) {
+                        failed = true;
+                        why = QStringLiteral("background unrar extraction incomplete at %1 (%2/%3 bytes)")
+                                  .arg(pos)
+                                  .arg(out.size())
+                                  .arg(wantSize);
+                        break;
+                    }
+                    QMutexLocker lock(&m_mutex);
+                    if (m_cacheThreadStop) break;
+                    if (!cacheStore(pos, out)) {
+                        failed = true;
+                        why = QStringLiteral("background cache write failed at %1").arg(pos);
+                        break;
+                    }
+                    m_cacheCond.wakeAll();
+                } else {
+                    const int pr = RARProcessFile(seq.r.h, RAR_SKIP, nullptr, nullptr);
+                    if (pr != ERAR_SUCCESS) {
+                        failed = true;
+                        why = QStringLiteral("background unrar skip failed at %1: %2")
+                                  .arg(pos)
+                                  .arg(unrarErrorText(unsigned(pr)));
+                        break;
+                    }
+                }
+                ++pos;
+            }
+        }
+    }
+
+    QMutexLocker lock(&m_mutex);
+    if (needsPassword) m_needsPassword = true;
+    if (failed && !why.isEmpty()) {
+        ++m_readFails;
+        qCDebug(lcScan).noquote() << QStringLiteral("[scan] %1").arg(why);
+    }
+    m_cacheFailed = failed;
+    m_cacheThreadRunning = false;
+    m_cacheCond.wakeAll();
 }
 
 bool ArchiveSource::cacheStore(int archiveOrder, const QByteArray &bytes) const
@@ -688,7 +830,24 @@ QByteArray ArchiveSource::dataAt(int index) const
 {
     QMutexLocker lock(&m_mutex);
     if (index < 0 || index >= m_names.size()) return {};
-    return m_backend == Backend::Unrar ? dataUnrar(index) : dataLibarchive(index);
+    if (m_backend != Backend::Unrar) return dataLibarchive(index);
+
+    //   ★ solid RAR：伪随机读取 wrapper 内部由后台线程按 cursor 顺序解压到目标，
+    //     这里只等磁盘缓存可读，然后 cacheRead；不在调用线程打开/解压 RAR。
+    const int want = m_archiveOrder.at(index);
+    if (m_cacheFile && m_cacheableOrders.contains(want)) {
+        if (!m_decodedCache.contains(want)) {
+            m_cacheDemand = qMax(m_cacheDemand, want);
+            m_cacheCond.wakeAll();
+        }
+        while (!m_decodedCache.contains(want) && m_cacheThreadRunning && !m_cacheFailed)
+            m_cacheCond.wait(&m_mutex);
+        if (m_decodedCache.contains(want))
+            return cacheRead(want);
+        if (m_cacheFailed || !m_cacheThreadRunning)
+            return {};
+    }
+    return dataUnrar(index);
 }
 
 bool ArchiveSource::extractAt(int index, const StreamSink &sink, bool *passwordRequired,

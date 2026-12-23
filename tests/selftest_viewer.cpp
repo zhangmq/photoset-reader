@@ -10,6 +10,7 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QColorSpace>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -74,6 +75,39 @@ bool makeImages(const QString &dir, int n, const QSize &size = QSize(40, 60))
             return false;
     }
     return true;
+}
+
+//   大图路由夹具：只把长边做到 3840 阈值以上，像素只有一行（JPEG 仍很小）。
+//   额外塞入合法 ICC：DirectTile 的顺序流明确拒绝 ICC（与真机触发条件一致），
+//   回退普通整解仍可解；用最少资源覆盖 DirectTile 失败回退路径。
+bool makeHugeImage(const QString &dir, const QString &name)
+{
+    if (!QDir().mkpath(dir)) return false;
+    QImage img(QSize(3841, 1), QImage::Format_RGB32);
+    img.fill(QColor(80, 120, 160));
+    const QString path = dir + QLatin1Char('/') + name;
+    if (!img.save(path, "JPG", 95)) return false;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QByteArray jpg = f.readAll();
+    f.close();
+    if (jpg.size() < 2 || quint8(jpg.at(0)) != 0xFF || quint8(jpg.at(1)) != 0xD8)
+        return false;
+    const QByteArray icc = QColorSpace(QColorSpace::SRgb).iccProfile();
+    if (icc.isEmpty() || icc.size() > 65000) return false;
+    QByteArray seg;
+    seg.append(char(0xFF));
+    seg.append(char(0xE2));
+    const int len = 2 + 12 + 2 + icc.size();
+    seg.append(char((len >> 8) & 0xFF));
+    seg.append(char(len & 0xFF));
+    seg.append("ICC_PROFILE\0", 12);
+    seg.append(char(1));
+    seg.append(char(1));
+    seg.append(icc);
+    const QByteArray out = jpg.left(2) + seg + jpg.mid(2);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return f.write(out) == out.size();
 }
 
 //   截断图夹具：**只把 IDAT 的数据区涂坏**（长度 / 结构都留着）⇒
@@ -1304,6 +1338,40 @@ int runViewerSelfTest(const QString &realDir)
             vm.stepPage(+1);
             check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
                   QStringLiteral("⑲c 切回页模式后前进有效"));
+        }
+
+        //   DirectTile 失败回退普通图：占位状态曾经交屏、也消耗过一帧时，
+        //   回退普通图后仍必须重新进入待回执态，不能因 presented=0 卡死翻页。
+        {
+            const QString rootHuge = tmp.filePath(QStringLiteral("huge"));
+            check(makeHugeImage(rootHuge, QStringLiteral("a_huge.jpg"))
+                      && makeImages(rootHuge, 1),
+                  QStringLiteral("⑲d 大图夹具：3841x1 ICC JPEG + 小图写入成功"));
+            Sequence sqHuge;
+            check(scanAll(sqHuge, rootHuge) && sqHuge.count() == 2,
+                  QStringLiteral("⑲d 大图夹具：扫描到 2 条（实际 %1）").arg(sqHuge.count()));
+            fetch::ViewerModel vm(true, true, nullptr);
+            vm.setTileRender(true);
+            vm.setSequence(&sqHuge);
+            check(waitUntil([&] {
+                      return !vm.imageA().isNull();
+                  }, 5000),
+                  QStringLiteral("⑲d DirectTile 占位或回退图交屏"));
+            //   占位图 1x1：模拟 QML 在 DirectTile 源行覆盖前先来了一帧。
+            if (vm.imageA().size() == QSize(1, 1))
+                presentFrame(vm);
+            check(waitUntil([&] {
+                      return !vm.imageA().isNull()
+                             && vm.imageA().size() != QSize(1, 1);
+                  }, 5000),
+                  QStringLiteral("⑲d DirectTile 失败后普通图回退上屏"));
+            presentFrame(vm);
+            check(vm.screenPresented(),
+                  QStringLiteral("⑲d 回退普通图后重新拿到呈现回执"));
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲d 回退普通图后翻页有效"));
+            vm.setTileRender(false);
         }
     }
 

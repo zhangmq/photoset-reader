@@ -149,8 +149,7 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_bigTried.clear();
     m_directItems.clear();
     m_tileCoverageDataReady = false;
-    m_tileCoverageFrame = 0;
-    m_screenReceipt = false;
+    m_presentation = Presentation::None;
     m_tileSrc[0] = m_tileSrc[1] = QRect();
     m_pipe->setSequence(seq);
     m_wtSeq.reset();
@@ -169,7 +168,6 @@ void ViewerModel::setSequence(const Sequence *seq)
     m_shownItemA = -1;
     m_shownItemB = -1;
     m_shownAtMs  = nowMs();
-    m_handedAtFrameCount = m_presentedFrameCount;
     //   ★ 初始位置由上层在**装序列之前**给（`setStartPosition`）：恢复进度/从第 N 条开始
     //     都是"初始化时就在那儿"，不是装载完再跳一次（用户 2026-11-04）。
     const int n = m_seq ? m_seq->count() : 0;
@@ -500,36 +498,40 @@ void ViewerModel::onBeat()
 //   当前屏已交给 QML、但还没收到它的第一帧回调 ⇒ 正在等呈现回执。
 bool ViewerModel::presentationPending() const
 {
-    if (m_webtoon || m_keyCount <= 0) return false;
-    if (m_screenReceipt) return false;
-    if (m_handedAtFrameCount >= m_presentedFrameCount) return true;
-    //   DirectTile：源行覆盖视口后，还要等一帧把 tile 真正画出来，才给呈现回执。
-    return m_tileRender && screenHasVisibleDirectTile()
-            && m_tileCoverageDataReady
-            && m_presentedFrameCount <= m_tileCoverageFrame;
+    return !m_webtoon && m_keyCount > 0
+           && m_presentation == Presentation::WaitingFrame;
 }
 
 //   还没有接受回执时的就绪条件：DirectTile 必须等源行覆盖视口，再等渲染帧。
 bool ViewerModel::screenPresentationReady() const
 {
-    if (!m_seq || m_webtoon || m_keyCount <= 0) return false;
-    if (m_cursor != screenStart(m_pos)
-        || m_handedAtFrameCount >= m_presentedFrameCount)
-        return false;
-    if (m_tileRender && screenHasVisibleDirectTile())
-        return m_tileCoverageDataReady && m_presentedFrameCount > m_tileCoverageFrame;
-    return true;
+    return !m_webtoon && m_seq && m_keyCount > 0
+           && m_cursor == screenStart(m_pos)
+           && m_presentation == Presentation::WaitingFrame;
 }
 
 bool ViewerModel::currentScreenPresented() const
 {
-    if (!m_seq || m_webtoon || m_keyCount <= 0) return false;
-    if (m_cursor != screenStart(m_pos)
-        || m_handedAtFrameCount >= m_presentedFrameCount)
-        return false;
-    //   回执一旦接受就保持到下次换屏；拖动到已解码范围之外不能把"已呈现"撤销
-    //   （否则翻页/切文件夹/幻灯片/OSD 会被 tile coverage 反向卡住）。
-    return m_screenReceipt;
+    //   回执状态只有 Presented 一个真值；换屏 / 回退普通图 / 换模式都会重新入态。
+    return !m_webtoon && m_seq && m_keyCount > 0
+           && m_cursor == screenStart(m_pos)
+           && m_presentation == Presentation::Presented;
+}
+
+void ViewerModel::beginPresentation()
+{
+    if (m_webtoon || m_keyCount <= 0) {
+        m_presentation = Presentation::None;
+        return;
+    }
+    const Presentation old = m_presentation;
+    if (m_tileRender && screenHasVisibleDirectTile())
+        m_presentation = m_tileCoverageDataReady ? Presentation::WaitingFrame
+                                                 : Presentation::WaitingCoverage;
+    else
+        m_presentation = Presentation::WaitingFrame;
+    if (m_presentation != old)
+        emit presentationPendingChanged();
 }
 
 //   ★ **呈现回执**：条漫由 `FrameAnimation` 每帧调一次；页模式由窗口
@@ -576,22 +578,19 @@ void ViewerModel::framePresented()
     }
     //   页模式：帧号 +1（唯一写点）。交出屏幕后的第一帧 = 它的呈现回执；
     //   该调用来自窗口 `afterFrameEnd`（真正渲染之后），不是 QML `FrameAnimation`。
-    const bool wasPending = presentationPending();
     ++m_presentedFrameCount;
-    if (!wasPending) return;
-    if (screenPresentationReady())
-        m_screenReceipt = true;
-    if (m_screenReceipt) {
-        //   停留计时从**真正被呈现**这一刻起算；回执到了才允许挂闹钟。
-        m_shownAtMs = nowMs();
-        //   ★ 诊断（debug）：呈现回执与目标/游标，和 `beat arm` 对照看挂钟时机。
-        if (lcUi().isDebugEnabled()) {
-            qCDebug(lcUi).noquote()
-                << QStringLiteral("[ui] receipt: pos=%1 cursor=%2 frame=%3")
-                       .arg(m_pos).arg(m_cursor).arg(m_presentedFrameCount);
-        }
-        if (m_playing) armBeat();
+    if (m_presentation != Presentation::WaitingFrame) return;
+    if (!screenPresentationReady()) return;
+    m_presentation = Presentation::Presented;
+    //   停留计时从**真正被呈现**这一刻起算；回执到了才允许挂闹钟。
+    m_shownAtMs = nowMs();
+    //   ★ 诊断（debug）：呈现回执与目标/游标，和 `beat arm` 对照看挂钟时机。
+    if (lcUi().isDebugEnabled()) {
+        qCDebug(lcUi).noquote()
+            << QStringLiteral("[ui] receipt: pos=%1 cursor=%2 frame=%3")
+                   .arg(m_pos).arg(m_cursor).arg(m_presentedFrameCount);
     }
+    if (m_playing) armBeat();
     emit presentationPendingChanged();
 }
 
@@ -843,14 +842,20 @@ void ViewerModel::updateTileCoverageState()
                          && screenHasVisibleDirectTile() && tileRowsCoverViewport();
     if (covered == m_tileCoverageDataReady) return;
     m_tileCoverageDataReady = covered;
-    //   源行齐了不代表当前帧已经在渲染线程看到它；下一帧回调（framePresented）
-    //   就是覆盖后真正画出来的那一帧。
-    if (covered) m_tileCoverageFrame = m_presentedFrameCount;
+    //   源行齐了不代表当前帧已经在渲染线程看到它：WaitingCoverage → WaitingFrame
+    //   让 FrameAnimation 跑起来，下一帧回调（framePresented）才接受回执。
+    const Presentation old = m_presentation;
+    if (m_presentation == Presentation::WaitingCoverage && covered)
+        m_presentation = Presentation::WaitingFrame;
+    else if (m_presentation == Presentation::WaitingFrame && !covered
+             && screenHasVisibleDirectTile())
+        m_presentation = Presentation::WaitingCoverage;
     qCDebug(lcUi).noquote()
         << QStringLiteral("[ui] tile cover %1: pos=%2 cursor=%3 frame=%4")
                .arg(covered ? QStringLiteral("ready") : QStringLiteral("pending"))
                .arg(m_pos).arg(m_cursor).arg(m_presentedFrameCount);
-    emit presentationPendingChanged();
+    if (m_presentation != old)
+        emit presentationPendingChanged();
 }
 
 //   画布尺寸（源像素口径，还没乘 zoom）：**双幅 = 两页拼成一张画布**。
@@ -1449,11 +1454,7 @@ void ViewerModel::setWebtoon(bool on)
     if (m_webtoon == on) return;
     if (m_playing) setPlaying(false);          // 幻灯片 ↔ 自动滚动 不跨模式
     m_webtoon = on;
-    m_screenReceipt = false;
-    //   模式切换后页模式的“交给画面”时刻必须重置：否则从条漫切回页时，
-    //   若这一屏内容没变、updateDisplay 不重设 handed 帧号，m_screenReceipt
-    //   永远等不到回执，翻页会一直因 presented=0 被丢弃。
-    m_handedAtFrameCount = m_presentedFrameCount;
+    m_presentation = Presentation::None;
     pruneBigDecode();
     emit presentationPendingChanged();         // 模式变了 ⇒ 页模式的等回执状态作废/重来
     //   ★ OSD 的在途 probe 换代（模式切换后结论不混用）；解码请求由 reconcile 按新窗口同步。
@@ -1474,6 +1475,10 @@ void ViewerModel::setWebtoon(bool on)
         //     上面清空了槽位，而 `evaluateScreen()` 未必重发一次屏幕（同一屏不会重复宣布）
         //     ⇒ 清单空着 ⇒ 画布什么都不画（或还留着切之前那份）。
         recalcTiles();
+        //   若切换回来时这一屏内容没变，updateDisplay 不会重发；显式重新进入待回执态。
+        if (m_presentation == Presentation::None && m_keyCount > 0
+            && m_cursor == screenStart(m_pos))
+            beginPresentation();
     }
     emit webtoonChanged();
     emit webtoonScrollYChanged();
@@ -1812,8 +1817,7 @@ void ViewerModel::setDoublePage(bool on)
     m_keyCount   = 0;
     m_shownItemA = -1;
     m_shownItemB = -1;
-    m_screenReceipt = false;
-    m_handedAtFrameCount = m_presentedFrameCount;
+    m_presentation = Presentation::None;
     evaluateScreen();
     reconcile();
     emit presentationPendingChanged();
@@ -2027,6 +2031,7 @@ void ViewerModel::trimRetainedStates()
 void ViewerModel::maybeUpgradeCurrent()
 {
     if (!m_seq || m_seq->count() <= 0 || !m_pipe) return;
+    if (m_playing) return;                 // 幻灯片期间不发起恢复原图（避免与翻页/预取抢读解）
     if (m_webtoon) return;                 // 补原图只服务页模式当前屏（条漫按列宽解，不整解）
     if (!m_downsampleOnLoad) return;
     if (m_pipe->inFlightCount() != 0) return;
@@ -2231,6 +2236,7 @@ bool ViewerModel::startDirectTile(int item)
 
 void ViewerModel::cancelDirectItem(int item)
 {
+    const bool wasShown = (m_shownItemA == item || m_shownItemB == item);
     const auto jt = m_bigJobs.find(item);
     if (jt != m_bigJobs.end()) {
         if (jt->cancel) jt->cancel->store(true);
@@ -2245,6 +2251,12 @@ void ViewerModel::cancelDirectItem(int item)
     if (st != m_states.end() && st->direct) {
         m_stateOrder.removeAll(item);
         m_states.erase(st);
+    }
+    //   DirectTile 占位已交给画面、又被撤掉（失败回退普通图等）：当前屏不再有可回执的
+    //   内容，退出等待态；等普通图 `updateDisplay` 时再重新进入 WaitingFrame。
+    if (wasShown && m_presentation != Presentation::None) {
+        m_presentation = Presentation::None;
+        emit presentationPendingChanged();
     }
 }
 
@@ -2898,19 +2910,20 @@ bool ViewerModel::updateDisplay(int start, const QVector<int> &items)
     //   ★ 判据用 `screenChanged`（真的换了一屏），不用 `imageChanged`：同一屏里图晚到、
     //     或密码重试后换了图，不该把用户已经滚到的位置打回顶部（旧实现会）。
     if (screenChanged) {
-        //   画面上那一屏换了：记下**交给 QML 时的帧计数**（之后第一帧回调算回执）。
-        //   停留计时与挂闹钟都等回执（`framePresented()`）才写。
-        m_screenReceipt = false;
-        m_handedAtFrameCount = m_presentedFrameCount;
-        emit presentationPendingChanged();
         if (!m_zoomLocked) applyFit();
         placePanForNewScreen();
         recalcTiles();
+        //   画面上那一屏换了（几何已按新屏算完）：重新进入回执状态。
+        beginPresentation();
     } else if (imageChanged) {
         //   ★ 同一屏里**换了纹理**（补原图 / 密码重试后晚到的图）也要重填槽位：
         //     槽位里的 `image` 是留存状态，不刷新的话渲染侧还拿着旧纹理
         //     （2026-12-12 补原图实测：模型是原图、GPU srcpool 还停在降采样图）。
         recalcTiles();
+        //   DirectTile 失败回退 / 同一屏晚到的图：如果当前没有待回执状态
+        //   （DirectTile 占位已被撤掉），普通图交屏后必须重新等一帧回执。
+        if (!m_webtoon && m_presentation == Presentation::None)
+            beginPresentation();
     }
     return screenChanged;
 }

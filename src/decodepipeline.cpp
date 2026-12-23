@@ -1346,6 +1346,27 @@ struct DecodePipeline::Impl {
                     pressure += cost;
                     ++added;
                 }
+
+                //   ★ 伪随机 solid RAR wrapper：跨容器前把下一卷的 open 提前到
+                //     后台线程；解压仍由 ArchiveSource 按 dataAt 需求在后台做。
+                if (direction != 0) {
+                    const int look = qBound(8, int(std::ceil(qMax(1.0, demandRate) * 0.7)), 64);
+                    const Sequence::Item base = seq->at(boundary);
+                    const QString baseKey = scopeKeyForLevel(
+                        base.loc, qMax(0, int(base.loc.members.size()) - 1));
+                    for (int idx = boundary + dir, n = 0;
+                         idx >= 0 && idx < seq->count() && n < look;
+                         idx += dir, ++n) {
+                        const Sequence::Item next = seq->at(idx);
+                        if (next.missing) continue;
+                        const QString key = scopeKeyForLevel(
+                            next.loc, qMax(0, int(next.loc.members.size()) - 1));
+                        if (key == baseKey) continue;
+                        if (waitForItem(next)) break;
+                        imageread::prewarmArchive(locForItem(next));
+                        break;
+                    }
+                }
             }
         }
         plannedPrefetch.clear();

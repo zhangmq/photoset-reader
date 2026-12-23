@@ -36,6 +36,11 @@ to software rendering automatically when no usable GPU is available.
   once prefetch is idle the current screen is upgraded to the original (geometry and the zoom
   percentage always follow the source image). Images whose full decode would not fit are
   force-downsampled even with the setting off (formats without scaled decoding stay full).
+- **Tile rendering** (Settings → Image, off by default): page and webtoon views upload/draw in tiles
+  (at most 1024 source pixels per tile), avoiding oversized GPU textures. Images with a longest side
+  ≥ 3840 prefer the DirectTile sequential stream into a temporary row store and fall back to a normal
+  full decode on failure; “Reveal tiles as they arrive” shows completed tiles progressively. Ordinary
+  images are still decoded in full in RAM.
 - **Decode capability report**: Settings → Decode support lists the suffixes this machine can really
   decode and the component behind each one (built-in Qt / `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0`
   / the external program's path).

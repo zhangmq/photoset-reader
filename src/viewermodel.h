@@ -707,16 +707,23 @@ private:
     //   ★ "画面上那一屏"真正被呈现的时刻（收到该屏第一帧回执时写）：停留闹钟按它算剩余。
     //     锚点是**呈现回执**那一刻（`framePresented()` 收到该屏的第一帧时写）。
     qint64  m_shownAtMs = 0;
-    //   ★ 帧号记录交屏时刻，`m_screenReceipt` 记录该屏是否已接受回执：
-    //     `m_handedAtFrameCount = m_presentedFrameCount` 是交给 QML 的时刻，
-    //     之后 `framePresented()` 把 `m_presentedFrameCount` +1；DirectTile 还要等
-    //     tile 覆盖后，`screenPresentationReady()` 才允许把回执置真。换屏时复位；
-    //     回执接受后不再被视口覆盖状态撤销。
+    //   ★ 呈现回执的唯一状态机（2026-12-23 重构）：
+    //     None → WaitingCoverage（DirectTile 等源行覆盖）→ WaitingFrame → Presented
+    //     普通屏直接 None → WaitingFrame → Presented。只有 WaitingFrame 时
+    //     `presentationPending()` 为真、QML 才需要维持帧循环；WaitingCoverage 时
+    //     不空转，覆盖就绪由 `updateTileCoverageState()` 推到 WaitingFrame 并通知。
+    //     回执接受后不再被视口覆盖状态撤销；换屏 / 换模式 / 回退普通图时重新入态。
+    enum class Presentation {
+        None,             // 没有交给 QML 待回执的屏
+        WaitingCoverage,  // DirectTile 占位已交屏，等源行覆盖
+        WaitingFrame,     // 图已交屏，等一帧真正渲染后的回执
+        Presented         // 当前屏已接受回执
+    };
+    Presentation m_presentation = Presentation::None;
+    void beginPresentation();                 // 按当前屏是否有 DirectTile 进入等待态
     quint64 m_presentedFrameCount = 0;        // 页模式 framePresented() 的累计次数（唯一写点）
-    quint64 m_handedAtFrameCount = 0;         // 当前屏交给 QML 时的帧计数（updateDisplay 写）
-    bool    screenPresentationReady() const;  // 交给 QML 后已收到足够帧，且 DirectTile 覆盖已齐
+    bool    screenPresentationReady() const;  // 当前屏已到“可接受下一帧”的状态
     bool    currentScreenPresented() const;   // 当前屏已拿到过回执（之后视口变化不撤销）
-    bool    m_screenReceipt = false;          // 已接受当前屏的呈现回执；换屏时复位
 
     // ── 幻灯片（13 §九·补·二）────────────────────────────────────────────
     //   当前屏未就绪时没有闹钟；用户进度事件不折叠、不排队，等待期间直接丢弃。
@@ -789,7 +796,6 @@ private:
     QRect  m_tileSrc[2];                 // 页模式：当前可见切片在源图里的矩形（tile 覆盖判据）
     qreal  m_tileScale[2] = {1.0, 1.0};
     bool   m_tileCoverageDataReady = false; // DirectTile 源行已覆盖当前视口
-    quint64 m_tileCoverageFrame = 0;        // 该覆盖成立时的 framePresented() 计数
     bool   screenHasVisibleDirectTile() const;
     bool   tileRowsCoverViewport() const;
     void   updateTileCoverageState();

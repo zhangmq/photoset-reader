@@ -14,8 +14,11 @@
 #include <QImageReader>
 #include <QMutex>
 #include <QSemaphore>
+#include <QThreadPool>
+#include <QRunnable>
 
 #include <array>
+#include <memory>
 #include <QPair>
 #include <QVector>
 
@@ -29,7 +32,7 @@ namespace {
 struct ArchiveSlot {
     QString            path;
     QString            password;     // ★ 缓存键的一部分：不同密码的句柄不能混用
-    ArchiveSource      src;
+    std::shared_ptr<ArchiveSource> src;
     QHash<QString, int> index;      // 条目名 → 下标（开一次建一次）
 };
 //   ★ 两个槽：读线程在卷边界经常先读下一卷、再回到当前卷；只留 1 个槽会把
@@ -38,6 +41,19 @@ constexpr int kArchiveSlots = 2;
 thread_local std::array<ArchiveSlot, kArchiveSlots> t_archives;
 thread_local int t_archiveVictim = 0;
 thread_local bool t_lastOpenNeedsPassword = false;
+
+//   ★★ 伪随机 wrapper 的后台预开：下一卷在后台线程 open，读线程到边界直接用
+//     已打开的 ArchiveSource（solid RAR 的抽出仍由它内部的按需后台线程做）。
+struct PreparedArchive {
+    std::shared_ptr<ArchiveSource> src;
+    QHash<QString, int> index;
+    qint64 fileSize = -1;
+    qint64 mtimeMs = -1;
+};
+QMutex g_preparedMutex;
+QHash<QString, PreparedArchive> g_prepared;
+QSet<QString> g_warming;
+constexpr int kPreparedMax = 2;
 
 struct CachedListing {
     QStringList names;
@@ -92,7 +108,7 @@ ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QS
     auto cit = t_listings.find(key);
     ArchiveSlot *slot = nullptr;
     for (ArchiveSlot &s : t_archives) {
-        if (s.path == path && s.password == password && s.src.isOpen()) {
+        if (s.path == path && s.password == password && s.src && s.src->isOpen()) {
             //   ★★ 已打开的句柄必须**直接复用**：solid RAR 的顺序游标/解码缓存
             //     都挂在这个 ArchiveSource 上；每读一页重开 = 游标和缓存全丢，
             //     会从该卷开头重复解码（用户 2026-12-23 报“解码很慢”的根因）。
@@ -104,9 +120,52 @@ ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QS
             break;
         }
     }
+
+    //   ★ 后台预开好的下一卷：直接拿来用，读线程不做 open。
+    {
+        std::shared_ptr<ArchiveSource> preparedSrc;
+        QHash<QString, int> preparedIndex;
+        {
+            QMutexLocker gl(&g_preparedMutex);
+            auto pit = g_prepared.find(key);
+            if (pit != g_prepared.end()) {
+                if (pit->src && pit->src->isOpen()
+                    && pit->fileSize == fp.first && pit->mtimeMs == fp.second) {
+                    preparedSrc = pit->src;
+                    preparedIndex = pit->index;
+                } else {
+                    g_prepared.erase(pit);
+                }
+            }
+        }
+        if (preparedSrc) {
+            if (!slot) {
+                for (ArchiveSlot &s : t_archives) {
+                    if (!s.src || !s.src->isOpen()) {
+                        slot = &s;
+                        break;
+                    }
+                }
+            }
+            if (!slot) {
+                t_archiveVictim = (t_archiveVictim + 1) % kArchiveSlots;
+                slot = &t_archives[t_archiveVictim];
+            }
+            if (slot->src && slot->src != preparedSrc)
+                slot->src->close();
+            slot->path = path;
+            slot->password = password;
+            slot->src = std::move(preparedSrc);
+            slot->index = std::move(preparedIndex);
+            t_lastOpenNeedsPassword = false;
+            rememberListing(path, password, *slot->src);
+            return slot;
+        }
+    }
+
     if (!slot) {
         for (ArchiveSlot &s : t_archives) {
-            if (!s.src.isOpen()) {
+            if (!s.src || !s.src->isOpen()) {
                 slot = &s;
                 break;
             }
@@ -123,14 +182,16 @@ ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QS
         slot->index.clear();
         slot->path.clear();
         slot->password.clear();
-        if (slot->src.adoptListing(path, password, cit->names, cit->sizes,
-                                   cit->archiveOrder, cit->format, cit->encrypted,
-                                   cit->solid)) {
+        if (slot->src) slot->src->close();
+        slot->src = std::make_shared<ArchiveSource>();
+        if (slot->src->adoptListing(path, password, cit->names, cit->sizes,
+                                    cit->archiveOrder, cit->format, cit->encrypted,
+                                    cit->solid)) {
             slot->path = path;
             slot->password = password;
-            for (int i = 0; i < slot->src.count(); ++i)
-                slot->index.insert(slot->src.nameAt(i), i);
-            slot->src.enableDecodedCache(archiveCacheDir, true);
+            for (int i = 0; i < slot->src->count(); ++i)
+                slot->index.insert(slot->src->nameAt(i), i);
+            slot->src->enableDecodedCache(archiveCacheDir, true);
             t_lastOpenNeedsPassword = false;
             return slot;
         }
@@ -139,23 +200,80 @@ ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QS
         t_listings.erase(cit);
     }
 
-    slot->src.close();
+    if (slot->src) slot->src->close();
+    slot->src = std::make_shared<ArchiveSource>();
     slot->index.clear();
     slot->path.clear();
     slot->password.clear();
     t_lastOpenNeedsPassword = false;
     // ★ 必须列出**全部**条目：解码一条嵌套条目时要逐层下钻（只列图片会看不到内层容器）
-    if (!slot->src.open(path, password, ArchiveSource::Entries::All)) {
-        t_lastOpenNeedsPassword = slot->src.needsPassword();
+    if (!slot->src->open(path, password, ArchiveSource::Entries::All)) {
+        t_lastOpenNeedsPassword = slot->src->needsPassword();
         return nullptr;
     }
     slot->path = path;
     slot->password = password;
-    for (int i = 0; i < slot->src.count(); ++i)
-        slot->index.insert(slot->src.nameAt(i), i);
-    slot->src.enableDecodedCache(archiveCacheDir, true);
-    rememberListing(path, password, slot->src);
+    for (int i = 0; i < slot->src->count(); ++i)
+        slot->index.insert(slot->src->nameAt(i), i);
+    slot->src->enableDecodedCache(archiveCacheDir, true);
+    rememberListing(path, password, *slot->src);
     return slot;
+}
+
+class PrewarmTask : public QRunnable
+{
+public:
+    explicit PrewarmTask(std::function<void()> fn) : m_fn(std::move(fn)) {}
+    void run() override { m_fn(); }
+
+private:
+    std::function<void()> m_fn;
+};
+
+void prewarmArchiveImpl(const Location &loc)
+{
+    //   目前只预开“盘上容器的一级成员”；内层包仍走原有单槽物化路径。
+    if (loc.members.size() != 1 || !ArchiveSource::isArchive(loc.diskPath))
+        return;
+    const QString path = loc.diskPath;
+    const QString password = loc.passwords.value(0);
+    const QString key = listingKey(path, password);
+    const auto fp = fileFingerprint(path);
+    {
+        QMutexLocker gl(&g_preparedMutex);
+        auto pit = g_prepared.find(key);
+        if (pit != g_prepared.end()) {
+            if (pit->src && pit->src->isOpen()
+                && pit->fileSize == fp.first && pit->mtimeMs == fp.second)
+                return;
+            g_prepared.erase(pit);
+        }
+        if (g_warming.contains(key)) return;
+        g_warming.insert(key);
+    }
+
+    const QString cacheDir = loc.archiveCacheDir;
+    QThreadPool::globalInstance()->start(new PrewarmTask(
+        [key, path, password, cacheDir, fp] {
+            auto src = std::make_shared<ArchiveSource>();
+            const bool opened = src->open(path, password, ArchiveSource::Entries::All);
+            if (opened && !src->needsPassword()) {
+                src->enableDecodedCache(cacheDir, true);
+                QHash<QString, int> index;
+                for (int i = 0; i < src->count(); ++i)
+                    index.insert(src->nameAt(i), i);
+                QMutexLocker gl(&g_preparedMutex);
+                auto pit = g_prepared.find(key);
+                if (pit != g_prepared.end()) g_prepared.erase(pit);
+                while (g_prepared.size() >= kPreparedMax) {
+                    auto ev = g_prepared.begin();
+                    g_prepared.erase(ev);
+                }
+                g_prepared.insert(key, PreparedArchive{src, index, fp.first, fp.second});
+            }
+            QMutexLocker gl(&g_preparedMutex);
+            g_warming.remove(key);
+        }));
 }
 
 int indexOfName(ArchiveSource *a, const QString &name)
@@ -228,7 +346,7 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
             if (failedLevel && t_lastOpenNeedsPassword) *failedLevel = 0;
             return {};
         }
-        ArchiveSource *outer = &slot->src;
+        ArchiveSource *outer = slot->src.get();
         if (failedLevel && outer->needsPassword()) *failedLevel = 0;
         const int idx = slot->index.value(leaf, -1);
         if (idx < 0) return {};
@@ -267,7 +385,7 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
         if (failedLevel && t_lastOpenNeedsPassword) *failedLevel = 0;
         return {};
     }
-    ArchiveSource *outer = &slot->src;
+    ArchiveSource *outer = slot->src.get();
     QByteArray cur;
     {
         const int idx = slot->index.value(containerChain.first(), -1);
@@ -631,6 +749,11 @@ void releaseInnerSlot()
     g_inner.src.close();
     g_inner.chain.clear();
     g_inner.diskPath.clear();
+}
+
+void prewarmArchive(const Location &loc)
+{
+    prewarmArchiveImpl(loc);
 }
 
 }  // namespace imageread
