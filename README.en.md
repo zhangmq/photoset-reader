@@ -33,7 +33,7 @@ to software rendering automatically when no usable GPU is available.
   Under software rendering the app always uses Smooth (Qt) and disables the other choices.
 - **Downsample on load** (Settings → Image, on by default): the first paint decodes only as large
   as the screen needs (JPEG uses DCT 1/2–1/8), which makes loading faster and prefetching lighter;
-  once prefetch is idle the current screen is upgraded to the original (geometry and the zoom
+  when not playing and prefetch is idle the current screen is upgraded to the original (geometry and the zoom
   percentage always follow the source image). Images whose full decode would not fit are
   force-downsampled even with the setting off (formats without scaled decoding stay full).
 - **Tile rendering** (Settings → Image, off by default): page and webtoon views upload/draw in tiles
@@ -49,9 +49,11 @@ to software rendering automatically when no usable GPU is available.
   in the AppImage; the dynamically linked build uses the system `qt6-svg`); the gdk-pixbuf librsvg
   loader is an extra fallback when available.
 - **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT. Solid RAR archives (including encrypted
-  ones) are decoded sequentially and the sequence's entries are cached on disk; solid 7z is still
-  unsupported. Nested archives are supported one level deep. ZIP (ZipCrypto / AES-256) and RAR
-  passwords are supported.
+  ones) are extracted sequentially by a background thread on demand and cached on disk (the read
+  thread only reads that cache; the next volume is opened in the background ahead of time); the
+  default cache is `~/.cache/photoset-reader/archive-cache` and can be changed in Settings → System.
+  Solid 7z is still unsupported. Nested archives are supported one level deep. ZIP (ZipCrypto /
+  AES-256) and RAR passwords are supported.
 - **Settings**: edits go through a **draft** — only “OK” applies them and writes the file, “Discard”
   writes nothing, and “Restore defaults” only resets the form.
 - **Log level**: Settings → System → Log level (default `warning`), or `--log-level` for one run.

@@ -24,7 +24,7 @@
 - **图像缩放算法**：Nearest、Smooth (Qt)、Bicubic、Lanczos 2、Lanczos 3（GPU shader 实现）。
   软件渲染降级时固定使用 Smooth (Qt)，设置里其它算法会被禁用。
 - **载入时降采样**（设置 → 图像，默认开）：首屏先按屏幕需要的尺寸解码（JPEG 走 DCT 1/2–1/8），
-  载入更快、预取更省内存；预取空闲后自动把当前屏补成原图（几何/缩放百分比始终按源图）。
+  载入更快、预取更省内存；未在播放且预取空闲后自动把当前屏补成原图（几何/缩放百分比始终按源图）。
   整解放不下的超大图即使关掉也会强制降采样（不支持缩比解码的格式仍完整解码）。
 - **分块渲染**（设置 → 图像，默认关）：页模式与条漫按 tile 上传/绘制（单块源纹理 ≤1024），
   避免单张 GPU 纹理超限；长边 ≥3840 的大图优先走 DirectTile 顺序流 + 临时行存储，失败时
@@ -35,7 +35,9 @@
   等；Windows 上还有 WIC 覆盖的 RAW/HEIF 等（取决于系统装的编解码器）。
   SVG 由 QtSvg 提供（AppImage 已内置；动态版用系统的 `qt6-svg`）；系统另装 librsvg 时
   gdk-pixbuf 那条路也会兜底。
-- **压缩文件支持**：ZIP/CBZ、RAR/CBR、7Z/CB7、TAR/CBT。solid RAR（含加密）会按顺序解出序列内条目并写入磁盘缓存；solid 7z 仍不支持。内层包只支持一层。
+- **压缩文件支持**：ZIP/CBZ、RAR/CBR、7Z/CB7、TAR/CBT。solid RAR（含加密）由后台线程按需
+  顺序解出序列内条目并写入磁盘缓存（读线程只读缓存；下一卷提前在后台打开）；默认缓存在
+  `~/.cache/photoset-reader/archive-cache`，可在设置 → 系统修改。solid 7z 仍不支持；内层包只支持一层。
   ZIP（ZipCrypto / AES-256）与 RAR 支持输入密码。
 - **设置**：修改走**草稿**——只有按「确定」才应用并落盘，「放弃修改」什么都不写；
   「恢复默认」只重置表单。
@@ -74,7 +76,7 @@ gh run list --workflow linux.yml --limit 3            # 找最新的 run
 gh run download <run-id> -n photoset-reader-linux-x64 # 安装树（约 2.4 MB）
 ```
 
-- `linux.yml` 的 `build`：每次 push / PR 都跑（Arch 容器 + 9 个 `add_test` + `[cap]` 体检 + 安装树）。
+- `linux.yml` 的 `build`：每次 push / PR 都跑（Arch 容器 + 10 个 `add_test` + `[cap]` 体检 + 安装树）。
 - `linux.yml` 的 `appimage`（静态 Qt 便携包）**只在 tag 或手动 dispatch 时跑**：
   `gh workflow run linux.yml` ⇒ 一次出齐安装树 + AppImage。
 - `windows.yml` 同样只在 tag / 手动 dispatch 时跑：`gh workflow run windows.yml`。
