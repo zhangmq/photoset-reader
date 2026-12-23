@@ -2,6 +2,7 @@
 
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 // ══ 目录读取器（**唯一实现**：图集库扫描器 与 查看序列 共用）═════════════
@@ -38,6 +39,8 @@ struct DirBatch {
     QString dirPath;               // 这一层的绝对路径
     int     level = 0;             // 层数（root = 0）
     QVector<DirEntry> entries;     // ★ **一条名次序**：图片 / 压缩包 / 子目录 同序
+    //   因深度上限整棵未进入的目录（绝对路径；只在 readDir 填；供扫描结束提示）。
+    QStringList skippedDirs;
 };
 
 class DirWalker

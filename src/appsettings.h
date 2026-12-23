@@ -142,6 +142,17 @@ struct AppSettings
     //     开着时按「翻页速度 × 单张耗时」自动算（`prefetchdepth.h` / slideshow-cache §15）。
     //     旧的数字键 `prefetchWindow`(0–8) 只作为**迁移来源**读一次（>0 ⇒ 开）。
     bool prefetch() const { return m_prefetch; }
+    //   ★ 载入时按屏幕降采样（设置项）：解码输出按当前显示倍率取 2⁻ᵏ 档
+    //     （1/2、1/4、1/8），只看视口显示倍率，不看内存预算。默认开；
+    //     关掉 = 普通图整解。大图路由走 DirectTile 时不经过这里（不受开关影响）。
+    bool downsampleOnLoad() const { return m_downsampleOnLoad; }
+    //   ★ 分块渲染（页模式 2D tile + 条漫整列宽水平条带），默认关。
+    //     同时也是 DirectTile 大图顺序流的前提：开启后源图最长边达到阈值（4K）
+    //     走后台顺序解码 + 临时源，不依赖 P1 预览；关掉时仍走普通整解/降采样。
+    bool tileRender() const { return m_tileRender; }
+    //   ★ 分块到达即显示的开关：中间结果（源行/tile）到达即逐次显示；关 = 等最终图
+    //     （不展示中间态）。
+    bool revealTilesAsTheyArrive() const { return m_revealTilesAsTheyArrive; }
     //   诊断（用户 2026-12-09）：保留日志文件 + 崩溃文件（本地、默认关）。
     //   开了以后每次启动在 <AppLocalData>/logs 留一份 debug 日志（只留最近 5 个），
     //   崩溃时同目录写 crash-*.log（含 backtrace）。不上传、不联网。
@@ -152,6 +163,9 @@ struct AppSettings
     int  innerArchiveMaxMb() const { return m_innerArchiveMaxMb; }   // 默认 512，范围 64–8192
     //   ★ 2026-10-31：收藏夹路径（空 = 默认 `<配置目录>/favorites`；用户可改成任意目录，含外部盘）
     QString favoritesDir() const { return m_favoritesDir; }
+    //   顺序包（solid RAR）的解码缓存目录（空 = 默认 CacheLocation/archive-cache；不默认 /tmp）。
+    QString archiveCacheDir() const { return m_archiveCacheDir; }
+    QString effectiveArchiveCacheDir() const;
 
     // 界面语言：**空串 = 跟随系统**；否则是语言代码（`zh_CN` / `en` …）。
     //   ★ 与 vsr-player 同口径（那边叫 `lang`，空 = 系统 locale）：**新增语言 = 加一份 .ts**，
@@ -170,8 +184,12 @@ struct AppSettings
     void setLogLevel(const QString &v) { m_logLevel = v; m_dirty = true; }
     void setRecurseDepth(int v) { m_recurseDepth = qBound(1, v, 64); m_dirty = true; }
     void setPrefetch(bool on) { m_prefetch = on; m_dirty = true; }
+    void setDownsampleOnLoad(bool on) { m_downsampleOnLoad = on; m_dirty = true; }
+    void setTileRender(bool on) { m_tileRender = on; m_dirty = true; }
+    void setRevealTilesAsTheyArrive(bool on) { m_revealTilesAsTheyArrive = on; m_dirty = true; }
     void setInnerArchiveMaxMb(int v) { m_innerArchiveMaxMb = qBound(64, v, 8192); m_dirty = true; }
     void setFavoritesDir(const QString &v) { m_favoritesDir = v; m_dirty = true; }
+    void setArchiveCacheDir(const QString &v) { m_archiveCacheDir = v; m_dirty = true; }
     void setLanguage(const QString &v) { m_language = v; m_dirty = true; }
 
     QString filePath() const;
@@ -191,9 +209,13 @@ private:
     //   ★ 默认**开**（用户 2026-12-09）：开着时手翻只多备下一张（≈ 旧默认档 1），
     //     连播时自动顶到核数 —— 不需要用户知道该填几。
     bool m_prefetch = true;
+    bool m_downsampleOnLoad = true;
+    bool m_tileRender = false;
+    bool m_revealTilesAsTheyArrive = false;
     bool m_diagnostics = false;
     int  m_innerArchiveMaxMb = 512;     // ★ v7：内层压缩包上限（MB），范围 64–8192
     QString m_favoritesDir;             // 收藏夹路径（空 = 默认 `<配置目录>/favorites`）
+    QString m_archiveCacheDir;          // 顺序包解码缓存目录（空 = 默认 CacheLocation/archive-cache）
     QString m_language;                 // 界面语言代码（空 = 跟随系统）
     bool m_dirty = false;               // unsaved changes (only saveNow() clears it)
 };

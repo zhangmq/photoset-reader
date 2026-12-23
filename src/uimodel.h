@@ -37,6 +37,9 @@
 #include <QFutureWatcher>
 #include <QThreadPool>
 #include <QHash>
+#include <QPair>
+#include <QVector>
+#include <QVariantList>
 #include <memory>
 
 #include "previewprovider.h"
@@ -74,6 +77,10 @@ public:
     //   **一律瞬时提示 + 日志，不写入磁盘**。
     Q_PROPERTY(QString notification READ notification NOTIFY notificationChanged)
     Q_PROPERTY(int notificationSeq READ notificationSeq NOTIFY notificationChanged)
+    //   扫描因应用限制跳过的目录/容器入口：驻留提示，直到用户关闭 / 换来源 / 重新扫描。
+    Q_PROPERTY(QVariantList scanSkips READ scanSkips NOTIFY scanSkipsChanged)
+    Q_PROPERTY(bool scanSkipsVisible READ scanSkipsVisible NOTIFY scanSkipsChanged)
+    Q_INVOKABLE void dismissScanSkips();
 
     // ── ★★ 收藏夹 / 进度文件（设计 20）──────────────────────────────────
     //   · 收藏夹 = 一个目录（设置里可改，允许外部路径），里面每个 `.prsave` = 一条进度记录；
@@ -128,11 +135,17 @@ public:
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY logLevelChanged)
     Q_PROPERTY(int  recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY recurseDepthChanged)
     Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY prefetchChanged)
+    Q_PROPERTY(bool downsampleOnLoad READ downsampleOnLoad WRITE setDownsampleOnLoad NOTIFY downsampleOnLoadChanged)
+    Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY tileRenderChanged)
+    Q_PROPERTY(bool revealTilesAsTheyArrive READ revealTilesAsTheyArrive
+               WRITE setRevealTilesAsTheyArrive NOTIFY revealTilesAsTheyArriveChanged)
     //   诊断（2026-12-09）：保留日志文件 + 崩溃文件；**下次启动**才开日志（启动早期就要决定）
     Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY diagnosticsChanged)
     //   内层压缩包上限（MB）：超过上限的内层压缩包不展开（判定在解压前）
     Q_PROPERTY(int  innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb
                                        NOTIFY innerArchiveMaxMbChanged)
+    Q_PROPERTY(QString effectiveArchiveCacheDir READ effectiveArchiveCacheDir
+                                               NOTIFY archiveCacheDirChanged)
     //   图像（缩放）——唯一选项 = 算法（nearest | smooth | bilinear | bicubic | lanczos2 | lanczos3）
     Q_PROPERTY(QString scaleAlgorithm READ scaleAlgorithm WRITE setScaleAlgorithm
                                        NOTIFY scaleAlgorithmChanged)
@@ -305,11 +318,22 @@ public:
     bool diagnostics() const;
     bool prefetch() const;
     void setPrefetch(bool on);
+    bool downsampleOnLoad() const;
+    void setDownsampleOnLoad(bool on);
+    bool tileRender() const;
+    void setTileRender(bool on);
+    bool revealTilesAsTheyArrive() const;
+    void setRevealTilesAsTheyArrive(bool on);
     void setDiagnostics(bool on);
     //   设置页那个「打开」按钮：在文件管理器里打开诊断目录（本地动作，失败只提示）
     Q_INVOKABLE void openDiagnosticsFolder();
     int  innerArchiveMaxMb() const;
     void setInnerArchiveMaxMb(int v);
+    QString effectiveArchiveCacheDir() const;
+    void setArchiveCacheDir(const QString &dir);
+    Q_INVOKABLE void chooseArchiveCacheDirForDraft();
+    QVariantList scanSkips() const { return m_scanSkips; }
+    bool scanSkipsVisible() const { return m_scanSkipsVisible; }
     QString scaleAlgorithm() const;
     void setScaleAlgorithm(const QString &v);
     bool softwareBackend() const { return m_softwareBackend; }
@@ -327,6 +351,7 @@ Q_SIGNALS:
     void scanIncompleteChanged();
     void progressReadOnlyChanged();
     void notificationChanged();        // ★ 瞬时提示（浮层）
+    void scanSkipsChanged();
     void fitModeChanged();
     void webtoonSpeedPxChanged();
     void defaultLayoutChanged();
@@ -340,8 +365,12 @@ Q_SIGNALS:
     void logLevelChanged();
     void recurseDepthChanged();
     void prefetchChanged();
+    void downsampleOnLoadChanged();
+    void tileRenderChanged();
+    void revealTilesAsTheyArriveChanged();
     void diagnosticsChanged();
     void innerArchiveMaxMbChanged();
+    void archiveCacheDirChanged();
     void scaleAlgorithmChanged();
     void softwareBackendChanged();
     void passwordPromptChanged();
@@ -387,7 +416,10 @@ private:
     //   弹框里的"哪个文件"：容器路径 → **相对来源**的显示文本（见 .cpp）
     QString passwordPromptLabel(const QString &key) const;
     //   `onPasswordRequired()` 延迟复核通过后的真正弹框动作
-    void askPasswordNow(int item, int level);
+    void askPasswordNow(quint64 requestId, bool retry);
+    //   解码期可能有多个容器同时缺密码：按作用域排队，一个弹框关闭后继续下一个。
+    void schedulePasswordQueue();
+    void processPasswordQueue();
 
     // ── ★ 自动保存（用户 2026-11-01）────────────────────────────────────────
     //   只有"当前来源**已经关联**某个进度文件"时才写（打开进度文件 / 刚保存过）；
@@ -420,14 +452,14 @@ private:
     // ★★ 运行期设置的**唯一实例**（没有单例、没有第二个副本）
     AppSettings m_settings;
     // ── 加密压缩包：弹框**瞬态**（密码表住在 `Sequence` 里 —— 密码随来源）────────
-    int                     m_pendingPasswordItem = -1;   // 解码期：等密码的条目（-1 = 扫描期）
-    void onPasswordRequired(int item, int level);         // 解码期检测（设计 22 §5.3）
+    quint64                 m_pendingPasswordRequestId = 0;  // 解码期挑战 id（0 = 扫描期）
+    bool                    m_pendingPasswordDecode = false;
+    void onPasswordRequired(quint64 requestId, bool retry);  // 解码期挑战
     QString                 m_pendingPasswordKey;   // 正在等密码的容器（空 = 没在等）
     //   ★ 弹框**延迟一拍**再决定（打开进度文件时会有"先落到 0 再跳到链位置"的瞬态）：
     //     到点再看"这一屏是不是真的还空着"，空着才弹 —— 否则会为瞬态画面连弹好几个卷。
     int                     m_passwordAskToken = 0;
-    int                     m_passwordAskItem = -1;
-    int                     m_passwordAskLevel = 0;
+    QVector<QPair<quint64, bool>> m_passwordChallengeQueue;
     //   ★ 这个框是**哪条序列**问的：会话序列（扫描 / 解码）或后台「重新扫描」那条
     //     （两条同时存在时，提交密码要写回"问的人"，见设计 22 §5.1）
     Sequence               *m_passwordOwner = nullptr;
@@ -451,6 +483,9 @@ private:
 
     QString m_notification;             // 最近的瞬时提示文案（空 = 没有）
     int     m_notificationSeq = 0;      // 每次 +1 ⇒ 同文案也能重新触发动画
+    QVariantList m_scanSkips;
+    bool m_scanSkipsVisible = false;
+    bool m_scanSkipsCollected = false;
 
     // 收藏 / 扫描状态（派生值，只在这里缓存"上次 emit 的值"）
     bool m_sourceFavorited = false;

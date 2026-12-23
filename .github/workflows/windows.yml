@@ -260,9 +260,9 @@ jobs:
           #     否则进程起不来：exit code -1073741515 = 0xC0000135 STATUS_DLL_NOT_FOUND
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:GITHUB_WORKSPACE\unrar-prefix\lib;C:\Qt\$env:QT_VERSION\msvc2022_64\bin;$env:PATH"
           $failed = @()
-          #   ★ 四个套件都要跑：`ib-test-viewer` 是最大的那套（悬停预览 / 幻灯片 / 设置，
+          #   ★ 这些套件都要跑：`ib-test-viewer` 是最大的那套（悬停预览 / 幻灯片 / 设置，
           #     41 项），以前漏在这里 ⇒ CI 绿了但那段逻辑没验过（2026-11-06 补上）。
-          foreach ($t in "ib-test-scan", "ib-test-progress", "ib-test-meta", "ib-test-viewer", "ib-test-decode") {
+          foreach ($t in "ib-test-scan", "ib-test-progress", "ib-test-meta", "ib-test-viewer", "ib-test-decode", "ib-test-pipeline") {
             Write-Host "== $t =="
             $p = Start-Process -FilePath ".\build\$t.exe" -PassThru -NoNewWindow `
                  -RedirectStandardOutput "$t.out" -RedirectStandardError "$t.err"

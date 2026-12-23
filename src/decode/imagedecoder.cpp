@@ -26,4 +26,29 @@ QImage Provider::thumbnail(const Source &src, const QSize &target)
     return full.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
+//   ★ 默认显示解码 = **不支持**。返回空不是错误：`Capabilities` 会退回整解链。
+//     理由（2026-12-12）：整解 + 缩放既不省内存、又多一遍全图缩放，只在日志里假装
+//     "降采样生效了"；没有原生缩比能力的 provider（WIC / gdk / 外部程序）不如老实说不。
+QImage Provider::decodeScaled(const Source &src, int page, const QSize &target,
+                              QSize *originalSize, QString *why)
+{
+    Q_UNUSED(src);
+    Q_UNUSED(page);
+    Q_UNUSED(target);
+    Q_UNUSED(originalSize);
+    Q_UNUSED(why);
+    return {};
+}
+
+bool Provider::decodeStream(const Source &src, int page, const QSize &expectedSize,
+                            const StreamSink &sink, QString *why)
+{
+    Q_UNUSED(src);
+    Q_UNUSED(page);
+    Q_UNUSED(expectedSize);
+    Q_UNUSED(sink);
+    if (why) *why = QStringLiteral("sequential stream unsupported");
+    return false;
+}
+
 }  // namespace decode

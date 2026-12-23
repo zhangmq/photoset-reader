@@ -8,7 +8,7 @@
 
 | 形态 | 组件 | 说明 |
 |---|---|---|
-| **动态链接** | libarchive / libexif / libheif / libunrar / liblzma / zlib | 运行时用系统或发行版提供的 `.so` / `.dll`，对应 LGPL §4(d)(1)「共享库机制」 |
+| **动态链接** | libarchive / libexif / libheif / libunrar / liblzma / zlib / libjpeg-turbo / libpng | 运行时用系统或发行版提供的 `.so` / `.dll`；libjpeg-turbo / libpng 在 DirectTile 顺序流中按需 `dlopen`，对应 LGPL §4(d)(1)「共享库机制」 |
 | **静态链接** | **Qt 6.12.0**（Core / Gui / Quick / Qml / Widgets） | 仅 AppImage：由 `build-static/` 的产物打成，Qt 静态编入（单文件约 64 MB，`ldd` 里没有 `libQt6`）⇒ 对应 LGPL §4(d)(0)，义务见「静态链接的 Qt」一节 |
 
 ## 一览
@@ -22,12 +22,14 @@
 | **libunrar** | RAR/CBR 读取 | 动态 | UnRAR 许可（非 OSI，见下） | 有限制但非 copyleft |
 | **liblzma**（xz） | 7z 压缩头解压 | 动态 | public domain / LGPL 部分 | 宽松 |
 | **zlib** | PNG `iCCP` 解压 | 动态 | Zlib | 宽松 |
+| **libjpeg-turbo** | DirectTile 顺序流 JPEG 逐行解码 | 运行期 dlopen | IJG / BSD-3-Clause，全文见 [`LICENSES/libjpeg-turbo-LICENSE.md`](LICENSES/libjpeg-turbo-LICENSE.md) 与 [`README.ijg`](LICENSES/libjpeg-turbo-README.ijg) | 宽松 |
+| **libpng** | DirectTile 顺序流 PNG 逐行解码 | 运行期 dlopen | PNG License v2，全文见 [`LICENSES/libpng-LICENSE.txt`](LICENSES/libpng-LICENSE.txt) | 宽松 |
 | **Material Design Icons 字体** | 界面图标 | 编进资源 | Apache-2.0（见 `src/assets/fonts/MDI-LICENSE.txt`） | 宽松 |
 
 **没有 GPL / AGPL 组件。** Qt 按 **LGPL-3.0** 使用（随包的 `GPL-3.0-only.txt` 是 LGPL §4(b) 要求
 一并附上的全文，不代表用到 GPL 代码）。唯一带 `GPL` 字样的 `libstdc++` / `libgcc_s` 是 GCC 运行时例外版。
 
-> 这里只列**我们直接链接**的组件。Qt Quick 自己还会带入 OpenGL（`libglvnd`）、
+> 这里只列**我们直接使用（链接或运行期 dlopen）**的组件。Qt Quick 自己还会带入 OpenGL（`libglvnd`）、
 > Network、DBus 等模块；libarchive 会带入 curl / OpenSSL 一类的传递依赖。
 > 它们随发行版的打包方式不同，不改变上面的许可结论。
 

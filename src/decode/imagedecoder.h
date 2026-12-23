@@ -6,6 +6,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
+
 // ══ 解码能力的统一接口（设计 `docs/design/decode-capability.md`）══════════════
 //   ★★ **本目录的文件里不出现任何格式名**。「谁能解什么」全部由 provider 在
 //      `probe()` 里**运行时问出来**：Qt 插件列表 / 系统编解码器枚举 / 外部程序探测。
@@ -46,6 +48,16 @@ struct Result {
 class Provider
 {
 public:
+    //   ★ 顺序整图流（2026-12-17，超大图 P2）：**不是区域解码**。
+    //     只对能真正逐行输出的格式实现（目前基线 JPEG / 非隔行 PNG）；
+    //     渐进 JPEG、带 EXIF 方向、带 ICC（需要色彩变换）等一律返回 false，
+    //     由调用方回退到现有整解/降采样路径。`expectedSize` 是**显示坐标系**
+    //     的完整尺寸（调用方已从 querySize/序列拿到）；provider 必须核对头部尺寸。
+    //     sink 收到的是一整条全宽 RGBA8888（straight alpha）band：y = 顶行，
+    //     band 只在回调期间有效；回调返回 false = 调用方要求停止。provider 在调用
+    //     sink 之前必须已确认几何/格式/内存可承受，不能把整图读入再假装流式。
+    using StreamSink = std::function<bool(int y, int rows, const QImage &band)>;
+
     virtual ~Provider() = default;
 
     virtual QString     name() const = 0;               // 稳定 id（进缓存键）
@@ -70,6 +82,21 @@ public:
     //   ★ 缩略图逻辑永远在这边（谁要多大 / 什么时候要 / 缓存键都是我们的）；
     //     provider 只是被允许"顺便少花点力气"（如 JPEG 的 DCT 缩放）。
     virtual QImage thumbnail(const Source &src, const QSize &target);
+
+    //   ★ 按目标尺寸做**显示解码**（2026-12-12）：`target` 是**显示坐标系**（EXIF 旋转
+    //     之后的宽高，与 `Sequence::Item::size` 同口径），不是原始文件坐标系。
+    //     **默认实现 = 不支持（返回空）**：绝不为了满足 target 先整解再缩 —— 那样既省不了
+    //     内存，还多一遍全图缩放。没有原生缩比能力的 provider 直接返回空，由
+    //     `Capabilities` 退回**整解链**（结果正确，只是没省内存）。
+    //     `originalSize`（可选输出）= 缩放前的**显示尺寸**，`Result::originalSize` 用它。
+    //   ★ 谁覆盖它，谁负责"真的少分配"：目前只有 Qt（`QImageReader::setScaledSize` +
+    //     handler 支持 `ScaledSize`；JPEG 会走 libjpeg 的 DCT 缩放）。
+    virtual QImage decodeScaled(const Source &src, int page, const QSize &target,
+                                QSize *originalSize, QString *why);
+
+    //   ★ 顺序整图流：见上。默认不支持；不返回半张图。
+    virtual bool decodeStream(const Source &src, int page, const QSize &expectedSize,
+                              const StreamSink &sink, QString *why);
 };
 
 }  // namespace decode

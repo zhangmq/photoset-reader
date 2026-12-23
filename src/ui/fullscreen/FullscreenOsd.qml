@@ -44,6 +44,11 @@ Item {
             shownKey = ""
             return
         }
+        //   ★ 页模式要等当前屏真正上屏（`framePresented()` 回执）后再读 OSD；
+        //     否则在 245 这类解码/渲染慢的机器上会先看到新页的 OSD、图还是旧的。
+        //     条漫没有"一屏"的呈现回执，直接读当前窗口顶部条目。
+        if (!ui.viewer.screenPresented())
+            return
         //   ★ **内容没变就不重建**（2026-12-08 卡顿调查）：每次 `imageAChanged` /
         //     预取完成都会来一次刷新，而 OSD 的行**只跟位置/版面/总数**有关，与解码无关。
         //     以前每次都整棵树重建（Repeater 全毁全建 + 描边文字重新栅格化）⇒ 条漫里
@@ -78,6 +83,7 @@ Item {
         //   ★ 带上 `osdRevision`（2026-12-09）：OSD 的详细数据是**工作线程**读的，
         //     读完（或"快翻/慢下来"状态变了）它 +1 ⇒ 这里比一下就知道该重建。
         return ui.viewer.cursor + "/" + ui.viewer.keyCount + "/" + ui.viewer.doublePage
+               + "/" + ui.viewer.webtoon
                + "/" + ui.viewer.count + "/" + ui.viewer.osdRevision + "/" + Qt.locale().name
     }
 
@@ -117,8 +123,16 @@ Item {
         function onImageAChanged() { root.schedule() }
         function onImageBChanged() { root.schedule() }
         //   ★ 换版面：`cursor` 常常不变（同一页还是那一页），但一屏的位置数变了 ⇒ 也要重读。
-        //     这一条**不看画面有没有备好**——OSD 是"我在哪一屏"的信息，不该等到解码完才更新。
-        function onDoublePageChanged() { root.refresh() }
+        //     换版面也要等新屏真正上屏后再读，避免 OSD 先切、图后到。
+        function onDoublePageChanged() { root.schedule() }
+        //   ★ 页模式双幅 ↔ 条漫切换：`cursor`/`keyCount`/`doublePage` 都可能不变，
+        //     只有 `webtoon` 变；不监听就会一直显示旧的两列。
+        function onWebtoonChanged() { root.schedule() }
+        //   新屏的呈现回执到了（`presentationPending` 由真变假）⇒ 现在才刷新 OSD。
+        function onPresentationPendingChanged() {
+            if (!ui.viewer.presentationPending)
+                root.refresh()
+        }
         //   详细数据到了 ⇒ 立刻补上（不等 200 ms 兜底轮询）
         function onOsdDetailReady() { root.shownKey = ""; root.refresh() }
     }

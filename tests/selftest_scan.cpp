@@ -79,6 +79,25 @@ static bool writeTarWithSymlink(const QString &path)
     return true;
 }
 
+static bool writeTarTwoImages(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    char h[512];
+    const QByteArray a = "AAAA";
+    const QByteArray b = "BBBB";
+    tarHeader(h, "a.png", '0', a.size());
+    f.write(h, 512);
+    f.write(a);
+    f.write(QByteArray(512 - a.size(), '\0'));
+    tarHeader(h, "b.png", '0', b.size());
+    f.write(h, 512);
+    f.write(b);
+    f.write(QByteArray(512 - b.size(), '\0'));
+    f.write(QByteArray(1024, '\0'));
+    return true;
+}
+
 static int runScanSelfTest()
 {
     QTemporaryDir tmp;
@@ -222,6 +241,13 @@ static int runScanSelfTest()
               QStringLiteral("① recurseDepth=5 内的目录照常进去"));
         check(!ks.contains(QStringLiteral("deep/l1/l2/l3/l4/l5/tooDeep.png")),
               QStringLiteral("① 超过 recurseDepth 的目录不进去（层 6 不在结果里）"));
+        const QVector<Sequence::ScanSkip> skips = sq.scanSkips();
+        check(skips.size() == 1
+                  && skips.first().path == QStringLiteral("deep/l1/l2/l3/l4/l5")
+                  && skips.first().reason == QLatin1String("recursion-depth"),
+              QStringLiteral("① 因递归深度未进入的目录被列入驻留提示（实际 %1 条：%2）")
+                  .arg(skips.size())
+                  .arg(skips.isEmpty() ? QString() : skips.first().path));
         check(ks.count(QStringLiteral("loop/li.png")) == 1,
               QStringLiteral("① 符号链接环：整体扫描在合理时间内结束（%1 ms，上限 30 s）")
                   .arg(clock.elapsed()));
@@ -336,6 +362,58 @@ static int runScanSelfTest()
             for (int i = 0; ok && i < src.count(); ++i) got << src.nameAt(i);
             check(ok && got == QStringList{QStringLiteral("a.png")},
                   QStringLiteral("⑦ 包内 symlink 不入序列（实得 %1）").arg(got.join(QLatin1Char(','))));
+        }
+    }
+
+    //   顺序解包流（DirectTile 压缩包成员）：分块回调拼出的字节必须与成员一致。
+    {
+        const QString tarPath = tmp.filePath(QStringLiteral("stream.tar"));
+        if (!writeTarWithSymlink(tarPath)) {
+            check(false, QStringLiteral("⑦b 夹具：流式 tar 写不出来"));
+        } else {
+            ArchiveSource src;
+            const bool opened = src.open(tarPath, QString(), ArchiveSource::Entries::ImagesOnly);
+            QByteArray got;
+            QString why;
+            bool password = false;
+            const bool ok = opened && src.count() == 1
+                            && src.extractAt(0, [&got](const char *d, qint64 n) {
+                                   got.append(d, int(n));
+                                   return true;
+                               }, &password, &why);
+            check(ok && got == QByteArrayLiteral("PNG!") && !password,
+                  QStringLiteral("⑦b 顺序解包流按字节完整（ok=%1 size=%2 why=%3）")
+                      .arg(ok ? 1 : 0).arg(got.size()).arg(why));
+        }
+    }
+
+    //   顺序解包流被 sink 取消：游标必须作废；下一次仍能完整取下一项。
+    {
+        const QString tarPath = tmp.filePath(QStringLiteral("stream-cancel.tar"));
+        if (!writeTarTwoImages(tarPath)) {
+            check(false, QStringLiteral("⑦c 夹具：双成员 tar 写不出来"));
+        } else {
+            ArchiveSource src;
+            QString why;
+            bool password = false;
+            bool opened = src.open(tarPath, QString(), ArchiveSource::Entries::ImagesOnly);
+            int calls = 0;
+            const bool cancelled = opened && src.count() == 2
+                                   && !src.extractAt(0, [&](const char *, qint64) {
+                                          ++calls;
+                                          return false;
+                                      }, &password, &why);
+            check(cancelled && calls == 1 && why == QLatin1String("cancelled") && !password,
+                  QStringLiteral("⑦c sink 取消（why=%1 calls=%2）").arg(why).arg(calls));
+            QByteArray got;
+            const bool next = opened && src.count() == 2
+                              && src.extractAt(1, [&](const char *d, qint64 n) {
+                                     got.append(d, int(n));
+                                     return true;
+                                 }, &password, &why);
+            check(next && got == QByteArrayLiteral("BBBB") && !password,
+                  QStringLiteral("⑦c 取消后下一项仍完整（ok=%1 size=%2 why=%3）")
+                      .arg(next ? 1 : 0).arg(got.size()).arg(why));
         }
     }
 

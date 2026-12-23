@@ -156,6 +156,112 @@ ApplicationWindow {
         }
     }
 
+    // ★ 扫描因应用限制跳过目录/容器入口：**驻留提示**（不是 toast）。
+    //   只有真的有限制跳过时才出现；普通扫描完成仍走下面的瞬时 toast。
+    Rectangle {
+        id: scanSkipBar
+        visible: ui.scanSkipsVisible
+        z: 1000
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: Theme.spaceLg
+        width: Math.min(parent.width - Theme.spaceLg * 2, 680)
+        height: skipRow.implicitHeight + Theme.spaceSm * 2
+        color: Theme.bgBase
+        radius: Theme.radiusMd
+        border.width: Theme.borderW
+        border.color: Theme.borderL3
+
+        Row {
+            id: skipRow
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Theme.spaceMd
+            anchors.rightMargin: Theme.spaceMd
+            spacing: Theme.spaceSm
+
+            Text {
+                width: parent.width - detailsButton.implicitWidth - dismissButton.implicitWidth
+                       - parent.spacing * 2
+                elide: Text.ElideRight
+                text: qsTr("Not scanned because of limits: %1").arg(ui.scanSkips.length)
+                color: Theme.textPrimary
+                verticalAlignment: Text.AlignVCenter
+            }
+            Button {
+                id: detailsButton
+                variant: "outline"
+                label: qsTr("Details")
+                onClicked: scanSkipPopup.open()
+            }
+            Button {
+                id: dismissButton
+                variant: "outline"
+                label: qsTr("Dismiss")
+                onClicked: ui.dismissScanSkips()
+            }
+        }
+    }
+
+    Popup {
+        id: scanSkipPopup
+        modal: true
+        width: Math.min(appWindow.width - Theme.spaceLg * 2, 760)
+        height: Math.min(appWindow.height - Theme.spaceLg * 2, 560)
+        x: Math.round((appWindow.width - width) / 2)
+        y: Math.round((appWindow.height - height) / 2)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        contentItem: Item {
+            id: popupRoot
+            Column {
+                id: popupColumn
+                anchors.fill: parent
+                anchors.margins: Theme.spaceLg
+                spacing: Theme.spaceSm
+
+                Text {
+                    id: popupTitle
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Not scanned because of limits")
+                    color: Theme.textPrimary
+                    font.bold: true
+                }
+                Text {
+                    id: popupHint
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: qsTr("These entries were not included. You can adjust the settings or extract the archive yourself.")
+                    color: Theme.textSecondary
+                }
+                ListView {
+                    id: skipList
+                    width: parent.width
+                    height: parent.height - popupTitle.height - popupHint.height
+                            - closeButton.height - parent.spacing * 3
+                    clip: true
+                    model: ui.scanSkips
+                    delegate: Text {
+                        width: skipList.width
+                        wrapMode: Text.WordWrap
+                        text: (modelData.reason || "") + (modelData.detail ? " (" + modelData.detail + ")" : "")
+                              + "\n" + (modelData.path || "")
+                        color: Theme.textPrimary
+                        bottomPadding: Theme.spaceSm
+                    }
+                }
+                Button {
+                    id: closeButton
+                    variant: "outline"
+                    label: qsTr("Close")
+                    onClicked: scanSkipPopup.close()
+                }
+            }
+        }
+    }
+
     // ★ 瞬时提示（浮层）：**不占位**，锚在窗口底部居中 —— 显隐不改变任何布局。
     //   文案/触发序号都来自 `ui`（失败与不支持一律走它，**不写入磁盘**）。
     Toast {

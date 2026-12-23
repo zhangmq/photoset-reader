@@ -28,6 +28,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -41,6 +42,7 @@
 #include <sequence.h>
 #include <viewermodel.h>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QTimer>
 
 namespace {
@@ -67,6 +69,23 @@ void spin(int ms)
     QEventLoop loop;
     QTimer::singleShot(ms, &loop, &QEventLoop::quit);
     loop.exec();
+}
+
+//   测试夹具：用 7z 把一张图打成 AES ZIP；缺 7z 时由调用方跳过。
+QString makeEncryptedZip(const QString &sourceDir, const QString &imageName,
+                         const QString &password, const QString &zipPath)
+{
+    const QString tool = QStandardPaths::findExecutable(QStringLiteral("7z"));
+    if (tool.isEmpty()) return {};
+    QProcess p;
+    p.setWorkingDirectory(sourceDir);
+    QStringList args{ QStringLiteral("a"), QStringLiteral("-tzip"),
+                      QStringLiteral("-p%1").arg(password), QStringLiteral("-mem=AES256"),
+                      zipPath, imageName, QStringLiteral("-y"), QStringLiteral("-bd") };
+    p.start(tool, args);
+    if (!p.waitForFinished(30000) || p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
+        return {};
+    return QFileInfo::exists(zipPath) ? zipPath : QString();
 }
 
 //   把气泡挂在 (x,y)、尺寸 targetW×targetH 的容器里，等它弹出，返回它的矩形（相对容器）
@@ -257,10 +276,19 @@ int main(int argc, char *argv[])
                     //   把焦点交给面板（这里用设置对话框当代表）：A 必须整体让路
                     QObject *settings = win->findChild<QObject *>(QStringLiteral("settingsDialog"));
                     if (settings) {
+                        ui.setTileRender(false);          // 夹具：分块渲染关，验证该项不再联动禁用
                         const bool openedDlg = QMetaObject::invokeMethod(settings, "open");
                         testsupport::waitFor([&] { return settings->property("opened").toBool(); }, 3000);
                         check(openedDlg && !sc->property("active").toBool(),
                               QStringLiteral("③ ★ 面板打开（焦点被它拿走）⇒ A 整体禁用"));
+                        QObject *revealSwitch = win->findChild<QObject *>(
+                            QStringLiteral("revealTilesSwitch"));
+                        check(revealSwitch != nullptr,
+                              QStringLiteral("③ ★ 设置页可定位到「分块到达即显示」开关"));
+                        if (revealSwitch) {
+                            check(revealSwitch->property("enabled").toBool(),
+                                  QStringLiteral("③ ★ 分块渲染关时该开关仍可操作（不再联动禁用）"));
+                        }
                         QMetaObject::invokeMethod(settings, "close");
                         check(testsupport::waitFor([&] { return sc->property("active").toBool(); }, 3000),
                               QStringLiteral("③ ★ 面板关闭 ⇒ A 恢复"));
@@ -389,7 +417,7 @@ int main(int argc, char *argv[])
                 [&] { return vm10() != nullptr && vm10()->totalPages() >= 3; }, 20000);
             check(ready, QStringLiteral("⑩ 夹具：来源就绪"));
             if (ready) {
-                vm10()->jump(1);
+                vm10()->jumpNow(1);
                 testsupport::waitFor([]{ return false; }, 400);
                 const QString fav = ui.effectiveFavoritesDir() + QLatin1Char('/')
                                     + progressfile::fileNameFor(progressfile::titleOf(dir), dir);
@@ -427,7 +455,7 @@ int main(int argc, char *argv[])
             const bool ready = testsupport::waitFor(
                 [&] { return vm11() != nullptr && vm11()->totalPages() >= 3; }, 20000);
             if (ready) {
-                vm11()->jump(1);                       // 收藏夹里那份记在"第 2 页"
+                vm11()->jumpNow(1);                     // 收藏夹里那份记在"第 2 页"
                 testsupport::waitFor([]{ return false; }, 400);
                 ui.saveProgressToFavorites(false);
 
@@ -565,7 +593,7 @@ int main(int argc, char *argv[])
             check(opened, QStringLiteral("⑧ 夹具：三张图打开成功"));
 
             if (opened) {
-                vm()->jump(2);                       // 走到第 3 页
+                vm()->jumpNow(2);                     // 走到第 3 页
                 testsupport::waitFor([&] { return vm()->currentPage() == 2; }, 3000);
                 const bool saved = ui.saveProgressToFavorites(false);
                 check(saved, QStringLiteral("⑧ 存进收藏夹"));
@@ -863,6 +891,112 @@ int main(int argc, char *argv[])
                       QStringLiteral("⑨ 拖 100：A 宽 %1、B 左沿 %2、panX %3（期望 %4 / %4 / %5）")
                           .arg(tile(0).width()).arg(tile(1).x()).arg(vm()->panX())
                           .arg(want3 - 100.0).arg(wantPan));
+            }
+        }
+
+        //   ── ⑬ 双幅两个不同加密容器：密码挑战不能只保留最后一个 ─────────────
+        //   进度文件里放两条来自不同 AES ZIP 的图；两个作用域都在同一屏发起挑战，
+        //   首次提交密码后另一个容器必须继续弹框，否则那半页永远空着。
+        {
+            const QString root = tmp.filePath(QStringLiteral("pw2"));
+            const QString srcA = tmp.filePath(QStringLiteral("pw2a"));
+            const QString srcB = tmp.filePath(QStringLiteral("pw2b"));
+            QDir().mkpath(root);
+            QDir().mkpath(srcA);
+            QDir().mkpath(srcB);
+            QImage ia(QSize(64, 96), QImage::Format_RGB32);
+            ia.fill(QColor(20, 120, 200));
+            QImage ib(ia);
+            ib.fill(QColor(200, 100, 30));
+            const bool imgOk = ia.save(srcA + QStringLiteral("/a.jpg"), "JPEG", 95)
+                               && ib.save(srcB + QStringLiteral("/b.jpg"), "JPEG", 95);
+            const QString zipA = imgOk
+                ? makeEncryptedZip(srcA, QStringLiteral("a.jpg"), QStringLiteral("secret"),
+                                   root + QStringLiteral("/a.zip"))
+                : QString();
+            const QString zipB = imgOk
+                ? makeEncryptedZip(srcB, QStringLiteral("b.jpg"), QStringLiteral("secret"),
+                                   root + QStringLiteral("/b.zip"))
+                : QString();
+            if (zipA.isEmpty() || zipB.isEmpty()) {
+                qInfo().noquote() << QStringLiteral("[uitest] 跳过 ⑬：未找到 7z / 无法造加密 ZIP");
+            } else {
+                auto archiveRow = [](int ord, const QString &label, int first) {
+                    Sequence::Row r;
+                    r.ord = ord;
+                    r.parentOrd = -1;
+                    r.kind = Sequence::Kind::Archive;
+                    r.label = label;
+                    r.firstIndex = first;
+                    r.lastIndex = first;
+                    return r;
+                };
+                auto imageRow = [](int ord, int parent, const QString &label) {
+                    Sequence::Row r;
+                    r.ord = ord;
+                    r.parentOrd = parent;
+                    r.kind = Sequence::Kind::Image;
+                    r.label = label;
+                    r.pageIndex = -1;
+                    r.width = 64;
+                    r.height = 96;
+                    return r;
+                };
+                const QVector<Sequence::Row> rows{
+                    archiveRow(0, QStringLiteral("a.zip"), 0), imageRow(1, 0, QStringLiteral("a.jpg")),
+                    archiveRow(2, QStringLiteral("b.zip"), 1), imageRow(3, 2, QStringLiteral("b.jpg"))
+                };
+                Sequence sq;
+                sq.restore(root, rows, false, QStringLiteral("pw2"));
+                check(sq.count() == 2
+                          && sq.at(0).loc.diskPath == zipA
+                          && sq.at(0).loc.members == QStringList{ QStringLiteral("a.jpg") }
+                          && sq.at(1).loc.diskPath == zipB,
+                      QStringLiteral("⑬ 双加密容器夹具：两个独立作用域"));
+
+                progressfile::Data d;
+                d.meta.title = QStringLiteral("pw2");
+                d.meta.sourcePath = root;
+                d.meta.sourceKind = Sequence::Kind::Folder;
+                d.meta.sourceMtime = QFileInfo(root).lastModified().toSecsSinceEpoch();
+                d.meta.layout = 1;
+                d.meta.rowCount = rows.size();
+                d.rows = rows;
+                const QString prsave = tmp.filePath(QStringLiteral("pw2.prsave"));
+                QString err;
+                check(progressfile::write(prsave, d, &err),
+                      QStringLiteral("⑬ 双容器进度文件写入（%1）").arg(err));
+                ui.openProgress(prsave);
+                auto vmPw = [&]() {
+                    return qobject_cast<fetch::ViewerModel *>(ui.viewer());
+                };
+                auto promptVisible = [&]() {
+                    return ui.property("passwordPromptVisible").toBool();
+                };
+                auto promptPath = [&]() {
+                    return ui.property("passwordPromptPath").toString();
+                };
+                const bool firstVisible = testsupport::waitFor([&] {
+                    return promptVisible();
+                }, 15000);
+                const QString firstPath = promptPath();
+                check(firstVisible && !firstPath.isEmpty(),
+                      QStringLiteral("⑬ 第一个容器弹出密码框（%1）").arg(firstPath));
+                if (firstVisible) ui.submitPassword(QStringLiteral("secret"), false, false);
+                const bool secondVisible = testsupport::waitFor([&] {
+                    return promptVisible() && promptPath() != firstPath;
+                }, 15000);
+                check(secondVisible,
+                      QStringLiteral("⑬ 首密码提交后第二个容器继续弹框（当前 %1）")
+                          .arg(promptPath()));
+                if (secondVisible) ui.submitPassword(QStringLiteral("secret"), false, false);
+                const bool decoded = testsupport::waitFor([&] {
+                    auto *v = vmPw();
+                    return v && v->keyCount() == 2 && !v->screenNeedsPassword()
+                           && !v->imageA().isNull() && !v->imageB().isNull();
+                }, 20000);
+                check(decoded, QStringLiteral("⑬ 两个容器密码都提交后双幅上屏"));
+                if (promptVisible()) ui.cancelPassword();
             }
         }
 

@@ -61,6 +61,9 @@ void main()
     float off    = p2.w;
     float flipY  = p3.x;
     float axisSize = p3.y;
+    const bool tileMode = mod(p3.w, 2.0) > 0.5;
+    const bool cropMode = mod(floor(p3.w * 0.5), 2.0) > 0.5;
+    const float srcShift = p4.w;
 
     // 沿轴的输出索引（+ 可见窗口起点 off）。
     //   ★ GL（isYUpInFramebuffer）上 QQuickRhiItem 合成时会镜像 UV，所以垂直趟要把索引翻过来，
@@ -69,8 +72,8 @@ void main()
     float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y) - 0.5;
     float r = (flipY > 0.5 && axis == 1) ? (axisSize - 1.0 - coord) : coord;
     float i = r + off;
-    float scale = float(inN) / float(outN);
-    float center = (i + 0.5) * scale - 0.5;
+    float scale = (tileMode || cropMode) ? p3.z : (float(inN) / float(outN));
+    float center = (i + 0.5) * scale - 0.5 + srcShift;
 
     // ★ 抽头范围读 CPU 算好的边界（理由见 gpuscale.h：整数边界上 float/double 会差一个抽头，
     //   而 anti-ringing 的 min/max 邻域正是由抽头范围决定的）

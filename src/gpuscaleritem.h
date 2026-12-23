@@ -43,6 +43,11 @@ public:
     //   画布模式下"这一帧要画的一条"（从模型那份留存清单现取；不改模型状态）
     struct Snapshot {
         QImage image;
+        //   ★ 超大图 P2：完整源临时存储（仅分块页模式）。有它时纹理尺寸 = store->size()，
+        //     tile 源从临时文件按源矩形读；`image` 仍是 P1 预览（CPU 路径/回退用）。
+        std::shared_ptr<const hugeimage::TempRowStore> huge;
+        //   有 huge 时：预览图的整图 Plan（流未完成/缺 tile 时垫底，避免黑块）。
+        gpuscale::Plan previewPlan;
         QSize  srcSize;      // 源尺寸（扫描期已知；图可能是小占位）
         QRect  srcRect;
         QRect  dstRect;
@@ -58,6 +63,9 @@ public:
 
     // ── 算法（**唯一**的画质参数；键串与 `gpuscale::algorithmKey()` 同源）──
     Q_PROPERTY(QString algorithm READ algorithm WRITE setAlgorithm NOTIFY paramsChanged)
+    //   分块渲染（2026-12-17）：页模式按 tile、条漫按水平源条带上传/绘制；
+    //   用户设置项（两模式都走共享源区域缓存）。
+    Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY tileRenderChanged)
 
 public:
     explicit GpuScalerItem(QQuickItem *parent = nullptr);
@@ -70,6 +78,8 @@ public:
     void setParams(const gpuscale::Params &p);
     QString algorithm() const;
     void setAlgorithm(const QString &key);      // "nearest"|"bilinear"|"bicubic"|"lanczos2"|"lanczos3"（"smooth" 见头注释）
+    bool tileRender() const { return m_tileRender; }
+    void setTileRender(bool on);
 
     //   这一帧要画的 N 条（图 + 几何）与它们的计划（缺图那条计划无效）
     QVector<Snapshot> surfaces() const { return m_surf; }
@@ -84,6 +94,7 @@ public:
 Q_SIGNALS:
     void canvasSourceChanged();
     void paramsChanged();
+    void tileRenderChanged();
 
 protected:
     QQuickRhiItemRenderer *createRenderer() override;
@@ -101,6 +112,7 @@ private:
     QSize m_targetPx;                         // 颜色缓冲（= 组件尺寸 × dpr，设备像素）
 
     gpuscale::Params m_params;
+    bool m_tileRender = false;
     bool m_inUpdate = false;
     //   条漫：是不是条漫 + 这一帧的业务状态快照
     bool m_webtoon = false;

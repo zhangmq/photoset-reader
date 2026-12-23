@@ -141,12 +141,42 @@ QHash<QString, QStringList> Capabilities::owners() const
 //   ★ 链式回退：provider 之间按 rank 升序，**首个解出非空图即停**。
 //     "一个格式多个解码器"是常态（Windows 上一个 ARW 可能被好几个 WIC 包认领），
 //     而且"声明支持某后缀"≠"真能解出图"，所以只能逐个试、不能选一个用到底。
-Result Capabilities::decode(const Source &src, int page) const
+//   ★ `target` 非空 = **省内存的显示解码**（P1 / 设置项"载入时降采样"）：
+//     先问谁能**原生按尺寸解**（JPEG 走 DCT）；都不接（如 PNG）⇒ 用同一份 source
+//     退回**整解链**。target 是请求，不是正确性要求 —— 结果永远是一张正确的图。
+Result Capabilities::decode(const Source &src, int page, const QSize &target) const
 {
     warnIfNotProbed();
 
     Result out;
     QStringList why;
+    const QString where = src.path.isEmpty() ? QStringLiteral("<member>") : src.path;
+
+    //   ① 有 target：先试原生缩比（**只有真能少分配的 provider 才会接**）。
+    if (target.isValid() && !target.isEmpty()) {
+        for (Provider *p : m_providers) {
+            if (!p->available()) continue;
+            QSize original;
+            const QImage img = p->decodeScaled(src, page, target, &original, nullptr);
+            if (img.isNull()) continue;
+            out.outcome = Outcome::Image;
+            out.image = img;
+            out.originalSize = original;
+            out.provider = p->name();
+            qCDebug(lcDecode).noquote()
+                << QStringLiteral("[decode] scaled %1x%2 -> %3x%4 by %5 <- %6")
+                       .arg(original.width()).arg(original.height())
+                       .arg(img.width()).arg(img.height())
+                       .arg(p->name(), where);
+            return out;
+        }
+        //   ★ 不是错误：PNG / WebP / WIC / gdk 都没有原生缩比 ⇒ 老老实实整解，
+        //     绝不"整解 + 缩放"假装降采样（那样更慢、还多一遍全图缩放）。
+        qCDebug(lcDecode).noquote()
+            << QStringLiteral("[decode] scaled unsupported, full decode <- %1").arg(where);
+    }
+
+    //   ② 整解链（原逻辑）
     for (Provider *p : m_providers) {
         if (!p->available()) continue;
         QString err;
@@ -158,9 +188,8 @@ Result Capabilities::decode(const Source &src, int page) const
             out.provider = p->name();
             qCDebug(lcDecode).noquote()
                 << QStringLiteral("[decode] image %1x%2 by %3 <- %4")
-                       .arg(img.width()).arg(img.height()).arg(p->name(),
-                                                               src.path.isEmpty() ? QStringLiteral("<member>")
-                                                                                  : src.path);
+                       .arg(img.width()).arg(img.height())
+                       .arg(p->name(), where);
             return out;
         }
         if (!err.isEmpty()) why << QStringLiteral("%1: %2").arg(p->name(), err);
@@ -169,6 +198,33 @@ Result Capabilities::decode(const Source &src, int page) const
     out.outcome = Outcome::Placeholder;
     out.detail = why.join(QStringLiteral("; "));
     return out;
+}
+
+bool Capabilities::decodeStream(const Source &src, int page, const QSize &expectedSize,
+                                const Provider::StreamSink &sink, QString *why) const
+{
+    warnIfNotProbed();
+    QStringList errs;
+    bool started = false;
+    //   某个 provider 一旦开始产出行，失败后不能再让下一个 provider 接着写同一个 sink
+    //   （否则调用方会收到重复/乱序行）。只有"还没开始就说不支持"才允许链式回退。
+    const Provider::StreamSink guarded = [&](int y, int rows, const QImage &band) {
+        started = true;
+        return sink(y, rows, band);
+    };
+    for (Provider *p : m_providers) {
+        if (!p->available()) continue;
+        QString err;
+        if (p->decodeStream(src, page, expectedSize, guarded, &err))
+            return true;
+        if (!err.isEmpty()) errs << QStringLiteral("%1: %2").arg(p->name(), err);
+        if (started) {
+            if (why) *why = errs.join(QStringLiteral("; "));
+            return false;
+        }
+    }
+    if (why) *why = errs.join(QStringLiteral("; "));
+    return false;
 }
 
 //   不解码问尺寸：**第一个给出有效尺寸的就用**（与 decode 同一条链，只是问题不同）。

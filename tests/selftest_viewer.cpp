@@ -10,6 +10,7 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QColorSpace>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -76,6 +77,39 @@ bool makeImages(const QString &dir, int n, const QSize &size = QSize(40, 60))
     return true;
 }
 
+//   大图路由夹具：只把长边做到 3840 阈值以上，像素只有一行（JPEG 仍很小）。
+//   额外塞入合法 ICC：DirectTile 的顺序流明确拒绝 ICC（与真机触发条件一致），
+//   回退普通整解仍可解；用最少资源覆盖 DirectTile 失败回退路径。
+bool makeHugeImage(const QString &dir, const QString &name)
+{
+    if (!QDir().mkpath(dir)) return false;
+    QImage img(QSize(3841, 1), QImage::Format_RGB32);
+    img.fill(QColor(80, 120, 160));
+    const QString path = dir + QLatin1Char('/') + name;
+    if (!img.save(path, "JPG", 95)) return false;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QByteArray jpg = f.readAll();
+    f.close();
+    if (jpg.size() < 2 || quint8(jpg.at(0)) != 0xFF || quint8(jpg.at(1)) != 0xD8)
+        return false;
+    const QByteArray icc = QColorSpace(QColorSpace::SRgb).iccProfile();
+    if (icc.isEmpty() || icc.size() > 65000) return false;
+    QByteArray seg;
+    seg.append(char(0xFF));
+    seg.append(char(0xE2));
+    const int len = 2 + 12 + 2 + icc.size();
+    seg.append(char((len >> 8) & 0xFF));
+    seg.append(char(len & 0xFF));
+    seg.append("ICC_PROFILE\0", 12);
+    seg.append(char(1));
+    seg.append(char(1));
+    seg.append(icc);
+    const QByteArray out = jpg.left(2) + seg + jpg.mid(2);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return f.write(out) == out.size();
+}
+
 //   截断图夹具：**只把 IDAT 的数据区涂坏**（长度 / 结构都留着）⇒
 //   头里的 IHDR 照旧读得到尺寸（扫描不会把它当"缺"），而像素数据解不出来。
 //   这正是"有字节、坏编码"那一类：必须画占位图，不许当"缺"跳过去。
@@ -107,6 +141,13 @@ bool scanAll(Sequence &sq, const QString &root)
     return done;
 }
 
+//   扮演显示器：给 viewer 一帧呈现回调。页模式下这一帧就是"当前屏已呈现过一帧"
+//   的回执（人工翻页 / 幻灯片挂钟都以它为准）；不使用 QML 的测试要主动喂。
+void presentFrame(fetch::ViewerModel &vm)
+{
+    vm.framePresented();
+}
+
 //   播一次的统计
 struct PlayResult {
     int    advanced = 0;      // `cursor` 变了几次（= 真翻了几屏）
@@ -133,11 +174,10 @@ PlayResult play(fetch::ViewerModel &vm, int timeoutMs)
     QElapsedTimer t;
     t.start();
     vm.setPlaying(true);
-    //   ★ 显示时钟：换屏只发生在 `framePresented()` 里（每帧最多一屏）⇒ 这里扮演显示器，
-    //     每转一轮喂一帧。不喂的话播放永远停在第一屏（这正是"每张都看到"的保证）。
+    //   页模式幻灯片由单发停留闹钟驱动，且要等呈现回执；这里扮演显示器，每拍喂一帧。
     while (t.elapsed() < timeoutMs && !r.stopped) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-        vm.framePresented();
+        presentFrame(vm);
         QThread::msleep(0);
     }
     r.ms = t.elapsed();
@@ -166,7 +206,7 @@ int runViewerSelfTest(const QString &realDir)
 
         // ══ ① 双幅 / 0ms / 预取开（深度自动顶到核数）：旧实现卡死的那一条 ══
         {
-            fetch::ViewerModel vm(true, nullptr);
+            fetch::ViewerModel vm(true, true, nullptr);
             vm.setSequence(&sq);
             vm.setDoublePage(true);
             vm.setIntervalMs(0);
@@ -195,7 +235,7 @@ int runViewerSelfTest(const QString &realDir)
 
         // ══ ② 单幅 / 0ms / 预取关：只备本屏也得照常播 ══
         {
-            fetch::ViewerModel vm(false, nullptr);
+            fetch::ViewerModel vm(false, true, nullptr);
             vm.setSequence(&sq);
             vm.setIntervalMs(0);
             const PlayResult r = play(vm, 20000);
@@ -209,11 +249,11 @@ int runViewerSelfTest(const QString &realDir)
         }
 
         // ══ ②b 最小停留：两屏之间的间隔 ≈ interval（锚点是**上屏时刻**）══
-        //   不依赖显示器：这里扮演显示器（每帧 `framePresented`），闹钟走真实事件循环。
+        //   闹钟走真实事件循环。
         {
-            fetch::ViewerModel vm(true, nullptr);
+            fetch::ViewerModel vm(true, true, nullptr);
             vm.setSequence(&sq);
-            vm.jump(0);
+            vm.jumpNow(0);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
                   QStringLiteral("②b 先等第一屏上屏"));
             vm.setIntervalMs(120);
@@ -223,7 +263,7 @@ int runViewerSelfTest(const QString &realDir)
             vm.setPlaying(true);
             while (t.elapsed() < 800 && vm.playing()) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-                vm.framePresented();
+                presentFrame(vm);
                 QThread::msleep(0);
             }
             vm.setPlaying(false);
@@ -247,10 +287,10 @@ int runViewerSelfTest(const QString &realDir)
             if (sqB.count() == 12) {
                 check(sqB.at(6).size.isValid() && !sqB.at(6).missing,
                       QStringLiteral("③ 夹具：截断图的尺寸仍读得到（否则测的是「缺」，不是残图）"));
-                fetch::ViewerModel vm(true, nullptr);
+                fetch::ViewerModel vm(true, true, nullptr);
                 vm.setSequence(&sqB);
                 vm.setIntervalMs(0);
-                vm.jump(6);
+                vm.jumpNow(6);
                 const bool gotImage = waitUntil([&] { return !vm.imageA().isNull(); }, 5000);
                 check(gotImage, QStringLiteral("③ 截断图：显示出一张图（残图或占位图）"));
                 check(vm.cursor() == 6,
@@ -280,10 +320,10 @@ int runViewerSelfTest(const QString &realDir)
             QFile::remove(QStringLiteral("%1/p005.png").arg(rootC));
             const int marked = sqC.markMissing();
             check(marked == 1, QStringLiteral("④ 夹具：markMissing 标出 1 条（实际 %1）").arg(marked));
-            fetch::ViewerModel vm(true, nullptr);
+            fetch::ViewerModel vm(true, true, nullptr);
             vm.setSequence(&sqC);
             vm.setIntervalMs(0);
-            vm.jump(5);
+            vm.jumpNow(5);
             const bool moved = waitUntil([&] { return vm.cursor() == 6; }, 5000);
             check(moved, QStringLiteral("④ 缺：该屏自动跳过、落到下一屏（cursor=%1，期望 6）")
                              .arg(vm.cursor()));
@@ -309,7 +349,7 @@ int runViewerSelfTest(const QString &realDir)
                   QStringLiteral("⑦ 夹具：扫描到 8 条（实际 %1）").arg(sqD.count()));
             if (sqD.count() == 8) {
                 auto store = std::make_shared<PreviewStore>();
-                fetch::ViewerModel vm(true, nullptr);
+                fetch::ViewerModel vm(true, true, nullptr);
                 vm.setPreviewStore(store);
                 vm.setSequence(&sqD);
                 int idle = 0;
@@ -381,11 +421,12 @@ int runViewerSelfTest(const QString &realDir)
         check(scanned && scannedCount == 3,
               QStringLiteral("⑧ 夹具：扫描到 3 条（实际 %1）").arg(scannedCount));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);            // 设备像素 200×200
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑧ 第一屏上屏"));
+        presentFrame(vm);                           // 第一屏的呈现回执
         vm.setFitMode(2);                          // 适应宽度
         check(qAbs(vm.zoom() - 0.5) < 1e-6 && qAbs(vm.panY()) < 1e-6,
               QStringLiteral("⑧ 适应宽度：zoom=0.5、位置在顶部（zoom %1，panY %2）")
@@ -397,6 +438,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.stepPage(+1);
         check(waitUntil([&] { return vm.cursor() == 1; }, 30000),
               QStringLiteral("⑧ 锁定 + 向前：翻到第 2 屏"));
+        presentFrame(vm);
         check(qAbs(vm.zoom() - 0.5) < 1e-6,
               QStringLiteral("⑧ 锁定保住 zoom（期望 0.5，实际 %1）").arg(vm.zoom()));
         check(qAbs(vm.panY()) < 1e-6,
@@ -406,6 +448,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.stepPage(-1);
         check(waitUntil([&] { return vm.cursor() == 0; }, 30000),
               QStringLiteral("⑧ 锁定 + 向后：退回第 1 屏"));
+        presentFrame(vm);
         check(qAbs(vm.panY() - 200) < 1.0,
               QStringLiteral("⑧ 锁定 + 向后：位置到页底（期望 200，实际 %1）").arg(vm.panY()));
 
@@ -439,11 +482,12 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑨ 夹具：扫描到 2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑨ 第一屏上屏"));
+        presentFrame(vm);
         vm.setFitMode(3);                          // 适应高度：800×400 ⇒ zoom 0.5
         check(qAbs(vm.zoom() - 0.5) < 1e-6 && qAbs(vm.panX()) < 1e-6,
               QStringLiteral("⑨ 适应高度：zoom=0.5、位置在左端（zoom %1，panX %2）")
@@ -455,6 +499,7 @@ int runViewerSelfTest(const QString &realDir)
         vm.stepPage(+1);
         check(waitUntil([&] { return vm.cursor() == 1; }, 30000),
               QStringLiteral("⑨ 锁定 + 向前：翻到第 2 屏"));
+        presentFrame(vm);
         check(qAbs(vm.panX()) < 1e-6,
               QStringLiteral("⑨ 锁定 + 向前：横向回到左端（panX %1）").arg(vm.panX()));
 
@@ -482,7 +527,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 1, QStringLiteral("⑩ 夹具：扫描到 1 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -526,6 +571,60 @@ int runViewerSelfTest(const QString &realDir)
         check(qAbs(vm.zoom() - 1.10) < 1e-6 && qAbs(vm.panX() - 115.0) < 1.0,
               QStringLiteral("⑩ 滚轮以指针为锚点：zoom 1.1、panX 115（实际 %1 / %2）")
                   .arg(vm.zoom()).arg(vm.panX()));
+
+        //   ★ 键盘/菜单的 +/- 没有指针 ⇒ 以**视口中心**为锚点；不能走 zoomToRatio
+        //     （那会把 pan 归零，画面跳回左上角）。1:1、pan=(100,100) 时，
+        //     中心 (100,100) 放大一档：内容中心 200×1.1=220 ⇒ pan 120。
+        vm.zoomToRatio(1.0);
+        vm.panBy(-100, -100);                       // panX=100, panY=100
+        vm.zoomStep(+1);                            // 1.00 → 1.10，以视口中心为锚点
+        check(qAbs(vm.zoom() - 1.10) < 1e-6
+                  && qAbs(vm.panX() - 120.0) < 1.0
+                  && qAbs(vm.panY() - 120.0) < 1.0,
+              QStringLiteral("⑩ 键盘 +/- 以屏幕中心缩放且保留 pan：zoom 1.1、pan 120/120（实际 %1 / %2 / %3）")
+                  .arg(vm.zoom()).arg(vm.panX()).arg(vm.panY()));
+
+        //   ★ 缩放下限（用户 2026-12-23）：25% 已小于半屏时下限 25%，否则按半屏缩放。
+        //     400×600 在 72×108 视口下 fit=18%，半屏=9%；fit 本身也要是档位。
+        vm.setViewport(72, 108, 1.0);
+        vm.setFitMode(1);                            // 适应窗口 ⇒ 18%
+        check(qAbs(vm.zoom() - 0.18) < 1e-6,
+              QStringLiteral("⑩ 下限夹具：fit=18%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(+1);
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑩ 18% 放大到 25%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.18) < 1e-6,
+              QStringLiteral("⑩ 25% 缩小回到整幅 fit=18%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.09) < 1e-6,
+              QStringLiteral("⑩ 18% 缩小到半屏下限 9%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.09) < 1e-6,
+              QStringLiteral("⑩ 半屏下限以下不再缩小（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(+1);
+        check(qAbs(vm.zoom() - 0.18) < 1e-6,
+              QStringLiteral("⑩ 从半屏下限放大回 18%（实际 %1）").arg(vm.zoom()));
+
+        //   fit=50% ⇒ 25% 正好是半屏，下限保持 25%，不再生成 12.5% 档
+        vm.setViewport(200, 300, 1.0);
+        vm.setFitMode(1);
+        vm.zoomToRatio(0.25);
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑩ fit=50% 时下限保持 25%（实际 %1）").arg(vm.zoom()));
+
+        //   fit=30%：档位表里没有 30%，它本身也必须可回（不然缩到 25% 后只能到 33%）。
+        vm.setViewport(120, 180, 1.0);
+        vm.setFitMode(1);
+        check(qAbs(vm.zoom() - 0.30) < 1e-6,
+              QStringLiteral("⑩ fit=30% 夹具（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(-1);
+        check(qAbs(vm.zoom() - 0.25) < 1e-6,
+              QStringLiteral("⑩ 30% 缩小到 25%（实际 %1）").arg(vm.zoom()));
+        vm.zoomStep(+1);
+        check(qAbs(vm.zoom() - 0.30) < 1e-6,
+              QStringLiteral("⑩ 25% 放大回到 fit=30%（实际 %1）").arg(vm.zoom()));
     }
 
     // ══ ⑪ 双幅 = **一张画布**：尺寸 = 两页拼接，fit / pan 都按整幅算 ══
@@ -547,7 +646,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑪ 夹具：扫描到 2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setDoublePage(true);
         vm.setViewport(200, 200, 1.0);
@@ -590,7 +689,7 @@ int runViewerSelfTest(const QString &realDir)
             Sequence sq2;
             const bool ok2 = scanAll(sq2, root2);
             check(ok2 && sq2.count() == 2, QStringLiteral("⑪ 夹具：两页不同高（%1 条）").arg(sq2.count()));
-            fetch::ViewerModel vm2(true, nullptr);
+            fetch::ViewerModel vm2(true, true, nullptr);
             vm2.setSequence(&sq2);
             vm2.setDoublePage(true);
             vm2.setViewport(2000, 1000, 1.0);
@@ -697,7 +796,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 3, QStringLiteral("⑫ 夹具：扫描到 3 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -975,7 +1074,7 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑬ 夹具：2 条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
@@ -1016,11 +1115,12 @@ int runViewerSelfTest(const QString &realDir)
         const int  n = sq.count();
         check(scanned && n == 2, QStringLiteral("⑭ 夹具：两个文件夹各一条（实际 %1）").arg(n));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(200, 200, 1.0);
         check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 30000),
               QStringLiteral("⑭ 第一屏上屏"));
+        presentFrame(vm);
 
         vm.setZoom(0.4);                        // 页模式倍率 ≠ 1（正是"进度会跳"的那个条件）
         vm.jump(1);                             // ★ 从**第 1 条**进条漫：第 0 条的 y 恒为 0，测不出跳
@@ -1044,6 +1144,237 @@ int runViewerSelfTest(const QString &realDir)
         vm.setWebtoon(false);
     }
 
+    // ══ ⑯ 载入降采样：几何按**源尺寸**；预取静默后补当前屏原图 ══════════════
+    //   ★ 2026-12-12 用户：降采样只改纹理分辨率；缩放/百分比/画布必须仍按源图；
+    //     预取静默（窗口里没有要派的活）就开始补当前屏原图，不等缩放。
+    {
+        const QString root = tmp.filePath(QStringLiteral("downsample"));
+        QDir().mkpath(root);
+        QImage img(QSize(2000, 1500), QImage::Format_RGB32);
+        img.fill(QColor(30, 120, 60));
+        check(img.save(root + QStringLiteral("/d0.jpg"), "JPEG"),
+              QStringLiteral("⑯ 夹具：2000x1500 JPEG"));
+        Sequence sq;
+        const bool scanned = scanAll(sq, root);
+        check(scanned && sq.count() == 1,
+              QStringLiteral("⑯ 夹具：1 条（实际 %1）").arg(sq.count()));
+
+        fetch::ViewerModel vm(true, /*downsampleOnLoad=*/true, nullptr);
+        //   ★ 先给视口再装序列：同步扫描完时 setSequence 会立刻 reconcile；
+        //     视口为空会让"普通图视口未知 ⇒ 整解"生效，就测不到降采样了。
+        vm.setViewport(400, 300, 1.0);
+        QSize firstSeen;
+        QObject::connect(&vm, &fetch::ViewerModel::imageAChanged, &vm, [&] {
+            if (firstSeen.isEmpty() && !vm.imageA().isNull()) firstSeen = vm.imageA().size();
+        });
+        vm.setSequence(&sq);
+        check(waitUntil([&] { return !vm.imageA().isNull(); }, 30000),
+              QStringLiteral("⑯ 第一屏上屏"));
+        check(firstSeen == QSize(500, 375),
+              QStringLiteral("⑯ 首屏是 1/4 降采样图（实际 %1x%2）")
+                  .arg(firstSeen.width()).arg(firstSeen.height()));
+        //   几何：fit 按**源** 2000x1500 = 0.2（若按 500x375 的纹理算会是 0.8）
+        check(qAbs(vm.zoom() - 0.2) < 0.01,
+              QStringLiteral("⑯ fit 倍率按源尺寸 = 0.2（实际 %1）").arg(vm.zoom()));
+        //   预取静默 ⇒ 补当前屏原图（2000x1500）；几何/倍率不动
+        const bool upgraded = waitUntil([&] { return vm.imageA().size() == QSize(2000, 1500); },
+                                        10000);
+        const QSize afterUpgrade = vm.imageA().size();
+        check(upgraded && afterUpgrade == QSize(2000, 1500),
+              QStringLiteral("⑯ 预取静默后补成原图（实际 %1x%2）")
+                  .arg(afterUpgrade.width()).arg(afterUpgrade.height()));
+        check(qAbs(vm.zoom() - 0.2) < 0.01,
+              QStringLiteral("⑯ 补原图不改变倍率/几何（实际 %1）").arg(vm.zoom()));
+    }
+
+    // ══ ⑲ 等待期不接受事件堆积：当前屏未就绪 / 未呈现时，推进 / 跳转 / 切文件夹一律丢弃 ══
+    //   ★ 不做折叠器、不排队、不存待切目标；当前屏拿到呈现回执之后才接受下一次推进。
+    {
+        const QString rootG = tmp.filePath(QStringLiteral("gate"));
+        check(makeImages(rootG, 4), QStringLiteral("⑲ 夹具：4 张 PNG 写入成功"));
+        Sequence sqG;
+        const bool okG = scanAll(sqG, rootG);
+        check(okG && sqG.count() == 4,
+              QStringLiteral("⑲ 夹具：扫描到 4 条（实际 %1）").arg(sqG.count()));
+
+        //   不播放：当前屏还在解码时按键 / 跳转直接丢
+        {
+            fetch::ViewerModel vm(false, true, nullptr);   // 预取关：下一屏不会提前就绪
+            vm.setSequence(&sqG);
+            vm.stepPage(+1);
+            vm.jump(2);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲ 第一屏上屏"));
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲ 等待期的按键 / 跳转被丢弃（cursor=%1，期望 0）")
+                      .arg(vm.cursor()));
+
+            //   当前屏呈现之后：接受一次推进；新当前位置未就绪时的后续事件仍丢弃
+            presentFrame(vm);
+            vm.stepPage(+1);
+            vm.jump(3);
+            const bool accepted = waitUntil([&] { return vm.cursor() == 1; }, 5000);
+            check(accepted,
+                  QStringLiteral("⑲ 回执后接受推进（cursor=%1，期望 1）").arg(vm.cursor()));
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲ 新屏未就绪时的后续跳转被丢弃（cursor=%1，期望 1）")
+                      .arg(vm.cursor()));
+        }
+
+        //   播放态：等待期事件也不折叠（旧实现在上屏那一刻会执行一条最终意图）
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqG);
+            vm.setIntervalMs(100000);
+            vm.setPlaying(true);
+            vm.stepPage(+1);
+            vm.jump(2);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲ 播放态：第一屏上屏"));
+            waitUntil([] { return false; }, 100);        // 给旧折叠语义留出执行机会
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲ 播放态等待期不折叠（cursor=%1，期望 0）").arg(vm.cursor()));
+            vm.setPlaying(false);
+        }
+
+        //   切换文件夹同样在等待期丢弃
+        {
+            const QString rootH = tmp.filePath(QStringLiteral("gate-folder"));
+            QDir().mkpath(rootH + QStringLiteral("/a"));
+            QDir().mkpath(rootH + QStringLiteral("/b"));
+            for (const QString &sub : { QStringLiteral("a"), QStringLiteral("b") }) {
+                QImage img(QSize(300, 450), QImage::Format_RGB32);
+                img.fill(Qt::darkCyan);
+                img.save(QStringLiteral("%1/%2/p.png").arg(rootH, sub), "PNG");
+            }
+            Sequence sqH;
+            const bool okH = scanAll(sqH, rootH);
+            check(okH && sqH.count() == 2,
+                  QStringLiteral("⑲ 夹具：两个文件夹各一条（实际 %1）").arg(sqH.count()));
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqH);
+            vm.stepFolder(+1);
+            check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲ 文件夹夹具：第一屏上屏"));
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲ 等待期的切文件夹被丢弃（cursor=%1，期望 0）").arg(vm.cursor()));
+        }
+    }
+
+    // ══ ⑲b 呈现回执门：人工翻页 / 幻灯片都要等这一屏真正呈现过一帧 ══
+    //   ★ 图交给 QML 不等于已经上屏；没有回执时：
+    //     · 人工翻页 / 跳转 / 切文件夹一律不接受（不排队、不折叠）；
+    //     · 幻灯片不挂停留闹钟（interval = 0 也不会自动推进）。
+    {
+        const QString rootI = tmp.filePath(QStringLiteral("receipt"));
+        check(makeImages(rootI, 4), QStringLiteral("⑲b 夹具：4 张 PNG 写入成功"));
+        Sequence sqI;
+        const bool okI = scanAll(sqI, rootI);
+        check(okI && sqI.count() == 4,
+              QStringLiteral("⑲b 夹具：扫描到 4 条（实际 %1）").arg(sqI.count()));
+
+        //   人工翻页：回执前丢、回执后接受一次、下一屏再等它的回执
+        {
+            fetch::ViewerModel vm(false, true, nullptr);   // 预取关：一次只等一屏
+            vm.setSequence(&sqI);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲b 人工：第一屏交给画面"));
+            vm.stepPage(+1);
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲b 人工：没有呈现回执时翻页被丢弃（cursor=%1）")
+                      .arg(vm.cursor()));
+            presentFrame(vm);
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲b 人工：回执后接受一次翻页"));
+            vm.stepPage(+1);
+            vm.jump(3);
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲b 人工：新屏还没回执时再翻 / 跳转被丢弃（cursor=%1）")
+                      .arg(vm.cursor()));
+            presentFrame(vm);
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 2; }, 5000),
+                  QStringLiteral("⑲b 人工：新屏回执后再次翻页"));
+        }
+
+        //   幻灯片：回执前不挂钟；回执后 0ms 才会推一屏，再等下一屏的回执
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqI);
+            vm.setIntervalMs(0);
+            vm.setPlaying(true);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲b 幻灯片：第一屏交给画面"));
+            waitUntil([] { return false; }, 300);
+            check(vm.cursor() == 0,
+                  QStringLiteral("⑲b 幻灯片：回执前不挂闹钟（cursor=%1）").arg(vm.cursor()));
+            presentFrame(vm);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲b 幻灯片：回执后才推一屏"));
+            waitUntil([] { return false; }, 300);
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲b 幻灯片：下一屏回执前不再推进（cursor=%1）").arg(vm.cursor()));
+            vm.setPlaying(false);
+        }
+
+        //   条漫 → 页模式：即使仍是同一屏，也必须重新等一帧回执；
+        //   否则 m_screenReceipt 永远为 false，前进/后退会被 presented=0 卡死。
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqI);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲c 页模式夹具：第一屏上屏"));
+            presentFrame(vm);
+            check(vm.screenPresented(), QStringLiteral("⑲c 页模式首屏回执"));
+            vm.setWebtoon(true);
+            vm.setWebtoon(false);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲c 条漫切回页模式：当前屏仍在"));
+            check(vm.presentationPending(),
+                  QStringLiteral("⑲c 条漫切回页模式后必须重新等呈现回执"));
+            presentFrame(vm);
+            check(vm.screenPresented(), QStringLiteral("⑲c 切回页模式后回执成立"));
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲c 切回页模式后前进有效"));
+        }
+
+        //   DirectTile 失败回退普通图：占位状态曾经交屏、也消耗过一帧时，
+        //   回退普通图后仍必须重新进入待回执态，不能因 presented=0 卡死翻页。
+        {
+            const QString rootHuge = tmp.filePath(QStringLiteral("huge"));
+            check(makeHugeImage(rootHuge, QStringLiteral("a_huge.jpg"))
+                      && makeImages(rootHuge, 1),
+                  QStringLiteral("⑲d 大图夹具：3841x1 ICC JPEG + 小图写入成功"));
+            Sequence sqHuge;
+            check(scanAll(sqHuge, rootHuge) && sqHuge.count() == 2,
+                  QStringLiteral("⑲d 大图夹具：扫描到 2 条（实际 %1）").arg(sqHuge.count()));
+            fetch::ViewerModel vm(true, true, nullptr);
+            vm.setTileRender(true);
+            vm.setSequence(&sqHuge);
+            check(waitUntil([&] {
+                      return !vm.imageA().isNull();
+                  }, 5000),
+                  QStringLiteral("⑲d DirectTile 占位或回退图交屏"));
+            //   占位图 1x1：模拟 QML 在 DirectTile 源行覆盖前先来了一帧。
+            if (vm.imageA().size() == QSize(1, 1))
+                presentFrame(vm);
+            check(waitUntil([&] {
+                      return !vm.imageA().isNull()
+                             && vm.imageA().size() != QSize(1, 1);
+                  }, 5000),
+                  QStringLiteral("⑲d DirectTile 失败后普通图回退上屏"));
+            presentFrame(vm);
+            check(vm.screenPresented(),
+                  QStringLiteral("⑲d 回退普通图后重新拿到呈现回执"));
+            vm.stepPage(+1);
+            check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
+                  QStringLiteral("⑲d 回退普通图后翻页有效"));
+            vm.setTileRender(false);
+        }
+    }
+
     // ══ ⑤ 真素材（`-d <目录>`）：可选，用真实图集跑同一件事 ══
     //   ★ 只读素材：不写进度文件、不改设置。用途 = 手工验收（第 9 节清单）。
     if (!realDir.isEmpty()) {
@@ -1055,7 +1386,7 @@ int runViewerSelfTest(const QString &realDir)
                            .arg(sq.count()).arg(scanClock.elapsed()));
         if (scanned && sq.count() > 100) {
             for (int layout = 0; layout < 2; ++layout) {
-                fetch::ViewerModel vm(true, nullptr);
+                fetch::ViewerModel vm(true, true, nullptr);
                 vm.setSequence(&sq);
                 vm.setDoublePage(layout == 1);
                 vm.setIntervalMs(0);
@@ -1074,16 +1405,16 @@ int runViewerSelfTest(const QString &realDir)
                 const int half = 5000;
                 QElapsedTimer pump;
                 pump.start();
-                while (pump.elapsed() < half) {             // 前一半（每轮喂一帧）
+                while (pump.elapsed() < half) {             // 前一半
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-                    vm.framePresented();
+                    presentFrame(vm);
                     QThread::msleep(0);
                 }
                 const int firstHalf = r.advanced;
                 pump.restart();
                 while (pump.elapsed() < half) {             // 后一半
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
-                    vm.framePresented();
+                    presentFrame(vm);
                     QThread::msleep(0);
                 }
                 r.ms = t.elapsed();
@@ -1136,8 +1467,16 @@ int runViewerSelfTest(const QString &realDir)
             app::AppSettings s;
             s.load();                                   // 文件不存在 ⇒ 成员初值
             check(s.prefetch(), QStringLiteral("⑥ 设置：默认**开**"));
+            check(!s.tileRender(), QStringLiteral("⑥ 设置：分块渲染默认**关**"));
+            check(!s.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 设置：分块到达即显示默认**关**（先等新屏就绪）"));
             s.setPrefetch(false);
+            s.setTileRender(true);
+            s.setRevealTilesAsTheyArrive(true);
             check(!s.prefetch(), QStringLiteral("⑥ 设置：可以关掉"));
+            check(s.tileRender(), QStringLiteral("⑥ 设置：分块渲染可以打开"));
+            check(s.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 设置：分块到达即显示可以打开"));
             check(s.dirty(), QStringLiteral("⑥ 设置：setter 只标脏、不写盘"));
             s.saveNow();
             check(!s.dirty(), QStringLiteral("⑥ 设置：saveNow 清脏标记"));
@@ -1146,6 +1485,22 @@ int runViewerSelfTest(const QString &realDir)
             app::AppSettings after;
             after.load();
             check(!after.prefetch(), QStringLiteral("⑥ 设置：saveNow 之后文件里是**关**"));
+            check(after.tileRender(), QStringLiteral("⑥ 设置：saveNow 之后分块渲染是**开**"));
+            check(after.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 设置：saveNow 之后分块到达即显示是**开**"));
+        }
+        //   ★ 旧键迁移（2026-12-23）：设置改名不能把用户已经打开的开关丢掉。
+        if (writeSettings("{\"progressiveTileReveal\":true}")) {
+            app::AppSettings mig;
+            mig.load();
+            check(mig.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 迁移：旧键 progressiveTileReveal ⇒ 分块到达即显示"));
+        }
+        if (writeSettings("{\"progressiveTileReveal\":true,\"revealTilesAsTheyArrive\":false}")) {
+            app::AppSettings both;
+            both.load();
+            check(!both.revealTilesAsTheyArrive(),
+                  QStringLiteral("⑥ 迁移：新键 revealTilesAsTheyArrive 优先于旧键"));
         }
         //   ★ 迁移：旧键 `prefetchWindow`(0–8) ⇒ 开关（> 0 = 开）；旧键**不删**
         //     （用户自己的配置文件，不替人做清理）。
@@ -1229,9 +1584,8 @@ int runViewerSelfTest(const QString &realDir)
         QFile::remove(settingsPath);
     }
 
-    // ══ ⑮ 预取深度：纯函数边界（`prefetchdepth.h`，设计 §15.3）══
-    //   ★ 规则本身不依赖事件循环 / 素材 ⇒ 在这里直接把边界钉死；行为（谁被派活）
-    //     由 ①②③④ 的播放用例与真机日志覆盖。
+    // ══ ⑮ CPU 拓扑 / 共享内存预算（旧预取深度已内收到解码模块）══
+    //   旧的 `depthFor / withinBudget` 测试随深层窗口算法一起删除；性能核与预算仍要自检。
     {
         check(cputopology::performanceCores() >= 1
                   && cputopology::performanceCores() <= cputopology::logicalCores(),
@@ -1239,47 +1593,15 @@ int runViewerSelfTest(const QString &realDir)
                   .arg(cputopology::performanceCores()).arg(cputopology::logicalCores())
                   .arg(cputopology::decodeThreads())
                   .arg(prefetch::budgetBytes() / (1024 * 1024)));
-        using prefetch::depthFor;
-        using prefetch::withinBudget;
-        check(depthFor(20, 0.0, 66.0) == 1,
-              QStringLiteral("⑮ 闲下来（速度 0）⇒ 1"));
-        check(depthFor(20, 2.0, 66.0) == 3,
-              QStringLiteral("⑮ 手翻 2 张/s ⇒ 1 + 2 张兜底 = 3"));
-        check(depthFor(20, 125.0, 66.0) == 11,
-              QStringLiteral("⑮ 0ms 双幅（125 张/s、66ms）= ceil(8.25)+2 ⇒ 11"));
-        check(depthFor(2, 125.0, 66.0) == 11,
-              QStringLiteral("⑮ 核数**不再夹深度**（并发由 inFlightLimit 管）"));
-        check(depthFor(1, 125.0, 66.0) == 2,
-              QStringLiteral("⑮ 单核兜底 ⇒ 2 张"));
-        check(depthFor(20, 62.5, 35.0) == 5,
-              QStringLiteral("⑮ 收藏库普通张（62.5 张/s、35ms）= ceil(2.19)+2 ⇒ 5"));
-        check(depthFor(20, 125.0, 2000.0) == 252,
-              QStringLiteral("⑮ 慢解码按公式给 252，实际由**字节预算**截"));
-        check(depthFor(20, 125.0, 0.0) == 1,
-              QStringLiteral("⑮ 没有耗时样本 ⇒ 1"));
-        check(depthFor(20, 2.0, 50.0) == 3,
-              QStringLiteral("⑮ 手翻很慢也留 2 张余量（原 1 张）"));
-
-        //   ★★ 窗口洪水（2026-12-09）：预算按**这批要派的条目**累计，不是"当前屏平均"。
-        const qint64 mb25 = 25LL * 1024 * 1024;
-        const qint64 mb160 = 160LL * 1024 * 1024;
-        const qint64 mb256 = 256LL * 1024 * 1024;
-        check(withinBudget(0, mb160, 0),
-              QStringLiteral("⑮ 第一张永远放行（单张再大也要能解）"));
-        check(withinBudget(0, mb160, 1, mb256),
-              QStringLiteral("⑮ 160MB 单张在 256MB 窗口里放得下"));
-        check(!withinBudget(mb160, mb160, 1, mb256),
-              QStringLiteral("⑮ 已有一张 160MB ⇒ 第二张放不进 256MB 窗口（洪水修复点）"));
-        //   ★ 显式给 1 GiB：预算本身按物理内存缩放（ram/8，夹 [128 MiB, 1 GiB]），
-        //     这里验的是"1 GiB 窗口放得下两张 160MB"，不该被跑测试的机器内存影响。
-        check(withinBudget(mb160, mb160, 1, 1024LL * 1024 * 1024),
-              QStringLiteral("⑮ 1GiB 预算 ⇒ 两张 160MB 放得下（播放时拉满）"));
-        check(withinBudget(0, mb25, 1, mb256),
-              QStringLiteral("⑮ 25MB 的图可以放到第二张"));
-        check(!withinBudget(240 * 1024 * 1024, mb25, 1, mb256),
-              QStringLiteral("⑮ 已用 240MB ⇒ 再放 25MB 超预算"));
-        check(withinBudget(240 * 1024 * 1024, 8 * 1024 * 1024, 1, mb256),
-              QStringLiteral("⑮ 已用 240MB ⇒ 8MB 仍放得下"));
+        const qint64 GiB = 1024LL * 1024 * 1024;
+        check(prefetch::budgetForBytes(16 * GiB, 32 * GiB) == 4 * GiB,
+              QStringLiteral("⑮ 预算：大内存夹在 4 GiB 上限"));
+        check(prefetch::budgetForBytes(1 * GiB, 3 * GiB) == 1 * GiB - 3 * GiB / 16,
+              QStringLiteral("⑮ 预算：可用内存减去总内存 1/16 保留区"));
+        check(prefetch::budgetForBytes(0, 32 * GiB) == 1 * GiB,
+              QStringLiteral("⑮ 预算：读不到可用内存时退回旧口径"));
+        check(prefetch::budgetForBytes(10LL * 1024 * 1024, 32 * GiB) == 64LL * 1024 * 1024,
+              QStringLiteral("⑮ 预算：低于下限时夹到 64 MiB"));
     }
 
     // ══ ⑯ OSD：probe/EXIF 在**工作线程**读（GUI 线程 0 I/O）；快翻时降级 ══
@@ -1294,7 +1616,7 @@ int runViewerSelfTest(const QString &realDir)
         check(okE && sqE.count() == 6,
               QStringLiteral("⑯ 夹具：扫描到 6 条（实际 %1）").arg(sqE.count()));
         if (okE && sqE.count() == 6) {
-            fetch::ViewerModel vm(true, nullptr);
+            fetch::ViewerModel vm(true, true, nullptr);
             vm.setSequence(&sqE);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 10000),
                   QStringLiteral("⑯ 首屏上屏"));
@@ -1340,7 +1662,7 @@ int runViewerSelfTest(const QString &realDir)
         const bool scanned = scanAll(sq, rootH);
         check(scanned && sq.count() == 3, QStringLiteral("⑰ 夹具：扫描到 3 条（实际 %1）").arg(sq.count()));
 
-        fetch::ViewerModel vm(true, nullptr);
+        fetch::ViewerModel vm(true, true, nullptr);
         vm.setSequence(&sq);
         vm.setViewport(201, 200, 1.0);          // 列宽 400 ⇒ globalScale 0.5025，框高 376.875
         vm.setWebtoon(true);
@@ -1395,6 +1717,206 @@ int runViewerSelfTest(const QString &realDir)
         check(seen.size() == 1,
               QStringLiteral("⑱ 平移 100 源行，行带 (y,h) 只有 1 种（实际 %1 种）")
                   .arg(seen.size()));
+    }
+
+    // ══ ⑳ 降采样纹理 placement：scale 必须按"设备/纹理"换算 ══
+    //   4× 降采样时，旧换算会把 srcPerDst 放大 16×（采样越出纹理 ⇒ 黑）。
+    {
+        gpuscale::Params p;
+        const QSize sourceSize(2000, 1500);
+        const QSize textureSize(500, 375);
+        gpuscale::ImagePlacement base;
+        base.srcRect = QRect(0, 0, 2000, 1500);
+        base.dstRect = QRect(0, 0, 800, 600);
+        base.scale = 0.4;                    // 设备像素 / 源像素
+        base.full = QSize(800, 600);
+        base.off = QPoint(0, 0);
+        const gpuscale::ImagePlacement tex =
+            gpuscale::placementForTexture(base, sourceSize, textureSize);
+        check(tex.srcRect == QRect(0, 0, 500, 375),
+              QStringLiteral("⑳ srcRect 换算到纹理坐标（实际 %1x%2）")
+                  .arg(tex.srcRect.width()).arg(tex.srcRect.height()));
+        check(qAbs(tex.scale - 1.6) < 1e-9,
+              QStringLiteral("⑳ scale = 设备/纹理 = 1.6（实际 %1）").arg(tex.scale));
+        const gpuscale::ImagePlacement same =
+            gpuscale::placementForTexture(base, sourceSize, sourceSize);
+        check(qAbs(same.scale - 0.4) < 1e-9,
+              QStringLiteral("⑳ 纹理=源时 scale 不变（实际 %1）").arg(same.scale));
+        const gpuscale::Plan pl = gpuscale::makePlacementPlan(textureSize, QSize(800, 600), tex, p);
+        check(qAbs(double(pl.srcPerDstX) - 0.625) < 1e-5,
+              QStringLiteral("⑳ srcPerDst = 纹理/设备 = 0.625（实际 %1）")
+                  .arg(double(pl.srcPerDstX)));
+    }
+
+    // ══ ㉑ 分块几何：覆盖/不重叠/源余量/采样中心，与整图 Plan 同口径 ══
+    //   渲染侧只按返回的 TileSpec 取图、上传、画；这里验证几何不重不漏，
+    //   且每块的采样中心平移回整图后与整图那一趟完全相同。
+    {
+        struct Case {
+            const char *name;
+            QSize src, full, target;
+            QRect dstRect;
+            QPoint off;
+            int maxTex;
+        };
+        const Case cases[] = {
+            { "fit-preview", QSize(2000, 1000), QSize(1500, 750), QSize(1500, 950),
+              QRect(0, 100, 1500, 750), QPoint(0, -100), 8192 },
+            { "1:1-visible", QSize(4000, 3000), QSize(4000, 3000), QSize(1500, 950),
+              QRect(0, 0, 1500, 950), QPoint(0, 0), 8192 },
+            { "upscale", QSize(1000, 800), QSize(2000, 1600), QSize(1500, 950),
+              QRect(0, 0, 1500, 950), QPoint(0, 0), 512 },
+            { "small-maxtex", QSize(2000, 1000), QSize(1500, 750), QSize(1500, 950),
+              QRect(0, 100, 1500, 750), QPoint(0, -100), 256 },
+            { "panned", QSize(4000, 3000), QSize(4000, 3000), QSize(1500, 950),
+              QRect(0, 0, 1500, 950), QPoint(371, 529), 8192 },
+        };
+        for (const Case &c : cases) {
+            gpuscale::Params p;             // 默认 Lanczos 3（AR 最严）
+            gpuscale::ImagePlacement im;
+            im.srcRect = QRect(QPoint(0, 0), c.src);
+            im.dstRect = c.dstRect;
+            im.scale = double(c.full.width()) / double(c.src.width());
+            im.full = c.full;
+            im.off = c.off;
+            const gpuscale::Plan whole =
+                gpuscale::makePlacementPlan(c.src, c.target, im, p);
+            check(whole.valid(), QStringLiteral("㉑ %1：整图 Plan 有效").arg(c.name));
+            const QVector<gpuscale::TileSpec> tiles =
+                gpuscale::makeTilePlans(whole, c.target, c.maxTex);
+            check(!tiles.isEmpty(), QStringLiteral("㉑ %1：产生了 tile").arg(c.name));
+            const QRect targetRect(QPoint(0, 0), c.target);
+            const QRect visible = whole.dstRect.intersected(targetRect);
+            QRegion cover;
+            bool overlap = false, inside = true, shapeOk = true, texOk = true;
+            bool centerOk = true;
+            qint64 area = 0;
+            const double baseScaleX = double(c.src.width()) / double(c.full.width());
+            const double baseScaleY = double(c.src.height()) / double(c.full.height());
+            const double wholeScaleX = whole.useAR ? baseScaleX : whole.srcPerDstX;
+            const double wholeScaleY = whole.useAR ? baseScaleY : whole.srcPerDstY;
+            for (const gpuscale::TileSpec &ts : tiles) {
+                const gpuscale::Plan &tp = ts.plan;
+                if (!tp.valid() || !tp.tile || tp.targetH != c.target.height()
+                    || tp.targetRect.width() != tp.dst.width()
+                    || tp.targetRect.height() != tp.dst.height()
+                    || tp.targetRect.size() != tp.dst
+                    || tp.src != ts.srcRect.size()
+                    || ts.srcRect.width() > c.maxTex || ts.srcRect.height() > c.maxTex
+                    || !QRect(QPoint(0, 0), whole.src).contains(ts.srcRect)) {
+                    shapeOk = false;
+                }
+                if (tp.src.width() > c.maxTex || tp.src.height() > c.maxTex)
+                    texOk = false;
+                if (!targetRect.contains(tp.targetRect)
+                    || !visible.contains(tp.targetRect))
+                    inside = false;
+                if (cover.intersects(tp.targetRect)) overlap = true;
+                cover += tp.targetRect;
+                area += qint64(tp.targetRect.width()) * tp.targetRect.height();
+                //   每块取三个点：左上、右中、右下（覆盖 x/y 两端）
+                const QPoint pts[3] = {
+                    QPoint(0, 0),
+                    QPoint(tp.dst.width() - 1, tp.dst.height() / 2),
+                    QPoint(tp.dst.width() - 1, tp.dst.height() - 1),
+                };
+                for (const QPoint &q : pts) {
+                    const double gx = tp.tileOutOrigin.x() + tp.offX + q.x();
+                    const double gy = tp.tileOutOrigin.y() + tp.offY + q.y();
+                    const double cx = (gx + 0.5) * wholeScaleX - 0.5;
+                    const double cy = (gy + 0.5) * wholeScaleY - 0.5;
+                    const double tcx = (tp.offX + q.x() + 0.5) * tp.srcPerDstX - 0.5
+                                       + tp.srcShiftX + tp.tileTexOrigin.x();
+                    const double tcy = (tp.offY + q.y() + 0.5) * tp.srcPerDstY - 0.5
+                                       + tp.srcShiftY + tp.tileTexOrigin.y();
+                    if (qAbs(cx - tcx) > 2e-3 || qAbs(cy - tcy) > 2e-3)
+                        centerOk = false;
+                }
+            }
+            check(shapeOk, QStringLiteral("㉑ %1：tile Plan/源/目标形状一致").arg(c.name));
+            check(texOk, QStringLiteral("㉑ %1：每块源纹理不超过 maxTex").arg(c.name));
+            check(inside, QStringLiteral("㉑ %1：tile 目标都在可见区内").arg(c.name));
+            check(!overlap, QStringLiteral("㉑ %1：tile 目标互不重叠").arg(c.name));
+            check(cover.boundingRect() == visible
+                      && area == qint64(visible.width()) * visible.height(),
+                  QStringLiteral("㉑ %1：恰好覆盖可见区（面积 %2，期望 %3）")
+                      .arg(c.name).arg(area)
+                      .arg(qint64(visible.width()) * visible.height()));
+            check(centerOk, QStringLiteral("㉑ %1：采样中心平移回整图后一致").arg(c.name));
+        }
+    }
+
+    // ══ ㉒ 条漫水平源条带：断行/覆盖/共享源块与整条 Plan 同采样 ══
+    {
+        gpuscale::Params p;                       // 默认 Lanczos 3
+        const QSize src(800, 1200), full(600, 6000);
+        const QSize target(800, 1800);            // ring：rows = 1800
+        const int itemDocTop = 200, colX = 100;
+        const gpuscale::Plan base = gpuscale::makeItemPlan(
+            src, full, colX, float(src.width()) / float(full.width()), target.height(), p);
+        const qint64 docA = 250, docB = 5500;
+        const QVector<gpuscale::WtStripGeom> specs = gpuscale::makeWtStripPlans(
+            base, target, itemDocTop, docA, docB, 512, 4096);
+        check(!specs.isEmpty(), QStringLiteral("㉒ 条带几何非空"));
+        qint64 cur = docA;
+        bool contiguous = true, shapeOk = true, centersOk = true, capOk = true;
+        const int rows = target.height();
+        for (const gpuscale::WtStripGeom &g : specs) {
+            if (g.docA != cur || g.docB <= g.docA) contiguous = false;
+            cur = g.docB;
+            const gpuscale::Plan &pl = g.plan;
+            const int slot = int(g.docA % rows);
+            const int len = int(g.docB - g.docA);
+            if (!pl.crop || pl.tile || pl.src != g.srcRect.size()
+                || pl.full != base.full || pl.dst != target
+                || pl.dstRect != QRect(-base.offX, slot, base.full.width(), len)
+                || g.srcRect.x() != 0 || g.srcRect.width() != src.width()
+                || !QRect(QPoint(0, 0), src).contains(g.srcRect)
+                || g.srcRect.height() > 512
+                || pl.offY != int(g.docA - itemDocTop) - slot
+                || g.slotA != slot)
+                shapeOk = false;
+            if (g.srcRect.height() > 512) capOk = false;
+            //   源条带必须覆盖这一块在整图 bounds 里会用到的全部抽头：
+            //   用整图 Plan 的边界公式取整段，再平移到 K 内；超出 K = 采样黑边。
+            const gpuscale::Plan ref = gpuscale::makeStripPlan(base, target, itemDocTop,
+                                                              g.docA, g.docB, g.slotA);
+            if (!ref.valid()) shapeOk = false;
+            const int samples[3] = {
+                slot,
+                slot + len / 2,
+                slot + len - 1,
+            };
+            for (int ty : samples) {
+                const double i = double(ty) + double(pl.offY);
+                const double cropC = (i + 0.5) * double(pl.srcPerDstY) - 0.5
+                                     + double(pl.srcShiftY) + double(pl.tileTexOrigin.y());
+                const double refC = (double(ty) + double(ref.offY) + 0.5)
+                                        * (ref.useAR ? double(src.height()) / double(full.height())
+                                                     : double(ref.srcPerDstY))
+                                    - 0.5;
+                if (qAbs(refC - cropC) > 2e-3)
+                    centersOk = false;
+            }
+            //   整图抽头边界（按 ref 的整图几何算）平移后必须全部落在源条带 K 内。
+            const QByteArray vb = gpuscale::tapBoundsBytes(
+                src.height(), full.height(), ref.offY, ref.dst.height(), p, !ref.useLinearize);
+            if (vb.size() != ref.dst.height() * 16)
+                shapeOk = false;
+            else {
+                const float *f = reinterpret_cast<const float *>(vb.constData());
+                for (int ty = slot; ty < slot + len; ++ty) {
+                    const int lo = int(f[ty * 4 + 0] + 0.5f);
+                    const int hi = int(f[ty * 4 + 1] + 0.5f);
+                    if (lo < g.srcRect.top() || hi > g.srcRect.bottom())
+                        shapeOk = false;
+                }
+            }
+        }
+        check(contiguous && cur == docB, QStringLiteral("㉒ 断行覆盖 [docA,docB) 无缺口/重叠"));
+        check(shapeOk, QStringLiteral("㉒ 每段是 crop Plan，dstRect/源条带/槽行一致"));
+        check(capOk, QStringLiteral("㉒ 源条带高度不超过 maxSourceRows"));
+        check(centersOk, QStringLiteral("㉒ 采样中心 = 整图 makeStripPlan 的中心"));
     }
 
     return check.finish();

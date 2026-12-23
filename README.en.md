@@ -31,6 +31,16 @@ to software rendering automatically when no usable GPU is available.
   preview strip).
 - **Scaling algorithms**: Nearest, Smooth (Qt), Bicubic, Lanczos 2, Lanczos 3 (GPU shaders).
   Under software rendering the app always uses Smooth (Qt) and disables the other choices.
+- **Downsample on load** (Settings → Image, on by default): the first paint decodes only as large
+  as the screen needs (JPEG uses DCT 1/2–1/8), which makes loading faster and prefetching lighter;
+  when not playing and prefetch is idle the current screen is upgraded to the original (geometry and the zoom
+  percentage always follow the source image). Images whose full decode would not fit are
+  force-downsampled even with the setting off (formats without scaled decoding stay full).
+- **Tile rendering** (Settings → Image, off by default): page and webtoon views upload/draw in tiles
+  (at most 1024 source pixels per tile), avoiding oversized GPU textures. Images with a longest side
+  ≥ 3840 prefer the DirectTile sequential stream into a temporary row store and fall back to a normal
+  full decode on failure; “Reveal tiles as they arrive” shows completed tiles progressively. Ordinary
+  images are still decoded in full in RAM.
 - **Decode capability report**: Settings → Decode support lists the suffixes this machine can really
   decode and the component behind each one (built-in Qt / `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0`
   / the external program's path).
@@ -38,8 +48,12 @@ to software rendering automatically when no usable GPU is available.
   WIC covers on Windows (RAW/HEIF, depending on installed codecs). SVG is handled by QtSvg (bundled
   in the AppImage; the dynamically linked build uses the system `qt6-svg`); the gdk-pixbuf librsvg
   loader is an extra fallback when available.
-- **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT (solid archives are not supported: they cannot
-  be read randomly). ZIP (ZipCrypto / AES-256) and RAR passwords are supported.
+- **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT. Solid RAR archives (including encrypted
+  ones) are extracted sequentially by a background thread on demand and cached on disk (the read
+  thread only reads that cache; the next volume is opened in the background ahead of time); the
+  default cache is `~/.cache/photoset-reader/archive-cache` and can be changed in Settings → System.
+  Solid 7z is still unsupported. Nested archives are supported one level deep. ZIP (ZipCrypto /
+  AES-256) and RAR passwords are supported.
 - **Settings**: edits go through a **draft** — only “OK” applies them and writes the file, “Discard”
   writes nothing, and “Restore defaults” only resets the form.
 - **Log level**: Settings → System → Log level (default `warning`), or `--log-level` for one run.
@@ -55,6 +69,8 @@ to software rendering automatically when no usable GPU is available.
 
 Linux requires CMake ≥ 3.21, C++20, **Qt 6.9+** (with Concurrent), libarchive, libexif, liblzma, zlib
 and libunrar. `libheif` is **optional** (loaded at runtime; it only affects EXIF/ICC for HEIC/AVIF).
+`libjpeg-turbo` and `libpng` are **optional** (DirectTile sequential streaming; loaded at runtime
+with dlopen; missing libraries only disable streaming while Qt full decoding keeps working).
 
 ```bash
 ./scripts/install-deps.sh --build        # Arch / Debian·Ubuntu / Fedora / openSUSE

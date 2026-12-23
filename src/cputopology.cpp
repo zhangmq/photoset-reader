@@ -97,8 +97,20 @@ int detectPerformanceCores()
         if (freqs[uint(cpu)] == top) topCpus.push_back(cpu);
     return physicalCoresOf(topCpus);
 }
+
+//   非混合架构没有「性能核 / 能效核」之分 ⇒ 物理核 = 性能核。
+//   此前回落成逻辑核（超线程也算一个）会把解码池开大一倍（245 上 4T 误算成 4）。
+int physicalCoreCount()
+{
+    const QString online = readFile(QStringLiteral("/sys/devices/system/cpu/online"));
+    const QVector<int> cpus = parseCpuList(online);
+    if (cpus.isEmpty()) return 0;
+    const int n = physicalCoresOf(cpus);
+    return (n >= 1 && n <= logicalCores()) ? n : 0;
+}
 #else
 int detectPerformanceCores() { return 0; }
+int physicalCoreCount() { return 0; }
 #endif
 
 }  // namespace
@@ -108,7 +120,10 @@ int performanceCores()
     static const int n = [] {
         const int logical = logicalCores();
         const int perf = detectPerformanceCores();
-        return (perf >= 1 && perf <= logical) ? perf : logical;
+        if (perf >= 1 && perf <= logical) return perf;
+        const int physical = physicalCoreCount();
+        if (physical >= 1 && physical <= logical) return physical;
+        return logical;
     }();
     return n;
 }

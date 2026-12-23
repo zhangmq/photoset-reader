@@ -80,12 +80,16 @@ void main()
     float off    = p2.w;
     float flipY  = p3.x;
     float axisSize = p3.y;
+    //   p4.w = 源采样平移
+    const float targetFlags = p3.w;
+    //   p3.w = 4 × 目标原点行 + crop(2) + tile(1)
+    const float originY = (axis == 1) ? floor(targetFlags * 0.25) : 0.0;
 
     // 沿轴的输出索引（+ 可见窗口起点 off）。
     //   ★ GL（isYUpInFramebuffer）上 QQuickRhiItem 合成时会镜像 UV，所以垂直趟要把索引翻过来，
     //     否则画面上下颠倒；Vulkan/D3D/Metal 不翻。flipY 由调用方按后端给（见 gpuscale.h）。
     //   flipY == 0 时与 gpubench.cpp 的公式**逐字相同**。
-    float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y) - 0.5;
+    float coord = (axis == 0 ? gl_FragCoord.x : gl_FragCoord.y - originY) - 0.5;
     float r = (flipY > 0.5 && axis == 1) ? (axisSize - 1.0 - coord) : coord;
     //   ★ 窗口模式（条漫：整窗矩形 + 采样偏移，见 gpuscale.h 的 makeWindowPlan）：
     //     输出行 r 对应**条目行** r + off。条目行落在 [0, outN) 之外 ⇒ 这个像素不属于
@@ -105,7 +109,7 @@ void main()
     //   ★ 用**精确**的"源像素/输出像素"（模型给的 1/scale），不要拿 inN/outN 反推：
     //     outN 是 ceil 过的整数，反推出来的比例差 0.1% ⇒ 3300 行的带上两端错 3–4 行。
     float scale = (p3.z > 0.0) ? p3.z : float(inN) / float(outN);
-    float center = (i + 0.5) * scale - 0.5;
+    float center = (i + 0.5) * scale - 0.5 + p4.w;
     if (flt == 3)                       // 最近邻（像素完美通路）：唯一的抽头取四舍五入后的整像素
         center = floor(center + 0.5);
 

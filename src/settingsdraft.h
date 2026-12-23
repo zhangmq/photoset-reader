@@ -30,10 +30,15 @@ class SettingsDraft : public QObject
     Q_PROPERTY(QString logLevel READ logLevel WRITE setLogLevel NOTIFY changed)
     Q_PROPERTY(int recurseDepth READ recurseDepth WRITE setRecurseDepth NOTIFY changed)
     Q_PROPERTY(bool prefetch READ prefetch WRITE setPrefetch NOTIFY changed)
+    Q_PROPERTY(bool downsampleOnLoad READ downsampleOnLoad WRITE setDownsampleOnLoad NOTIFY changed)
+    Q_PROPERTY(bool tileRender READ tileRender WRITE setTileRender NOTIFY changed)
+    Q_PROPERTY(bool revealTilesAsTheyArrive READ revealTilesAsTheyArrive WRITE setRevealTilesAsTheyArrive NOTIFY changed)
     Q_PROPERTY(bool diagnostics READ diagnostics WRITE setDiagnostics NOTIFY changed)
     Q_PROPERTY(QString diagnosticsDir READ diagnosticsDir CONSTANT)
     Q_PROPERTY(int innerArchiveMaxMb READ innerArchiveMaxMb WRITE setInnerArchiveMaxMb NOTIFY changed)
     Q_PROPERTY(QString favoritesDir READ favoritesDir WRITE setFavoritesDir NOTIFY changed)
+    Q_PROPERTY(QString archiveCacheDir READ archiveCacheDir WRITE setArchiveCacheDir NOTIFY changed)
+    Q_PROPERTY(QString effectiveArchiveCacheDir READ effectiveArchiveCacheDir NOTIFY changed)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
 
 public:
@@ -55,10 +60,15 @@ public:
     QString logLevel() const { return m_settings.logLevel(); }
     int recurseDepth() const { return m_settings.recurseDepth(); }
     bool prefetch() const { return m_settings.prefetch(); }
+    bool downsampleOnLoad() const { return m_settings.downsampleOnLoad(); }
+    bool tileRender() const { return m_settings.tileRender(); }
+    bool revealTilesAsTheyArrive() const { return m_settings.revealTilesAsTheyArrive(); }
     bool diagnostics() const { return m_settings.diagnostics(); }
     QString diagnosticsDir() const;                    // 日志/崩溃文件目录（给设置页显示）
     int innerArchiveMaxMb() const { return m_settings.innerArchiveMaxMb(); }
     QString favoritesDir() const { return m_settings.favoritesDir(); }
+    QString archiveCacheDir() const { return m_settings.archiveCacheDir(); }
+    QString effectiveArchiveCacheDir() const { return m_settings.effectiveArchiveCacheDir(); }
     QString language() const { return m_settings.language(); }
 
     void setDiagnostics(bool on) { if (on == m_settings.diagnostics()) return;
@@ -75,8 +85,12 @@ public:
     void setLogLevel(const QString &v) { m_settings.setLogLevel(v); emit changed(); }
     void setRecurseDepth(int v) { m_settings.setRecurseDepth(v); emit changed(); }
     void setPrefetch(bool on) { m_settings.setPrefetch(on); emit changed(); }
+    void setDownsampleOnLoad(bool on) { m_settings.setDownsampleOnLoad(on); emit changed(); }
+    void setTileRender(bool on) { m_settings.setTileRender(on); emit changed(); }
+    void setRevealTilesAsTheyArrive(bool on) { m_settings.setRevealTilesAsTheyArrive(on); emit changed(); }
     void setInnerArchiveMaxMb(int v) { m_settings.setInnerArchiveMaxMb(v); emit changed(); }
     void setFavoritesDir(const QString &v) { m_settings.setFavoritesDir(v); emit changed(); }
+    void setArchiveCacheDir(const QString &v) { m_settings.setArchiveCacheDir(v); emit changed(); }
     void setLanguage(const QString &v) { m_settings.setLanguage(v); emit changed(); }
 
 signals:

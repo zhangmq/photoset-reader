@@ -84,7 +84,7 @@ struct Row {
 Row runOne(const Sequence &seq, int L, bool doublePage, int wanted, int intervalMs, int timeoutMs)
 {
     Row r;
-    fetch::ViewerModel vm(L, nullptr);
+    fetch::ViewerModel vm(L, false, nullptr);   // bench：不启用载入降采样（保持整解口径）
     vm.setSequence(&seq);
     vm.setDoublePage(doublePage);
     vm.setIntervalMs(intervalMs);
@@ -105,18 +105,13 @@ Row runOne(const Sequence &seq, int L, bool doublePage, int wanted, int interval
     });
 
     vm.setPlaying(true);
-    //   ★ 扮演显示器：按 60 Hz 喂帧 —— 换屏只发生在 `framePresented()` 里（每帧最多一屏），
-    //     不喂帧就会永远停在第一屏（2026-11-06 起幻灯片是帧驱动的）。
-    constexpr int kFrameMs = 16;
-    qint64 nextFrame = 0;
+    //   页模式幻灯片由单发停留闹钟驱动，但推进要等当前屏的呈现回执；
+    //   这里没有 QML 窗口，用 `framePresented()` 扮演显示器喂帧。
     while (clock.elapsed() < timeoutMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        vm.framePresented();
         if (gaps.size() >= wanted) break;
         if (!vm.playing()) break;              // 到头
-        if (clock.elapsed() >= nextFrame) {
-            nextFrame = clock.elapsed() + kFrameMs;
-            vm.framePresented();
-        }
         QThread::msleep(0);
     }
     vm.setPlaying(false);

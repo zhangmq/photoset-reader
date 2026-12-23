@@ -103,13 +103,28 @@ Item {
         id: aboutDialog
     }
 
-    // ── 显示时钟（2026-11-06 用户定）：每**呈现一帧**叫一次 viewer ──
-    //   ★ 幻灯片的换屏**只在这里发生**，且每帧最多换一屏 ⇒ 每一屏都至少被画出一帧，
-    //     0 ms 也不会"一帧跳两三页"。节奏 = 刷新率 × 间隔（`ViewerModel::framePresented()`）。
-    //   ★ 只在播放时 running：暂停时不让渲染循环空转（省电）。
+    // ── 呈现回执 ──
+    //   · 条漫播放：FrameAnimation 每帧推进自动滚动（每帧都调 viewer.framePresented）；
+    //   · 页模式：FrameAnimation 只在有 `presentationPending` 时维持帧循环，**triggered
+    //     本身不算呈现回执**——它在当前帧真正渲染之前。页模式回执改挂窗口的
+    //     `afterFrameEnd`（场景图提交完这一帧之后才调 viewer.framePresented），
+    //     保证 `m_shownAtMs` / 挂闹钟锚定在画面已经渲染之后（viewer 的帧号比较保证
+    //     每屏只认第一次回执）。
     FrameAnimation {
-        running: ui.viewer !== null && ui.viewer.playing
-        onTriggered: ui.viewer.framePresented()
+        running: ui.viewer !== null
+                 && ((ui.viewer.playing && ui.viewer.webtoon)
+                     || ui.viewer.presentationPending)
+        onTriggered: {
+            if (ui.viewer !== null && ui.viewer.playing && ui.viewer.webtoon)
+                ui.viewer.framePresented()
+        }
+    }
+    Connections {
+        target: root.Window.window
+        function onAfterFrameEnd() {
+            if (ui.viewer !== null && ui.viewer.presentationPending)
+                ui.viewer.framePresented()
+        }
     }
     Rectangle {
         anchors.fill: parent
@@ -134,6 +149,7 @@ Item {
             anchors.fill: parent
             visible: !root.cpuScale
             algorithm: ui.viewer ? ui.viewer.scaleAlgorithm : "lanczos3"
+            tileRender: ui.viewer ? ui.viewer.tileRender : false
             canvasSource: ui.viewer          // 视口由组件壳按自己的尺寸推给模型
         }
         CpuScalerItem {
@@ -206,8 +222,16 @@ Item {
                 const dy = (w.angleDelta.y !== 0)
                            ? (w.angleDelta.y / 120.0) * root.height * 0.15
                            : w.pixelDelta.y
+                const dx = (w.angleDelta.x !== 0)
+                           ? (w.angleDelta.x / 120.0) * root.width * 0.15
+                           : w.pixelDelta.x
                 if (root.webtoon) ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy
-                else if (dy !== 0) ui.viewer.stepPage(dy < 0 ? +1 : -1)
+                else if (dx !== 0 || dy !== 0)
+                    //   页模式：滚轮/触控板双指滚动只做平移，不翻页（用户 2026-12-23：
+                    //   触控板惯性滚动连续发 wheel，翻页不可控；翻页交给方向键/按钮）。
+                    //   `panBy` 的参数是"内容随指针移动"；滚轮向下要显示下方 ⇒ panY 增大，
+                    //   滚轮向右要显示右侧 ⇒ panX 增大，所以横向取反。
+                    ui.viewer.panBy(-dx, dy)
             }
         }
     }

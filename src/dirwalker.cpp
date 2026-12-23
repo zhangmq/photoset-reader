@@ -31,6 +31,7 @@ bool DirWalker::readDir(const QString &path, int level, DirBatch *out)
     out->dirPath = path;
     out->level = level;
     out->entries.clear();
+    out->skippedDirs.clear();
 
     QDir d(path);
 
@@ -39,7 +40,10 @@ bool DirWalker::readDir(const QString &path, int level, DirBatch *out)
         QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot, QDir::NoSort);
     for (const QFileInfo &fi : dirs) {
         if (!m_hidden && fi.isHidden()) continue;      // 隐藏目录默认不进去
-        if (level + 1 > m_maxDepth) continue;          // 下一层进不去 ⇒ 也不列它
+        if (level + 1 > m_maxDepth) {                  // 下一层进不去 ⇒ 不列它，但记下来
+            out->skippedDirs << fi.absoluteFilePath();
+            continue;
+        }
         DirEntry e;
         e.name = fi.fileName();
         e.path = fi.absoluteFilePath();

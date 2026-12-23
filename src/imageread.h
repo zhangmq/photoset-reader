@@ -29,6 +29,8 @@ struct Location {
     QStringList members;
     int         page = 0;
     qint64      innerArchiveMaxMb = kDefaultInnerArchiveMaxMb;
+    //   顺序包（solid RAR）的解码缓存目录；空 = 默认 CacheLocation/archive-cache。
+    QString     archiveCacheDir;
     //   ★ **每层容器的密码**（2026-11-03 加密压缩包）：与 `members` 对齐 ——
     //     `passwords[0]` = 最外层容器（`diskPath`），`passwords[i]` = 第 i 层嵌套容器
     //     （即 `members[i-1]`）；最后一项（叶子本身）没用。
@@ -65,7 +67,7 @@ struct Loaded {
     int    passwordLevel = -1;
     bool   hasBytes      = false;
     //   ★ 预取自适应的输入（2026-12-09）：**取字节**与**解码**分开计时。
-    //     合起来 = 单张耗时 D（`prefetch::depthFor` 的入参）；分开计时是为了日志能
+    //     合起来 = 单张耗时 D；分开计时是为了日志能
     //     直接分清"读慢"还是"解慢"（容器取字节是串行的，见 slideshow-cache §15.3）。
     qint64 readMs   = 0;
     qint64 decodeMs = 0;
@@ -85,7 +87,11 @@ struct Raw {
     qint64     readMs = 0;
 };
 Raw    readRaw(const Location &loc);
-Loaded decodeRaw(const Raw &raw, int page);
+//   ★ `target` 非空 = 超大图的**降采样显示解码**（P1，issue #11）：由调用方按显示倍率
+//     算好、与源图同坐标系（EXIF 旋转后）；空 = 整解（所有普通图走这条，行为不变）。
+//     ★ 支持原生缩放的 provider 输出 = target；PNG 等不支持缩放的 provider 可能
+//       返回整解源尺寸。源尺寸始终可从 `Sequence::Item::size` 拿到。
+Loaded decodeRaw(const Raw &raw, int page, const QSize &target = QSize());
 
 // 不解码读像素尺寸（扫描判宽窄用）
 QSize imageSize(const Location &loc);
@@ -98,6 +104,11 @@ QImage imageScaled(const Location &loc, const QSize &target);
 //   ★ 带出"**有没有字节可读**"的版本（2026-11-06）：缩略图那条线要给**坏图**画占位、
 //     而给**缺图**留空 —— 原先两者都是空图，分不开（三态：缺图 / 占位 / 残图）。
 QImage imageScaled(const Location &loc, const QSize &target, bool *hasBytes);
+
+//   ★ 2026-12-23：把下一卷的 open 放到后台线程（伪随机 solid RAR wrapper 的一部分）。
+//     只预打开并保留句柄；真正解压仍由后台线程按 dataAt 需求从 cursor 顺序进行。
+//     loc 必须是“盘上容器里的一级成员”（`members.size() == 1`）；其它情况下静默忽略。
+void prewarmArchive(const Location &loc);
 
 // 一张源图有几页（多页 TIFF 等）；1 = 普通单页图
 int pageCount(const QString &path);

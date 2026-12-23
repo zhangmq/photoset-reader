@@ -41,6 +41,7 @@ public:
     ~GpuScalerRenderer() override
     {
         resetWt();
+        releaseTilePool();
         for (gpuscale::Pipeline *p : m_pipes) delete p;
         delete m_blit;
         delete m_pipe;
@@ -55,6 +56,7 @@ public:
         delete m_pipe;
         m_pipe = new gpuscale::Pipeline(rhi());
         m_pipeRhi = rhi();
+        releaseTilePool();
         //   ★ 每条一份管线（各自持有 线性化/H 的中间纹理 —— 因为末端 V 趟要等**同一个
         //     pass** 才执行，中间纹理必须活到那一刻）。源纹理**不在**这里：
         //     它是渲染器源纹理池里的共享资源（`setSourceTexture`）。
@@ -80,6 +82,7 @@ public:
         m_surf = it->surfaces();             // 页模式（以及 PHOTOSET_SCROLL_OFF 的对照路径）
         m_plans = it->plans();
         m_webtoon = it->webtoonCanvas();
+        m_tileRender = it->tileRender();
         m_params = it->params();             // 算法变了 ⇒ 代际之外的第二个作废键
     }
 
@@ -151,11 +154,174 @@ public:
         if (e.tex) { e.tex->destroy(); delete e.tex; e.tex = nullptr; }
     }
 
+    //   ── 分块（tile，2026-12-17）：源纹理缓存 ─────────────────────────────
+    //   源纹理只装"一个带核余量的 tile"，不再装整张图。键 = 图像内容键 + 源矩形；
+    //   渲染按整图输出坐标切格子，每块只画可见片；几何/采样仍走 gpuscale::Plan。
+    struct TileSrc {
+        quint64 imageKey = 0;
+        QRect   src;
+        QRhiTexture *tex = nullptr;
+        quint64 key = 0;
+        quint64 lastUse = 0;
+        qint64  bytes = 0;
+    };
+    struct TileJob {
+        QRhiTexture *tex = nullptr;
+        QSize texSize;
+        quint64 texKey = 0;
+        gpuscale::Plan plan;
+    };
+    static quint64 tileKeyFor(quint64 imageKey, const QRect &r)
+    {
+        quint64 k = imageKey;
+        auto mix = [&k](quint64 v) {
+            k ^= v + 0x9e3779b97f4a7c15ULL + (k << 6) + (k >> 2);
+        };
+        mix(quint64(r.x()));
+        mix(quint64(r.y()));
+        mix(quint64(r.width()));
+        mix(quint64(r.height()));
+        return k ? k : 1;
+    }
+    TileSrc *findTileSrc(quint64 imageKey, const QRect &r)
+    {
+        for (TileSrc &t : m_tilePool)
+            if (t.imageKey == imageKey && t.src == r) return &t;
+        return nullptr;
+    }
+    void releaseTilePool()
+    {
+        //   先解除管线对 tile 源纹理的引用（外部纹理不归管线销毁）。
+        for (gpuscale::Pipeline *p : m_pipes) p->clearSourceTexture();
+        for (gpuscale::Pipeline *p : m_wtPipes) p->clearSourceTexture();
+        for (TileSrc &t : m_tilePool) {
+            if (t.tex) { t.tex->destroy(); delete t.tex; t.tex = nullptr; }
+        }
+        m_tilePool.clear();
+    }
+    TileSrc *ensureTileSrc(const QImage &img, quint64 imageKey, const QRect &src,
+                           QRhiResourceUpdateBatch *rub, bool *created)
+    {
+        if (TileSrc *t = findTileSrc(imageKey, src)) return t;
+        if (img.isNull() || src.isEmpty()) return nullptr;
+        QRhiTexture *tex = rhi()->newTexture(fmtForImage(rhi(), img), src.size(), 1);
+        if (!tex) return nullptr;
+        tex->setName(QByteArrayLiteral("gpuscale.tile.src"));
+        QElapsedTimer c;
+        c.start();
+        if (!tex->create()) {
+            delete tex;
+            return nullptr;
+        }
+        if (rub) {
+            //   能直传就按 QImage 的内存布局直接切子块上传；否则只转换这一块。
+            if (tex->format() == QRhiTexture::BGRA8 && img.format() == QImage::Format_RGB32) {
+                QRhiTextureSubresourceUploadDescription sub(img);
+                sub.setSourceTopLeft(src.topLeft());
+                sub.setSourceSize(src.size());
+                sub.setDestinationTopLeft(QPoint(0, 0));
+                rub->uploadTexture(tex, QRhiTextureUploadDescription(
+                                           QRhiTextureUploadEntry(0, 0, sub)));
+            } else {
+                QImage up = img.copy(src);
+                if (tex->format() == QRhiTexture::RGBA8
+                    && up.format() != QImage::Format_RGBA8888
+                    && up.format() != QImage::Format_RGBA8888_Premultiplied)
+                    up = up.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                rub->uploadTexture(tex, up);
+            }
+        }
+        TileSrc t;
+        t.imageKey = imageKey;
+        t.src = src;
+        t.tex = tex;
+        t.key = tileKeyFor(imageKey, src);
+        t.lastUse = m_frame;
+        t.bytes = qint64(src.width()) * src.height() * 4;
+        m_tilePool << t;
+        if (created) *created = true;
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] tile src create %1x%2 (%3 KB) %4ms")
+                   .arg(src.width()).arg(src.height())
+                   .arg(t.bytes / 1024).arg(c.nsecsElapsed() / 1000000);
+        return &m_tilePool.last();
+    }
+    //   超大图 P2：源缓存里的那一块已经是临时存储裁好的 QImage（RGBA8888），
+    //   不需要再从整图 QImage 取子块；键仍按"整图源身份 + 源矩形"。
+    TileSrc *ensureTileSrcFromCrop(const QImage &crop, quint64 sourceKey,
+                                   const QRect &srcKey, QRhiResourceUpdateBatch *rub,
+                                   bool *created)
+    {
+        if (TileSrc *t = findTileSrc(sourceKey, srcKey)) return t;
+        if (crop.isNull()) return nullptr;
+        const QRhiTexture::Format fmt = fmtForImage(rhi(), crop);
+        QRhiTexture *tex = rhi()->newTexture(fmt, crop.size(), 1);
+        if (!tex) return nullptr;
+        tex->setName(QByteArrayLiteral("gpuscale.tile.src"));
+        QElapsedTimer c;
+        c.start();
+        if (!tex->create()) {
+            delete tex;
+            return nullptr;
+        }
+        if (rub) {
+            if (fmt == QRhiTexture::BGRA8 && crop.format() == QImage::Format_RGB32) {
+                rub->uploadTexture(tex, crop);
+            } else {
+                QImage up = crop;
+                if (fmt == QRhiTexture::RGBA8
+                    && up.format() != QImage::Format_RGBA8888
+                    && up.format() != QImage::Format_RGBA8888_Premultiplied)
+                    up = up.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+                rub->uploadTexture(tex, up);
+            }
+        }
+        TileSrc t;
+        t.imageKey = sourceKey;
+        t.src = srcKey;
+        t.tex = tex;
+        t.key = tileKeyFor(sourceKey, srcKey);
+        t.lastUse = m_frame;
+        t.bytes = qint64(crop.width()) * crop.height() * 4;
+        m_tilePool << t;
+        if (created) *created = true;
+        qCDebug(lcGpu).noquote()
+            << QStringLiteral("[gpu] tile src create(crop) %1x%2 (%3 KB) %4ms")
+                   .arg(crop.width()).arg(crop.height())
+                   .arg(t.bytes / 1024).arg(c.nsecsElapsed() / 1000000);
+        return &m_tilePool.last();
+    }
+    void evictTilePool(const QSet<quint64> &used)
+    {
+        //   先保证当前帧用到的 tile 不被淘汰；其它按 LRU 收到共享预算内。
+        qint64 total = 0;
+        for (const TileSrc &t : m_tilePool) total += t.bytes;
+        constexpr qint64 kTileVramBudget = 128LL * 1024 * 1024;
+        while (total > kTileVramBudget) {
+            int victim = -1;
+            quint64 oldest = ~0ULL;
+            for (int i = 0; i < m_tilePool.size(); ++i) {
+                const TileSrc &t = m_tilePool[i];
+                if (used.contains(t.key)) continue;
+                if (t.lastUse < oldest) {
+                    oldest = t.lastUse;
+                    victim = i;
+                }
+            }
+            if (victim < 0) break;
+            TileSrc &t = m_tilePool[victim];
+            total -= t.bytes;
+            if (t.tex) { t.tex->destroy(); delete t.tex; t.tex = nullptr; }
+            m_tilePool.remove(victim);
+        }
+    }
+
     //   切到条漫：页模式的源纹理池 / 页管线工作纹理都不再画了 ⇒ 还给系统
     //   （设计 23 §3.4，2026-12-11）。回页模式时 `ensureSrc` / `prepare` 自然重建。
     //   ★ 只放**尺寸相关**的纹理；`Pipeline` 对象、QRhi 管线 / SRB / UBO 保留。
     void releasePageResources()
     {
+        releaseTilePool();
         for (SrcEntry &e : m_srcPool)
             releaseSrc(e);
         m_srcPool.clear();
@@ -171,6 +337,23 @@ public:
                       const QVector<GpuScalerItem::Snapshot> &surf,
                       const QVector<gpuscale::Plan> &plans)
     {
+        if (m_tileRender) {
+            //   切到分块：整图源纹理立刻还回去（否则切开关后旧的大纹理还占着）。
+            if (!m_srcPool.isEmpty()) {
+                for (SrcEntry &e : m_srcPool) releaseSrc(e);
+                m_srcPool.clear();
+                for (gpuscale::Pipeline *p : m_pipes) {
+                    p->clearSourceTexture();
+                    p->releaseWorkingTextures();
+                }
+                m_drawPipes.clear();
+                m_lastSrcMb = 0;
+            }
+            renderTiledCanvas(cb, rt, surf, plans);
+            return;
+        }
+        //   切回整图：分块的源 tile 缓存不再需要，释放显存。
+        if (!m_tilePool.isEmpty()) releaseTilePool();
         if (!m_pipe || !m_pipe->isValid())
             return;
         if (rt->pixelSize().isEmpty())
@@ -229,7 +412,7 @@ public:
         for (int i : m_wantIdx) {
             const auto &s = surf[i];
             bool created = false;
-            SrcEntry *e = ensureSrc(s.image.cacheKey(), s.srcSize, s.image, &created);
+            SrcEntry *e = ensureSrc(s.image.cacheKey(), s.image.size(), s.image, &created);
             if (!e) continue;
             const bool onScreen = plans[i].valid();
             const bool due = !e->uploaded && (onScreen || e->createdFrame < m_frame);
@@ -277,7 +460,7 @@ public:
             const auto &s = surf[m_draw[n]];
             //   ★ 源纹理的**内容键**（cacheKey）一起传：行带缓存靠它判断"还是不是同一张图"
             //     （指针会在释放后被重用，只比指针会把新图当成旧图）。
-            m_pipes[n]->setSourceTexture(findSrc(s.image.cacheKey())->tex, s.srcSize,
+            m_pipes[n]->setSourceTexture(findSrc(s.image.cacheKey())->tex, s.image.size(),
                                          s.image.cacheKey());
             if (m_pipes[n]->prepare(cb, n == 0 ? rub : nullptr, plans[m_draw[n]],
                                     const_cast<QRhiRenderPassDescriptor *>(rp))) {
@@ -301,6 +484,140 @@ public:
         cb->setViewport(QRhiViewport(0, 0, target.width(), target.height()));
         for (gpuscale::Pipeline *pipe : m_drawPipes)
             pipe->drawFinal(cb);                    // 四边形 = 该条的目标矩形
+        cb->endPass();
+    }
+
+    //   ── 分块页模式（2026-12-17）──────────────────────────────────────────
+    //   把整图输出切成"不超过 1024 源/输出像素"的规则格子；可见的每格从整图
+    //   解码纹理里裁出**带核余量**的源 tile，上传成独立纹理，再以局部 Plan 画到
+    //   目标矩形（viewpoint = 该 tile 的屏幕矩形）。每格只负责自己的输出像素，
+    //   采样中心/抽头/权重都与整图 Plan 同源，所以拼接结果与原整图路径一致。
+    void renderTiledCanvas(QRhiCommandBuffer *cb, QRhiRenderTarget *rt,
+                           const QVector<GpuScalerItem::Snapshot> &surf,
+                           const QVector<gpuscale::Plan> &wholePlans)
+    {
+        if (!m_pipe || !m_pipe->isValid()) return;
+        const QSize target = rt->pixelSize();
+        if (target.isEmpty()) return;
+        const QRhiRenderPassDescriptor *rp = rt->renderPassDescriptor();
+        ++m_frame;
+        m_uploads = 0;
+        m_creates = 0;
+        m_refills = 0;
+
+        QVector<TileJob> jobs;
+        QSet<quint64> used;
+        QRhiResourceUpdateBatch *rub = rhi()->nextResourceUpdateBatch();
+        const int maxTex = qMax(1, rhi()->resourceLimit(QRhi::TextureSizeMax));
+
+        for (int si = 0; si < surf.size() && si < wholePlans.size(); ++si) {
+            const GpuScalerItem::Snapshot &s = surf[si];
+            const gpuscale::Plan &wp = wholePlans[si];
+            if ((s.image.isNull() && !s.huge) || !wp.valid()) continue;
+            const QVector<gpuscale::TileSpec> specs =
+                gpuscale::makeTilePlans(wp, target, maxTex);
+            QVector<TileJob> bigJobs;
+            int skipped = 0;
+            for (const gpuscale::TileSpec &spec : specs) {
+                bool created = false;
+                TileSrc *ts = nullptr;
+                if (s.huge) {
+                    //   已缓存就直接复用；不要每帧都从临时文件重读同一块。
+                    const quint64 sourceKey = (quint64(1) << 63) | s.huge->id();
+                    ts = findTileSrc(sourceKey, spec.srcRect);
+                    if (!ts) {
+                        QImage crop;
+                        //   源行还没流到：这一块跳过，由预览底图垫着；下次进度/完成再补。
+                        if (!s.huge->readRect(spec.srcRect, &crop)) {
+                            ++skipped;
+                            continue;
+                        }
+                        ts = ensureTileSrcFromCrop(crop, sourceKey, spec.srcRect,
+                                                   rub, &created);
+                    }
+                } else {
+                    ts = ensureTileSrc(s.image, s.image.cacheKey(), spec.srcRect,
+                                       rub, &created);
+                }
+                if (!ts) {
+                    if (s.huge) ++skipped;
+                    continue;
+                }
+                ts->lastUse = m_frame;
+                TileJob job;
+                job.tex = ts->tex;
+                job.texSize = spec.srcRect.size();
+                job.texKey = ts->key;
+                job.plan = spec.plan;
+                bigJobs << job;
+                used.insert(ts->key);
+            }
+            //   ★ 渐进显示：大图流未完成（或有当前源 tile 未到）时，先画预览图的
+            //     tile 作整体底图，再把已到达的全分辨率 tile 盖在上面。预览与全分辨率
+            //     各用自己纹理的 Plan（几何相同、纹理像素比不同），绝不混用比例。
+            if (s.huge && !s.image.isNull() && s.previewPlan.valid() && skipped > 0) {
+                qCDebug(lcGpu).noquote()
+                    << QStringLiteral("[gpu] tile preview fallback: %1/%2 source tiles not ready")
+                           .arg(skipped).arg(specs.size());
+                const QVector<gpuscale::TileSpec> pre =
+                    gpuscale::makeTilePlans(s.previewPlan, target, maxTex);
+                for (const gpuscale::TileSpec &ps : pre) {
+                    bool created = false;
+                    TileSrc *ts = ensureTileSrc(s.image, s.image.cacheKey(),
+                                                ps.srcRect, rub, &created);
+                    if (!ts) continue;
+                    ts->lastUse = m_frame;
+                    TileJob job;
+                    job.tex = ts->tex;
+                    job.texSize = ps.srcRect.size();
+                    job.texKey = ts->key;
+                    job.plan = ps.plan;
+                    jobs << job;
+                    used.insert(ts->key);
+                }
+            }
+            for (const TileJob &job : bigJobs) jobs << job;
+        }
+
+        if (rub) cb->resourceUpdate(rub);
+        evictTilePool(used);
+        if (jobs.isEmpty()) {
+            m_lastDrawn = 0;
+            m_pipe->clear(cb, rt);
+            return;
+        }
+        if (m_pipes.size() < jobs.size()) {
+            while (m_pipes.size() < jobs.size())
+                m_pipes << new gpuscale::Pipeline(rhi());
+        }
+        m_drawPipes.clear();
+        QVector<QRect> targetRects;
+        for (int i = 0; i < jobs.size(); ++i) {
+            TileJob &job = jobs[i];
+            m_pipes[i]->setSourceTexture(job.tex, job.texSize, job.texKey);
+            if (m_pipes[i]->prepare(cb, nullptr, job.plan,
+                                    const_cast<QRhiRenderPassDescriptor *>(rp))) {
+                m_drawPipes << m_pipes[i];
+                targetRects << job.plan.targetRect;
+            } else if (!m_canvasWarned) {
+                m_canvasWarned = true;
+                qCWarning(lcGpu).noquote()
+                    << QStringLiteral("[gpu] tile prepare failed: %1")
+                           .arg(m_pipes[i]->error());
+            }
+        }
+        m_lastDrawn = int(m_drawPipes.size());
+        if (m_drawPipes.isEmpty()) {
+            m_pipe->clear(cb, rt);
+            return;
+        }
+        cb->beginPass(rt, QColor(0, 0, 0, 0), QRhiDepthStencilClearValue(1.0f, 0), nullptr);
+        for (int i = 0; i < m_drawPipes.size(); ++i) {
+            const QRect &r = targetRects[i];
+            cb->setViewport(QRhiViewport(r.left(), target.height() - r.bottom() - 1,
+                                         r.width(), r.height()));
+            m_drawPipes[i]->drawFinal(cb);
+        }
         cb->endPass();
     }
 
@@ -332,6 +649,11 @@ public:
         bool    placeholder = false;
         gpuscale::Plan plan;
         quint64 key = 0;
+        //   分块条带（m_tileRender）：源条带已经上传到共享 m_tilePool，下面三个
+        //   字段直接把那一块的纹理交给本条的 Pipeline。非分块路径为 0/空。
+        QRhiTexture *srcTex = nullptr;
+        QSize   srcSize;
+        quint64 srcKey = 0;
         bool    produced = false;
     };
 
@@ -710,6 +1032,17 @@ public:
         m_wtWinH = winH;
         //   这一帧**实际用到**的条带管线（帧末据此释放没用到的；见函数尾）
         m_wtDrawPipes.clear();
+        //   分块开关对条漫也生效：条带源纹理走共享 tile 池。
+        //   切到分块时整条目源纹理不再需要；切回整条目时共享 tile 池不再需要。
+        if (m_tileRender) {
+            if (!m_wtTex.isEmpty()) {
+                for (gpuscale::Pipeline *p : m_wtPipes) p->clearSourceTexture();
+                for (WtTex &t : m_wtTex) releaseWtTex(t);
+                m_wtTex.clear();
+            }
+        } else if (!m_tilePool.isEmpty()) {
+            releaseTilePool();
+        }
 
         const app::WtSnapshot &snap = m_wtSnap;
         if (!snap.sequence || snap.sequence->items.isEmpty() || snap.colW <= 0) {
@@ -719,6 +1052,8 @@ public:
             return;
         }
         const app::WtSequence &seq = *snap.sequence;
+        QSet<quint64> usedTileKeys;
+        const int maxTex = qMax(1, rhi()->resourceLimit(QRhi::TextureSizeMax));
         const int colW = qMax(1, snap.colW);
         const qreal G = qreal(colW) / qreal(qMax(1, seq.colWidth));
         const int colX = qRound((winW - colW) / 2.0);
@@ -836,20 +1171,77 @@ public:
                         }
                         continue;
                     }
-                    if (px->image.isNull()) {   // 有纹理记录但没像素：不画
+                    if (!px->huge && px->image.isNull()) {   // 有纹理记录但没像素：不画
                         if (diag) dNoImg += b - a;
                         continue;
                     }
+                    const QSize full(colW, qMax(1, int(std::ceil(double(item.itemHeight) * G))));
+                    //   ★ 采样/条带按**纹理**像素：降采样图只是纹理小，条目几何不变。
+                    const QSize tex = px->huge ? px->huge->size() : px->image.size();
+                    const float srcPerDst = float(tex.width()) / float(colW);
+                    const gpuscale::Plan base = gpuscale::makeItemPlan(
+                        tex, full, colX, srcPerDst, winH, m_params);
+                    if (m_tileRender) {
+                        //   共享区域缓存：源行按固定块切（整列宽 × 源行），
+                        //   每块带核余量；几何/输出行换算仍在 gpuscale 一处。
+                        const QVector<gpuscale::WtStripGeom> geoms =
+                            gpuscale::makeWtStripPlans(base, ringSize, top, a, b,
+                                                       1024, maxTex);
+                        if (geoms.isEmpty()) {
+                            if (diag) dNoTex += b - a;
+                            continue;
+                        }
+                        for (const gpuscale::WtStripGeom &g : geoms) {
+                            bool created = false;
+                            TileSrc *ts = nullptr;
+                            if (px->huge) {
+                                const quint64 sourceKey = (quint64(1) << 63) | px->huge->id();
+                                ts = findTileSrc(sourceKey, g.srcRect);
+                                if (!ts) {
+                                    QImage crop;
+                                    if (!px->huge->readRect(g.srcRect, &crop)) {
+                                        if (diag) dNoTex += g.docB - g.docA;
+                                        continue;
+                                    }
+                                    ts = ensureTileSrcFromCrop(crop, sourceKey,
+                                                               g.srcRect, rub, &created);
+                                }
+                            } else {
+                                ts = ensureTileSrc(px->image, px->image.cacheKey(),
+                                                   g.srcRect, rub, &created);
+                            }
+                            if (!ts) {
+                                if (diag) dNoTex += g.docB - g.docA;
+                                continue;
+                            }
+                            ts->lastUse = m_frame;
+                            usedTileKeys.insert(ts->key);
+                            WtStrip st;
+                            st.id = item.contentId;
+                            st.docA = g.docA;
+                            st.docB = g.docB;
+                            st.slotA = g.slotA;
+                            st.placeholder = false;
+                            st.plan = g.plan;
+                            st.srcTex = ts->tex;
+                            st.srcSize = g.srcRect.size();
+                            st.srcKey = ts->key;
+                            strips << st;
+                        }
+                        continue;
+                    }
                     bool created = false;
-                    WtTex *t = ensureWtTex(item.contentId, px->image, item.srcSize, &created);
+                    if (px->huge) {
+                        //   DirectTile 的完整源只由分块路径消费。
+                        if (diag) dNoTex += b - a;
+                        continue;
+                    }
+                    //   ★ 纹理按**解码图尺寸**分配/上传；几何（full/colX）仍是源坐标。
+                    WtTex *t = ensureWtTex(item.contentId, px->image, px->image.size(), &created);
                     if (!t) {
                         if (diag) dNoTex += b - a;
                         continue;
                     }
-                    const QSize full(colW, qMax(1, int(std::ceil(double(item.itemHeight) * G))));
-                    const float srcPerDst = float(item.srcSize.width()) / float(colW);
-                    const gpuscale::Plan base = gpuscale::makeItemPlan(
-                        item.srcSize, full, colX, srcPerDst, winH, m_params);
                     while (a < b) {
                         const int slotA = int(a % rows);
                         const int len = int(qMin<qint64>(b - a, rows - slotA));
@@ -887,6 +1279,8 @@ public:
                     }
                 }
             }
+
+            if (m_tileRender) evictTilePool(usedTileKeys);
 
             //   清缺口（整宽透明）+ 占位 UBO 先进 rub（pass 外）
             if (!m_blit->prepareClear(cb, rub, m_wtRing.rp, m_wtRing.size, clearRects)) {
@@ -932,9 +1326,23 @@ public:
             for (int i = 0; i < strips.size(); ++i) {
                 WtStrip &st = strips[i];
                 if (st.placeholder) continue;
-                WtTex *t = findWtTex(st.id);
-                if (!t || !t->tex) continue;
-                m_wtPipes[i]->setSourceTexture(t->tex, t->size, st.key);
+                QRhiTexture *srcTex = nullptr;
+                QSize srcSize;
+                quint64 srcKey = 0;
+                if (m_tileRender) {
+                    srcTex = st.srcTex;
+                    srcSize = st.srcSize;
+                    srcKey = st.srcKey;
+                } else {
+                    WtTex *t = findWtTex(st.id);
+                    if (t && t->tex) {
+                        srcTex = t->tex;
+                        srcSize = t->size;
+                        srcKey = st.key;
+                    }
+                }
+                if (!srcTex) continue;
+                m_wtPipes[i]->setSourceTexture(srcTex, srcSize, srcKey);
                 if (m_wtPipes[i]->prepare(cb, prepared == 0 ? pend : nullptr, st.plan,
                                           m_wtRing.rp)) {
                     if (prepared == 0) pend = nullptr;
@@ -1022,7 +1430,7 @@ public:
     //   ── 诊断（2026-12-11）：VRAM 账。只算**本进程创建的 QRhi 纹理**；
     //      不含驱动/合成器/QML 场景图。gpu= 有 GL_NVX 时是设备级 used/total（全 GPU）。
     struct VramUse {
-        qint64 src = 0, ring = 0, wtPipes = 0, pagePool = 0, pagePipes = 0, main = 0;
+        qint64 src = 0, ring = 0, wtPipes = 0, pagePool = 0, pagePipes = 0, tile = 0, main = 0;
     };
     VramUse vramUse() const
     {
@@ -1037,6 +1445,8 @@ public:
         for (const SrcEntry &e : m_srcPool)
             if (e.tex)
                 v.pagePool += qint64(e.size.width()) * e.size.height() * 4;
+        for (const TileSrc &t : m_tilePool)
+            if (t.tex) v.tile += t.bytes;
         for (const gpuscale::Pipeline *p : m_pipes)
             v.pagePipes += p->textureBytes();
         if (m_pipe)
@@ -1090,17 +1500,18 @@ public:
             const VramUse v = vramUse();
             const qint64 frameBytes = qint64(target.width()) * qint64(target.height()) * 4;
             const qint64 total = v.src + v.ring + v.wtPipes + v.pagePool + v.pagePipes
-                                 + v.main + frameBytes;
+                                 + v.tile + v.main + frameBytes;
             int gu = -1, gt = -1;
             const bool nv = nvXGpuMemoryMb(&gu, &gt);
             qCDebug(lcGpu).noquote()
                 << QStringLiteral("[gpu] mem: rss=%1MB vram≈%2MB (src=%3 ring=%4 wtPipes=%5 "
-                                  "pagePool=%6 pagePipes=%7 main=%8 frame=%9) gpu=%10")
+                                  "pagePool=%6 pagePipes=%7 tile=%8 main=%9 frame=%10) gpu=%11")
                        .arg(memstats::processRssBytes() / (1024 * 1024))
                        .arg(total / (1024 * 1024))
                        .arg(v.src / (1024 * 1024)).arg(v.ring / (1024 * 1024))
                        .arg(v.wtPipes / (1024 * 1024)).arg(v.pagePool / (1024 * 1024))
-                       .arg(v.pagePipes / (1024 * 1024)).arg(v.main / (1024 * 1024))
+                       .arg(v.pagePipes / (1024 * 1024)).arg(v.tile / (1024 * 1024))
+                       .arg(v.main / (1024 * 1024))
                        .arg(frameBytes / (1024 * 1024))
                        .arg(nv ? QStringLiteral("%1/%2MB").arg(gu).arg(gt)
                                : QStringLiteral("n/a"));
@@ -1182,6 +1593,8 @@ private:
     QVector<int> m_draw;
     QVector<int> m_wantIdx;     // 这一帧要的 surface 下标（顺序 = 上传顺序）
     QVector<SrcEntry> m_srcPool;
+    QVector<TileSrc> m_tilePool;         // 分块页模式的源 tile 纹理缓存（共享源侧）
+    bool m_tileRender = false;           // 这一帧是否走页模式 tile 路径
     quint64 m_frame = 0;
     QElapsedTimer m_memClock;    // 1s 内存体检（诊断）
     int m_uploads = 0;       // 这一帧传了几张的像素（诊断）
@@ -1259,6 +1672,17 @@ void GpuScalerItem::setParams(const gpuscale::Params &p)
     updatePlan();
 }
 
+void GpuScalerItem::setTileRender(bool on)
+{
+    if (m_tileRender == on) return;
+    m_tileRender = on;
+    emit tileRenderChanged();
+    //   计划里的纹理尺寸也随源（预览 / 全分辨率临时源）变 ⇒ 不能只 update()，
+    //   否则会拿旧 Plan 在整图/tile 路径之间错配一帧。
+    updatePlan();
+    update();
+}
+
 QString GpuScalerItem::algorithm() const
 {
     return QLatin1String(gpuscale::algorithmKey(m_params.algorithm));
@@ -1323,6 +1747,7 @@ void GpuScalerItem::updatePlan()
     for (int i = 0; i < n; ++i) {
         Snapshot s;
         s.image = src->surfaceImage(i);
+        s.huge = src->surfaceHugeSource(i);
         s.srcSize = src->surfaceSrcSize(i);
         s.srcRect = src->surfaceSrcRect(i);
         s.dstRect = src->surfaceDstRect(i);
@@ -1330,16 +1755,28 @@ void GpuScalerItem::updatePlan()
         s.full  = src->surfaceFullSize(i);
         s.off   = src->surfaceOff(i);
         gpuscale::Plan pl;
-        if (!s.image.isNull() && !s.srcRect.isEmpty() && !s.dstRect.isEmpty() && s.scale > 0) {
-            gpuscale::ImagePlacement im;
-            im.srcRect = s.srcRect;
-            im.dstRect = s.dstRect;
-            im.scale = s.scale;
-            im.full  = s.full;
-            im.off   = s.off;
-            //   几何按**源尺寸**算（图可能是一张小占位，尺寸不同不影响几何）
-            const QSize geom = s.srcSize.isValid() ? s.srcSize : s.image.size();
-            pl = gpuscale::makePlacementPlan(geom, vpPx, im, m_params);
+        if ((!s.image.isNull() || s.huge) && !s.srcRect.isEmpty() && !s.dstRect.isEmpty()
+            && s.scale > 0) {
+            //   ★ 几何按**源尺寸**给（模型已经算好），但采样/纹理/核宽按**纹理尺寸**算：
+            //     降采样图（纹理 < 源）不能按源尺寸分配纹理（ensureSrc），也不能按源尺寸
+            //     算抽头（会把核拉宽）。这里把源坐标的 srcRect / scale 换算到纹理坐标。
+            const QSize geom = s.srcSize.isValid()
+                                   ? s.srcSize
+                                   : (s.huge ? s.huge->size() : s.image.size());
+            const QSize tex  = s.huge ? s.huge->size() : s.image.size();
+            const auto planForTexture = [&](const QSize &texture) {
+                gpuscale::ImagePlacement im;
+                im.dstRect = s.dstRect;
+                im.full  = s.full;
+                im.off   = s.off;
+                im.srcRect = s.srcRect;
+                im.scale = s.scale;
+                im = gpuscale::placementForTexture(im, geom, texture);
+                return gpuscale::makePlacementPlan(texture, vpPx, im, m_params);
+            };
+            pl = planForTexture(tex);
+            if (s.huge && !s.image.isNull())
+                s.previewPlan = planForTexture(s.image.size());
         }
         m_surf << s;
         m_plans << pl;

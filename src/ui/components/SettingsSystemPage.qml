@@ -90,6 +90,15 @@ Item {
             }
         }
 
+        SettingsRow {
+            label: qsTr("Archive cache folder")
+            description: ui.settingsDraft.effectiveArchiveCacheDir
+            Button {
+                label: qsTr("Change…")
+                onClicked: ui.chooseArchiveCacheDirForDraft()
+            }
+        }
+
         //   日志级别（用户 2026-11-04）：默认 warning；排障时调低。写盘 + 立即生效；
         //   `--log-level` 可以在启动时临时覆盖一次（不写盘）。
         SettingsRow {

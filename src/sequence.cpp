@@ -19,6 +19,7 @@
 #include <QMap>
 #include <QSet>
 #include <QThread>
+#include <QTemporaryFile>
 
 #include <algorithm>
 #include <functional>
@@ -37,6 +38,22 @@ void sortNatural(QStringList &v)
 {
     std::sort(v.begin(), v.end(),
               [](const QString &a, const QString &b) { return naturalCompare(a, b) < 0; });
+}
+
+//   嵌套 7z 只能拿到字节；判 solid 仍走同一个 sevenzcheck（写一个短命临时文件，
+//   不读回整包）。只用于嵌套容器，盘上 7z 直接走 sevenZipIsRandomAccessible(path)。
+bool sevenZipBytesRandomAccessible(const QByteArray &bytes, QString *why, bool *encrypted)
+{
+    QTemporaryFile f;
+    if (!f.open()) {
+        if (why) *why = QStringLiteral("cannot create 7z probe file");
+        return false;
+    }
+    if (f.write(bytes) != bytes.size() || !f.flush()) {
+        if (why) *why = QStringLiteral("cannot write 7z probe file");
+        return false;
+    }
+    return sevenZipIsRandomAccessible(f.fileName(), why, encrypted);
 }
 
 //   ★ 绝对路径的**统一形态**：去掉尾随 `/`、合并重复分隔符。
@@ -62,10 +79,12 @@ QString joinRel(const QString &a, const QString &b)
 //   · `innerArchiveMaxMb` = **调用方传**的内层包上限（随 `Location` 带走；序列不读设置）
 imageread::Location locateOne(const QString &rootPath, bool rootIsArchive,
                              const QHash<int, int> &ordToRow, const QVector<Sequence::Row> &rows,
-                             int i, qint64 innerArchiveMaxMb = Sequence::kDefaultInnerArchiveMaxMb)
+                             int i, qint64 innerArchiveMaxMb = Sequence::kDefaultInnerArchiveMaxMb,
+                             const QString &archiveCacheDir = QString())
 {
     imageread::Location loc;
     loc.innerArchiveMaxMb = innerArchiveMaxMb;
+    loc.archiveCacheDir = archiveCacheDir;
     if (i < 0 || i >= rows.size()) return loc;
 
     QVector<int> chain;
@@ -725,6 +744,24 @@ void Sequence::setNotice(const QString &text)
     m_notice = text;
 }
 
+QVector<Sequence::ScanSkip> Sequence::scanSkips() const
+{
+    QMutexLocker lk(&m_noticeMutex);
+    return m_scanSkips;
+}
+
+void Sequence::addScanSkip(const ScanSkip &skip)
+{
+    QMutexLocker lk(&m_noticeMutex);
+    m_scanSkips << skip;
+}
+
+void Sequence::clearScanSkips()
+{
+    QMutexLocker lk(&m_noticeMutex);
+    m_scanSkips.clear();
+}
+
 void Sequence::resetRows()
 {
     imageread::releaseInnerSlot();       // ★ v7：序列换了 ⇒ 物化的内层包立刻释放
@@ -798,7 +835,7 @@ void Sequence::applyRows(const QVector<Row> &rows)
         it.displayName = r.label;
         it.ord = r.ord;
         it.loc = locateOne(m_root, m_rootIsArchive, m_rowIndexByOrd, m_rows, rowIndex,
-                           m_scanOptions.innerArchiveMaxMb);
+                           m_scanOptions.innerArchiveMaxMb, m_scanOptions.archiveCacheDir);
         fillLocationPasswords(m_passwords, m_passwordDefault, it.loc);   // ★ 加密压缩包
         it.size = QSize(r.width, r.height);
         //   ★ **尺寸读不到 ≠ 缺图**（用户 2026-11-06 定）：只要后缀在能力表里，扫描就必须
@@ -898,6 +935,7 @@ void Sequence::startScan(const QString &path, int maxDepth, bool hidden, const S
     m_unsupported.clear();
     m_unsupportedLog.clear();
     setNotice(QString());
+    clearScanSkips();
 
     // ★★ **扫描线程启动时就算一次进度**（"创建线程那一刻"）—— 否则看门狗会把
     //    "刚建好还没跑"看成"卡了 30 s"。
@@ -961,22 +999,15 @@ QString Sequence::checkSupported(const QString &path, const std::function<bool()
                         "7z cannot be read randomly (%1); extract it to a folder first").arg(why);
             m_unsupportedLog = QStringLiteral("7z not randomly accessible: %1").arg(why);
         }
-    } else if (suf == QLatin1String("rar") || suf == QLatin1String("cbr")) {
-        ArchiveSource probe;
-        // ★ 枚举期间也要汇报进度（这两个探针在大包上很贵）
-        if (probe.open(path, QString(), ArchiveSource::Entries::ImagesOnly, progress)
-            && probe.isSolid())
-        {
-            m_unsupported = QCoreApplication::translate("Sequence",
-                        "RAR is solid and cannot be read randomly; extract it to a folder first");
-            m_unsupportedLog = QStringLiteral("rar solid archive");
-        }
     }
     // ★ v5：容器**打不开**也算不支持（"该容器不出现 + 瞬时提示"，Phase 3 接 notification）。
     //   在这里（扫描线程最开头）判定 ⇒ 不跨线程改这个字符串。
     if (m_unsupported.isEmpty() && ArchiveSource::isArchive(path)) {
         ArchiveSource probe;
         if (!probe.open(path, QString(), ArchiveSource::Entries::All, progress)) {
+            //   加密 RAR / 7z 在**没有密码**时打不开是正常流程：放行到密码挑战，
+            //   不要在这里判成"不支持"（加密 ≠ solid；非 solid 加密 RAR 支持随机读）。
+            if (probe.needsPassword()) return m_unsupported;
             m_unsupported = QCoreApplication::translate("Sequence",
                         "Cannot open archive: %1").arg(QFileInfo(path).fileName());
             m_unsupportedLog = QStringLiteral("cannot open archive: %1").arg(QFileInfo(path).fileName());
@@ -1061,7 +1092,8 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
         if (r.kind == Kind::Image) {
             const imageread::Location loc = locateOne(m_root, rootIsArchive, localIdx, localRows,
                                            localRows.size() - 1,
-                                           m_scanOptions.innerArchiveMaxMb);
+                                           m_scanOptions.innerArchiveMaxMb,
+                                           m_scanOptions.archiveCacheDir);
             Item probe;
             probe.loc = loc;
             //   ★ 加密压缩包：扫描期读图头也要密码（与建条目时同一份密码表）
@@ -1114,9 +1146,23 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
 
     // ── 压缩包 / 多页文件 = 容器：当场展开（嵌套：**取出来的字节再当容器打开**）──
     //   `cMembers` = 到这个容器**自己**的成员链（相对最外层 `diskPath`）
-    std::function<void(ArchiveSource &, const QStringList &, int, int)> expandArchive;
-    expandArchive = [&](ArchiveSource &a, const QStringList &cMembers, int selfOrd, int level) {
+    //   用户 2026-12-23 定案：**只支持一层内层包**（顶层包直接包含的那一层）。
+    constexpr int kMaxInnerArchiveDepth = 1;
+    std::function<void(ArchiveSource &, const QStringList &, int, int, const QString &)> expandArchive;
+    expandArchive = [&](ArchiveSource &a, const QStringList &cMembers, int selfOrd, int level,
+                        const QString &displayPrefix) {
         if (stopRequested()) return;
+
+        //   未扫描入口的展示路径：`源/外层包 > 内层包`。
+        const auto displayPathOf = [&](const QString &memberName) {
+            QString p = displayPrefix;
+            for (const QString &m : cMembers) {
+                if (!p.isEmpty()) p += QStringLiteral(" > ");
+                p += m;
+            }
+            if (!p.isEmpty()) p += QStringLiteral(" > ");
+            return p + memberName;
+        };
 
         // ★★ 与文件系统**同一套**遍历规则（先根遍历）：本层条目 = **一条名次序**
         //   （图片 / 嵌套容器 / 子目录同序），遇到子目录或嵌套容器**当场下钻**。
@@ -1182,28 +1228,30 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
                     emitImage(e.leaf, parentOrd, -1, m_root, members);
                     continue;
                 }
-                // 嵌套容器
-                if (level + 1 > maxDepth) continue;              // 深度上限：不展开
+                // 嵌套容器：只展开一层；更深不展开，记入扫描结束的驻留提示。
+                if (level >= kMaxInnerArchiveDepth) {
+                    addScanSkip({ displayPathOf(e.name),
+                                  QStringLiteral("inner-depth"),
+                                  QStringLiteral("%1 layer limit").arg(kMaxInnerArchiveDepth) });
+                    continue;
+                }
                 const int idx = nameIndex.value(e.name, -1);
                 if (idx < 0) continue;
                 // ★ v7：**内层压缩包上限** —— 判定在**解压前**（从归档条目元数据取成员大小）。
-                //   超限 ⇒ 这个内层包**不展开**（不出现 / 读不了）+ 瞬时提示
-                //   （`UiModel::notify`，**不是失败**）。
+                //   超限 ⇒ 这个内层包**不展开**；记入扫描结束的驻留提示。
                 const qint64 limit = innerArchiveLimitBytes();
                 if (a.sizeAt(idx) > limit) {
-                    const QString why =
-                        QCoreApplication::translate("Sequence",
-                            "Nested archive %1 is over the limit (%2 MB > %3 MB); skipped")
-                            .arg(e.leaf)
-                            .arg(a.sizeAt(idx) / 1048576.0, 0, 'f', 1)
-                            .arg(limit / 1048576);
                     qCWarning(lcScan).noquote()
                         << QStringLiteral("[scan] nested archive over size limit, not expanded: "
                                            "%1 (%2 MB > %3 MB)")
                                .arg(e.leaf)
                                .arg(a.sizeAt(idx) / 1048576.0, 0, 'f', 1)
                                .arg(limit / 1048576);
-                    setNotice(why);
+                    addScanSkip({ displayPathOf(e.name),
+                                  QStringLiteral("inner-size"),
+                                  QStringLiteral("%1 MB > %2 MB")
+                                      .arg(a.sizeAt(idx) / 1048576.0, 0, 'f', 1)
+                                      .arg(limit / 1048576) });
                     continue;
                 }
                 // ★ **取成员字节**是最贵的阻塞调用（可能要解压）⇒ 返回后第一件事查停止
@@ -1241,10 +1289,23 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
                     writeTerminal(State::Scaned);
                     return;
                 }
+                {
+                    const QString suf = QFileInfo(e.name).suffix().toLower();
+                    if (suf == QLatin1String("7z") || suf == QLatin1String("cb7")) {
+                        QString why;
+                        bool enc = false;
+                        if (!sevenZipBytesRandomAccessible(bytes, &why, &enc)) {
+                            qCWarning(lcScan).noquote()
+                                << QStringLiteral("[scan] nested solid/encrypted 7z is not supported, skipped: %1")
+                                       .arg(e.name);
+                            continue;
+                        }
+                    }
+                }
                 QStringList members = cMembers;
                 members << e.name;
                 const int nodeOrd = emitNode(Kind::Archive, e.leaf, parentOrd);
-                expandArchive(inner, members, nodeOrd, level + 1);
+                expandArchive(inner, members, nodeOrd, level + 1, displayPrefix);
             }
         };
         walk(QString(), selfOrd);
@@ -1283,6 +1344,11 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
             if (stopRequested()) return;
             DirBatch b;
             if (!w.readDir(dir, level, &b)) return;            // 读不到 / 防环 / 超深 ⇒ 连节点都不建
+            for (const QString &skipped : b.skippedDirs) {
+                addScanSkip({ QDir(m_root).relativeFilePath(skipped),
+                              QStringLiteral("recursion-depth"),
+                              QStringLiteral("%1 levels").arg(maxDepth) });
+            }
             int nodeOrd = parentOrd;
             if (!label.isNull())                               // ★ **读成功才建节点**
                 nodeOrd = emitNode(Kind::Folder, label, parentOrd);
@@ -1322,8 +1388,22 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
                         writeTerminal(State::Scaned);
                         return;
                     }
+                    {
+                        const QString suf = QFileInfo(e.path).suffix().toLower();
+                        if (suf == QLatin1String("7z") || suf == QLatin1String("cb7")) {
+                            QString why;
+                            bool enc = false;
+                            if (!sevenZipIsRandomAccessible(e.path, &why, &enc)) {
+                                qCWarning(lcScan).noquote()
+                                    << QStringLiteral("[scan] solid/encrypted 7z is not supported, skipped: %1")
+                                           .arg(e.name);
+                                continue;
+                            }
+                        }
+                    }
                     const int arcOrd = emitNode(Kind::Archive, e.name, nodeOrd);
-                    expandArchive(a, QStringList(), arcOrd, 0);
+                    expandArchive(a, QStringList(), arcOrd, 0,
+                                  QDir(m_root).relativeFilePath(e.path));
                     continue;
                 }
                 const int pages = imageread::pageCount(e.path);         // 图片 / 多页文件
@@ -1372,7 +1452,7 @@ void Sequence::scanThreadMain(QString path, int maxDepth, bool hidden)
             writeTerminal(State::Scaned);
             return;
         }
-        expandArchive(a, QStringList(), -1, 0);
+        expandArchive(a, QStringList(), -1, 0, rootInfo.fileName());
     } else if (rootIsMultiPage) {
         // 多页文件 = **根容器自己**（没有额外的节点行）：页 = 叶子，挂在根上
         const int pages = imageread::pageCount(path);
@@ -1593,7 +1673,8 @@ QString Sequence::rowKey(int rowIndex) const
     if (rowIndex < 0 || rowIndex >= m_rows.size()) return {};
     if (m_rows.at(rowIndex).kind == Kind::Image) return {};
     const imageread::Location loc = locateOne(m_root, m_rootIsArchive, m_rowIndexByOrd, m_rows,
-                                              rowIndex, m_scanOptions.innerArchiveMaxMb);
+                                              rowIndex, m_scanOptions.innerArchiveMaxMb,
+                                              m_scanOptions.archiveCacheDir);
     if (loc.members.isEmpty()) return loc.diskPath;
     return loc.diskPath + QStringLiteral("!/") + loc.members.join(QStringLiteral("!/"));
 }

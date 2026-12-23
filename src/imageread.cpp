@@ -14,6 +14,13 @@
 #include <QImageReader>
 #include <QMutex>
 #include <QSemaphore>
+#include <QThreadPool>
+#include <QRunnable>
+
+#include <array>
+#include <memory>
+#include <QPair>
+#include <QVector>
 
 namespace imageread {
 
@@ -25,26 +32,248 @@ namespace {
 struct ArchiveSlot {
     QString            path;
     QString            password;     // ★ 缓存键的一部分：不同密码的句柄不能混用
-    ArchiveSource      src;
+    std::shared_ptr<ArchiveSource> src;
     QHash<QString, int> index;      // 条目名 → 下标（开一次建一次）
 };
-thread_local ArchiveSlot t_archive;
+//   ★ 两个槽：读线程在卷边界经常先读下一卷、再回到当前卷；只留 1 个槽会把
+//     另一个卷 close 掉，下一页又得重开并重新列出整个包。这里保留最近两卷。
+constexpr int kArchiveSlots = 2;
+thread_local std::array<ArchiveSlot, kArchiveSlots> t_archives;
+thread_local int t_archiveVictim = 0;
+thread_local bool t_lastOpenNeedsPassword = false;
 
-ArchiveSource *openCachedArchive(const QString &path, const QString &password = QString())
+//   ★★ 伪随机 wrapper 的后台预开：下一卷在后台线程 open，读线程到边界直接用
+//     已打开的 ArchiveSource（solid RAR 的抽出仍由它内部的按需后台线程做）。
+struct PreparedArchive {
+    std::shared_ptr<ArchiveSource> src;
+    QHash<QString, int> index;
+    qint64 fileSize = -1;
+    qint64 mtimeMs = -1;
+};
+QMutex g_preparedMutex;
+QHash<QString, PreparedArchive> g_prepared;
+QSet<QString> g_warming;
+constexpr int kPreparedMax = 2;
+
+struct CachedListing {
+    QStringList names;
+    QVector<qint64> sizes;
+    QVector<int> archiveOrder;
+    QString format;
+    bool encrypted = false;
+    bool solid = false;
+    qint64 fileSize = -1;
+    qint64 mtimeMs = -1;
+};
+//   只缓存读路径会反复打开的容器元数据（不含密码）。读线程切卷时直接复用，
+//   不必再让 libunrar 把整包头部列一遍。扫描线程不经过这里，故不会被旧表污染。
+thread_local QHash<QString, CachedListing> t_listings;
+
+QString listingKey(const QString &path, const QString &password)
 {
-    if (t_archive.path == path && t_archive.password == password && t_archive.src.isOpen())
-        return &t_archive.src;
-    t_archive.src.close();
-    t_archive.index.clear();
-    t_archive.path.clear();
-    t_archive.password.clear();
+    return path + QLatin1Char('\n') + password;
+}
+
+QPair<qint64, qint64> fileFingerprint(const QString &path)
+{
+    const QFileInfo fi(path);
+    return { fi.size(), fi.lastModified().toMSecsSinceEpoch() };
+}
+
+void rememberListing(const QString &path, const QString &password,
+                     const ArchiveSource &src)
+{
+    CachedListing c;
+    for (int i = 0; i < src.count(); ++i) {
+        c.names << src.nameAt(i);
+        c.sizes << src.sizeAt(i);
+    }
+    c.archiveOrder = src.archiveOrder();
+    c.format = src.formatName();
+    c.encrypted = src.isEncrypted();
+    c.solid = src.isSolid();
+    const auto fp = fileFingerprint(path);
+    c.fileSize = fp.first;
+    c.mtimeMs = fp.second;
+    //   简单上限：一个读线程同时记住最近 64 个容器，避免大图库无限涨内存。
+    if (t_listings.size() >= 64) t_listings.clear();
+    t_listings.insert(listingKey(path, password), c);
+}
+
+ArchiveSlot *openCachedArchive(const QString &path, const QString &password = QString(),
+                               const QString &archiveCacheDir = QString())
+{
+    const QString key = listingKey(path, password);
+    const auto fp = fileFingerprint(path);
+    auto cit = t_listings.find(key);
+    ArchiveSlot *slot = nullptr;
+    for (ArchiveSlot &s : t_archives) {
+        if (s.path == path && s.password == password && s.src && s.src->isOpen()) {
+            //   ★★ 已打开的句柄必须**直接复用**：solid RAR 的顺序游标/解码缓存
+            //     都挂在这个 ArchiveSource 上；每读一页重开 = 游标和缓存全丢，
+            //     会从该卷开头重复解码（用户 2026-12-23 报“解码很慢”的根因）。
+            //     只有文件确实换了才重新打开。
+            const bool fileSame = (cit == t_listings.end()
+                                   || (cit->fileSize == fp.first && cit->mtimeMs == fp.second));
+            if (fileSame) return &s;
+            slot = &s;
+            break;
+        }
+    }
+
+    //   ★ 后台预开好的下一卷：直接拿来用，读线程不做 open。
+    {
+        std::shared_ptr<ArchiveSource> preparedSrc;
+        QHash<QString, int> preparedIndex;
+        {
+            QMutexLocker gl(&g_preparedMutex);
+            auto pit = g_prepared.find(key);
+            if (pit != g_prepared.end()) {
+                if (pit->src && pit->src->isOpen()
+                    && pit->fileSize == fp.first && pit->mtimeMs == fp.second) {
+                    preparedSrc = pit->src;
+                    preparedIndex = pit->index;
+                } else {
+                    g_prepared.erase(pit);
+                }
+            }
+        }
+        if (preparedSrc) {
+            if (!slot) {
+                for (ArchiveSlot &s : t_archives) {
+                    if (!s.src || !s.src->isOpen()) {
+                        slot = &s;
+                        break;
+                    }
+                }
+            }
+            if (!slot) {
+                t_archiveVictim = (t_archiveVictim + 1) % kArchiveSlots;
+                slot = &t_archives[t_archiveVictim];
+            }
+            if (slot->src && slot->src != preparedSrc)
+                slot->src->close();
+            slot->path = path;
+            slot->password = password;
+            slot->src = std::move(preparedSrc);
+            slot->index = std::move(preparedIndex);
+            t_lastOpenNeedsPassword = false;
+            rememberListing(path, password, *slot->src);
+            return slot;
+        }
+    }
+
+    if (!slot) {
+        for (ArchiveSlot &s : t_archives) {
+            if (!s.src || !s.src->isOpen()) {
+                slot = &s;
+                break;
+            }
+        }
+    }
+    if (!slot) {
+        t_archiveVictim = (t_archiveVictim + 1) % kArchiveSlots;
+        slot = &t_archives[t_archiveVictim];
+    }
+    //   有元数据就只恢复可读状态，不再让 libunrar 重新枚举整包头部。
+    //   文件大小/mtime 变了 ⇒ 旧表作废，回退普通 open。
+    if (cit != t_listings.end()
+        && cit->fileSize == fp.first && cit->mtimeMs == fp.second) {
+        slot->index.clear();
+        slot->path.clear();
+        slot->password.clear();
+        if (slot->src) slot->src->close();
+        slot->src = std::make_shared<ArchiveSource>();
+        if (slot->src->adoptListing(path, password, cit->names, cit->sizes,
+                                    cit->archiveOrder, cit->format, cit->encrypted,
+                                    cit->solid)) {
+            slot->path = path;
+            slot->password = password;
+            for (int i = 0; i < slot->src->count(); ++i)
+                slot->index.insert(slot->src->nameAt(i), i);
+            slot->src->enableDecodedCache(archiveCacheDir, true);
+            t_lastOpenNeedsPassword = false;
+            return slot;
+        }
+        t_listings.erase(cit);
+    } else if (cit != t_listings.end()) {
+        t_listings.erase(cit);
+    }
+
+    if (slot->src) slot->src->close();
+    slot->src = std::make_shared<ArchiveSource>();
+    slot->index.clear();
+    slot->path.clear();
+    slot->password.clear();
+    t_lastOpenNeedsPassword = false;
     // ★ 必须列出**全部**条目：解码一条嵌套条目时要逐层下钻（只列图片会看不到内层容器）
-    if (!t_archive.src.open(path, password, ArchiveSource::Entries::All)) return nullptr;
-    t_archive.path = path;
-    t_archive.password = password;
-    for (int i = 0; i < t_archive.src.count(); ++i)
-        t_archive.index.insert(t_archive.src.nameAt(i), i);
-    return &t_archive.src;
+    if (!slot->src->open(path, password, ArchiveSource::Entries::All)) {
+        t_lastOpenNeedsPassword = slot->src->needsPassword();
+        return nullptr;
+    }
+    slot->path = path;
+    slot->password = password;
+    for (int i = 0; i < slot->src->count(); ++i)
+        slot->index.insert(slot->src->nameAt(i), i);
+    slot->src->enableDecodedCache(archiveCacheDir, true);
+    rememberListing(path, password, *slot->src);
+    return slot;
+}
+
+class PrewarmTask : public QRunnable
+{
+public:
+    explicit PrewarmTask(std::function<void()> fn) : m_fn(std::move(fn)) {}
+    void run() override { m_fn(); }
+
+private:
+    std::function<void()> m_fn;
+};
+
+void prewarmArchiveImpl(const Location &loc)
+{
+    //   目前只预开“盘上容器的一级成员”；内层包仍走原有单槽物化路径。
+    if (loc.members.size() != 1 || !ArchiveSource::isArchive(loc.diskPath))
+        return;
+    const QString path = loc.diskPath;
+    const QString password = loc.passwords.value(0);
+    const QString key = listingKey(path, password);
+    const auto fp = fileFingerprint(path);
+    {
+        QMutexLocker gl(&g_preparedMutex);
+        auto pit = g_prepared.find(key);
+        if (pit != g_prepared.end()) {
+            if (pit->src && pit->src->isOpen()
+                && pit->fileSize == fp.first && pit->mtimeMs == fp.second)
+                return;
+            g_prepared.erase(pit);
+        }
+        if (g_warming.contains(key)) return;
+        g_warming.insert(key);
+    }
+
+    const QString cacheDir = loc.archiveCacheDir;
+    QThreadPool::globalInstance()->start(new PrewarmTask(
+        [key, path, password, cacheDir, fp] {
+            auto src = std::make_shared<ArchiveSource>();
+            const bool opened = src->open(path, password, ArchiveSource::Entries::All);
+            if (opened && !src->needsPassword()) {
+                src->enableDecodedCache(cacheDir, true);
+                QHash<QString, int> index;
+                for (int i = 0; i < src->count(); ++i)
+                    index.insert(src->nameAt(i), i);
+                QMutexLocker gl(&g_preparedMutex);
+                auto pit = g_prepared.find(key);
+                if (pit != g_prepared.end()) g_prepared.erase(pit);
+                while (g_prepared.size() >= kPreparedMax) {
+                    auto ev = g_prepared.begin();
+                    g_prepared.erase(ev);
+                }
+                g_prepared.insert(key, PreparedArchive{src, index, fp.first, fp.second});
+            }
+            QMutexLocker gl(&g_preparedMutex);
+            g_warming.remove(key);
+        }));
 }
 
 int indexOfName(ArchiveSource *a, const QString &name)
@@ -85,7 +314,8 @@ InnerSlot g_inner;
 QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChain,
                        const QString &leaf, qint64 innerArchiveLimitBytes,
                        const QStringList &passwords, int *failedLevel = nullptr,
-                       bool *foundEntry = nullptr);
+                       bool *foundEntry = nullptr,
+                       const QString &archiveCacheDir = QString());
 
 QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChain,
                        const QString &leaf, qint64 innerArchiveLimitBytes)
@@ -95,10 +325,13 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
 
 QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChain,
                        const QString &leaf, qint64 innerArchiveLimitBytes,
-                       const QStringList &passwords, int *failedLevel, bool *foundEntry)
+                       const QStringList &passwords, int *failedLevel, bool *foundEntry,
+                       const QString &archiveCacheDir)
 {
     if (failedLevel) *failedLevel = -1;
     if (foundEntry) *foundEntry = false;
+    //   用户 2026-12-23 定案：内层包只支持一层（顶层包直接包含的那一层）。
+    if (containerChain.size() > 1) return {};
     const qint64 limit = innerArchiveLimitBytes;
     //   `passwords` 与**层**对齐：`[0]` = 最外层（diskPath），`[i]` = 第 i 层嵌套容器。
     const auto pwAt = [&passwords](int level) {
@@ -108,12 +341,14 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
     //   句柄缓存是 thread_local，每个解码线程各自一份 ⇒ 批量并行解码才能真正并行
     //   （用户 2026-11-04 实测：包内 13 张缩略图串行要 1–2s）
     if (containerChain.isEmpty()) {
-        ArchiveSource *outer = openCachedArchive(diskPath, pwAt(0));
-        if (!outer) {
-            if (failedLevel && t_archive.src.needsPassword()) *failedLevel = 0;
+        ArchiveSlot *slot = openCachedArchive(diskPath, pwAt(0), archiveCacheDir);
+        if (!slot) {
+            if (failedLevel && t_lastOpenNeedsPassword) *failedLevel = 0;
             return {};
         }
-        const int idx = t_archive.index.value(leaf, -1);
+        ArchiveSource *outer = slot->src.get();
+        if (failedLevel && outer->needsPassword()) *failedLevel = 0;
+        const int idx = slot->index.value(leaf, -1);
         if (idx < 0) return {};
         if (foundEntry) *foundEntry = true;      // ★ 条目在（0 字节 / symlink 也算在）
         const QByteArray bytes = outer->dataAt(idx);
@@ -143,17 +378,17 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
     g_inner.chain.clear();
     g_inner.diskPath.clear();
 
-    // ④ 沿链把内层包的字节取出来：最外层用线程本地的盘上句柄，中间层是局部对象
-    //    （局部 `ArchiveSource` 出作用域即析构 ⇒ 中间层的临时文件也当场删）
-    ArchiveSource *outer = openCachedArchive(diskPath, pwAt(0));
-    if (!outer) {
+    // ④ 取出**直接内层包**的字节（只允许一层；更深的链在上面已拒绝）。
+    ArchiveSlot *slot = openCachedArchive(diskPath, pwAt(0), archiveCacheDir);
+    if (!slot) {
         //   ★ 打不开且是密码原因 ⇒ 带出层号（0 = 最外层盘上容器）
-        if (failedLevel && t_archive.src.needsPassword()) *failedLevel = 0;
+        if (failedLevel && t_lastOpenNeedsPassword) *failedLevel = 0;
         return {};
     }
+    ArchiveSource *outer = slot->src.get();
     QByteArray cur;
     {
-        const int idx = t_archive.index.value(containerChain.first(), -1);
+        const int idx = slot->index.value(containerChain.first(), -1);
         if (idx < 0) return {};
         if (outer->sizeAt(idx) > limit) {
             qCWarning(lcDecode).noquote()
@@ -167,31 +402,12 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
         //   最外层那个包装着内层包，读它也可能因为"条目加密"失败 ⇒ 层号 0
         if (cur.isEmpty() && failedLevel && outer->needsPassword()) *failedLevel = 0;
     }
-    for (int i = 1; i < containerChain.size(); ++i) {
-        ArchiveSource mid;
-        if (!mid.openBytes(cur, containerChain.at(i - 1), pwAt(i))) {
-            if (failedLevel && mid.needsPassword()) *failedLevel = i;   // 第 i 层嵌套容器
-            return {};
-        }
-        const int idx = indexOfName(&mid, containerChain.at(i));
-        if (idx < 0) return {};
-        if (mid.sizeAt(idx) > limit) {
-            qCWarning(lcDecode).noquote()
-                << QStringLiteral("[decode] inner archive over limit, not expanded: %1 (%2 MB > %3 MB)")
-                       .arg(containerChain.at(i))
-                       .arg(mid.sizeAt(idx) / 1048576.0, 0, 'f', 1)
-                       .arg(limit / 1048576);
-            return {};
-        }
-        cur = mid.dataAt(idx);
-        //   第 i 层嵌套容器：读它的成员（下一层包）也可能因密码失败
-        if (cur.isEmpty() && failedLevel && mid.needsPassword()) *failedLevel = i;
-    }
     if (cur.isEmpty()) return {};
 
     // ⑤ 物化：**同一个 openBytes**（RAR 由 ArchiveSource 自己在内部落临时文件）
     if (!g_inner.src.openBytes(cur, containerChain.last(),
-                               pwAt(containerChain.size()))) {
+                               pwAt(containerChain.size()),
+                               ArchiveSource::Entries::ImagesOnly, {}, archiveCacheDir)) {
         //   物化失败也可能是密码原因（最内层容器）
         if (failedLevel && g_inner.src.needsPassword())
             *failedLevel = containerChain.size();
@@ -200,6 +416,7 @@ QByteArray readBytesAt(const QString &diskPath, const QStringList &containerChai
     g_inner.diskPath = diskPath;
     g_inner.chain = containerChain;
     g_inner.passwords = passwords;
+    g_inner.src.enableDecodedCache(archiveCacheDir, false);
     const int idx = indexOfName(&g_inner.src, leaf);
     if (idx < 0) return {};
     if (foundEntry) *foundEntry = true;
@@ -321,7 +538,8 @@ static Prepared prepareSource(const Location &loc, bool diskBytes)
     bool foundEntry = false;
     p.source.bytes = readBytesAt(loc.diskPath, loc.members.mid(0, loc.members.size() - 1),
                                  loc.members.last(), loc.innerArchiveMaxMb * 1024 * 1024,
-                                 loc.passwords, &p.passwordLevel, &foundEntry);
+                                 loc.passwords, &p.passwordLevel, &foundEntry,
+                                 loc.archiveCacheDir);
     if (p.source.bytes.isEmpty()) {
         //   ★★ 2026-11-28：**条目在容器里存在**（0 字节 / tar 里的 symlink 成员）
         //     也算"有字节" ⇒ 画占位，不跳屏。真机案例：breezy tar.gz 里
@@ -393,7 +611,7 @@ QByteArray readLocation(const Location &loc, int *passwordLevel)
     if (loc.members.isEmpty()) return {};
     return readBytesAt(loc.diskPath, loc.members.mid(0, loc.members.size() - 1),
                        loc.members.last(), loc.innerArchiveMaxMb * 1024 * 1024, loc.passwords,
-                       passwordLevel);
+                       passwordLevel, nullptr, loc.archiveCacheDir);
 }
 
 Probe probe(const Location &loc)
@@ -471,7 +689,7 @@ Raw readRaw(const Location &loc)
     return out;
 }
 
-Loaded decodeRaw(const Raw &raw, int page)
+Loaded decodeRaw(const Raw &raw, int page, const QSize &target)
 {
     Loaded out;
     out.hasBytes = raw.hasBytes;
@@ -488,7 +706,8 @@ Loaded decodeRaw(const Raw &raw, int page)
         src.isDisk = true;                // 0 字节 / 读失败：仍让解码器按路径试一次
         src.path = raw.path;
     }
-    out.image = toDisplayable(toSrgb(decode::Capabilities::instance().decode(src, page).image));
+    out.image = toDisplayable(
+        toSrgb(decode::Capabilities::instance().decode(src, page, target).image));
     out.decodeMs = clock.elapsed();
     out.passwordLevel = out.image.isNull() ? raw.passwordLevel : -1;
     return out;
@@ -530,6 +749,11 @@ void releaseInnerSlot()
     g_inner.src.close();
     g_inner.chain.clear();
     g_inner.diskPath.clear();
+}
+
+void prewarmArchive(const Location &loc)
+{
+    prewarmArchiveImpl(loc);
 }
 
 }  // namespace imageread

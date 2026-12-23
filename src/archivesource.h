@@ -6,8 +6,12 @@
 #include <QByteArray>
 #include <QSize>
 #include <QMutex>
+#include <QHash>
+#include <QSet>
+#include <QWaitCondition>
 
 #include <functional>
+#include <thread>
 
 class QTemporaryFile;          // RAR 的 openBytes 落临时文件用（定义在 archive.cpp）
 
@@ -20,8 +24,8 @@ class QTemporaryFile;          // RAR 的 openBytes 落临时文件用（定义�
 // 设计要点（见 AGENTS.md「依赖策略」与设计 §2.6 第 5 点）：
 //   · 压缩包在**目录层级上算一个条目**，内部页构成第二级序列
 //   · 列目录便宜（读中央目录 / 文件头）
-//   · **随机访问不保证**：solid 归档（如本项目的测试 RAR5）只能顺序解压，
-//     所以取第 N 页可能要从头扫。v1 先做正确，性能优化后置
+//   · **solid 归档只能顺序解压**：读路径用解码缓存 wrapper 对外提供随机接口；
+//     缓存只收序列内条目，未命中时仍需从头顺序解码
 //   · 所有 I/O 容忍失败：返回空，不崩溃
 //
 // ★★ v7 定案（2026-10-14）：**对外只有一套 API** —— `open` / `openBytes` / `count` /
@@ -55,6 +59,13 @@ public:
     //   `progress` 只应传**扫描线程**的钩子；解码 / 缩略图路径不传（它们不是"这次扫描的进度"）。
     bool open(const QString &path, const QString &password = QString(),
               Entries entries = Entries::ImagesOnly, ProgressFn progress = {});
+    //   读取路径的快速重开：沿用上次枚举出来的成员表，只恢复可读状态，
+    //   不再把整个 RAR 的头部重新列一遍。只用于 RAR/CBR 的读路径；失败则
+    //   调用方回退到普通 open()。`names/sizes/order` 必须与 open(All) 的排序一致。
+    bool adoptListing(const QString &path, const QString &password,
+                      const QStringList &names, const QVector<qint64> &sizes,
+                      const QVector<int> &archiveOrder, const QString &format,
+                      bool encrypted, bool solid);
     // ★ v5：从**内存字节**打开容器（嵌套压缩包用 —— 取出来的字节再当容器打开）。
     //   ★ v7：**两个后端都支持**（对外零分派）：
     //     · RAR 签名 ⇒ 内部自己落一个**临时文件**，再用 `RAROpenArchiveEx(路径)` 打开
@@ -63,7 +74,8 @@ public:
     //   `label` 只用于日志（可空）。
     bool openBytes(const QByteArray &bytes, const QString &label = QString(),
                    const QString &password = QString(),
-                   Entries entries = Entries::ImagesOnly, ProgressFn progress = {});
+                   Entries entries = Entries::ImagesOnly, ProgressFn progress = {},
+                   const QString &tempDir = QString());
     void close();
 
     bool isOpen() const { return m_memory || !m_path.isEmpty(); }
@@ -72,9 +84,16 @@ public:
     int count() const { return m_names.size(); }
     QString nameAt(int index) const;
     qint64 sizeAt(int index) const;
+    const QVector<int> &archiveOrder() const { return m_archiveOrder; }
 
     // 解出第 index 个条目的原始字节。失败返回空 QByteArray。
     QByteArray dataAt(int index) const;
+    //   顺序解出第 index 个条目的原始字节（每次最多一块，不整份进内存）。
+    //   返回 false = 失败 / 取消；`sink` 返回 false 也算取消。
+    //   `passwordRequired` = 失败原因是否是密码（缺 / 错）；`why` = 诊断原因。
+    using StreamSink = std::function<bool(const char *data, qint64 len)>;
+    bool extractAt(int index, const StreamSink &sink, bool *passwordRequired = nullptr,
+                   QString *why = nullptr) const;
 
     // 诊断信息
     QString formatName() const { return m_format; }
@@ -89,9 +108,16 @@ public:
     //   最近一次失败的英文原因（日志 / 诊断用，不含密码）
     QString openError() const { return m_openError; }
 
-    // **能不能随机读**：RAR 由打开时的 ROADF_SOLID 判定（solid ⇒ 不能随机读 ✗）；
-    //   其它后端这里恒 false（7z 由 sevenzcheck 单独判；zip/tar 恒可随机 ✓）
+    //   底层是不是 solid（RAR 由 ROADF_SOLID 判定）；RAR solid 由解码缓存提供随机读。
     bool isSolid() const { return m_solid; }
+
+    // ★ 2026-12-23：顺序包（solid RAR）的读缓存。
+    //   · 只缓存**序列里的条目**：图片，以及顶层包里的、可能需要展开的一层内层包；
+    //     其它条目仍按需跳过；
+    //   · 缓存落应用缓存目录（不落 /tmp，调用方传目录），条目解出后写进缓存文件；
+    //   · 命中缓存后 `dataAt` 不再受顺序游标限制；
+    //   · 非 solid / 非 RAR 开启也无效果（当前只实现 solid RAR 的 wrapper）。
+    void enableDecodedCache(const QString &cacheDir, bool cacheContainers);
 
 private:
     enum class Backend { None, Libarchive, Unrar };
@@ -105,12 +131,25 @@ private:
     // ★ v7：RAR 的内存通路 —— 落临时文件（唯一命名由 QTemporaryFile 生成），
     //   由本对象拥有；返回 false = 写不了。
     bool openUnrarBytes(const QByteArray &bytes, const QString &label,
-                        const QString &password, Entries entries, const ProgressFn &progress);
+                        const QString &password, Entries entries, const ProgressFn &progress,
+                        const QString &tempDir = QString());
     void clearCursors();                 // 清顺序游标（定义在 archive.cpp 的结构体之后）
     int countUnlocked() const;
     void sortNames();
     QByteArray dataLibarchive(int index) const;
     QByteArray dataUnrar(int index) const;
+    bool extractLibarchive(int index, const StreamSink &sink, bool *passwordRequired,
+                           QString *why) const;
+    bool extractUnrar(int index, const StreamSink &sink, bool *passwordRequired,
+                      QString *why) const;
+    bool cacheStore(int archiveOrder, const QByteArray &bytes) const;
+    QByteArray cacheRead(int archiveOrder) const;
+    void clearDecodedCache();
+    void closeLocked();
+    void stopCacheThread();
+    void cacheExtractLoop();
+
+    struct CacheEntry { qint64 offset = 0; qint64 length = 0; };
 
     mutable QMutex m_mutex;
     Backend m_backend = Backend::None;
@@ -133,7 +172,18 @@ private:
     //   逐条目读失败的**计数**（用户 2026-11-04：per-entry 的失败降 debug，收尾聚合成一条）
     mutable int m_readFails = 0;
     QString m_openError;                 // 最近一次失败的英文原因（绝不含密码）
-    bool m_solid = false;                // RAR solid ⇒ 不能随机读（见 isSolid）
+    bool m_solid = false;                // RAR solid（顺序读；读路径可启用解码缓存）
+    mutable QHash<int, CacheEntry> m_decodedCache;
+    mutable QSet<int> m_cacheableOrders;
+    mutable QTemporaryFile *m_cacheFile = nullptr;
+    bool m_cacheContainers = false;
+    //  solid RAR 的后台顺序解压线程：只把缓存写盘，读线程 dataAt 只读缓存/等缓存。
+    std::thread       m_cacheThread;
+    mutable QWaitCondition m_cacheCond;
+    mutable bool      m_cacheThreadRunning = false;
+    mutable bool      m_cacheThreadStop = false;
+    mutable bool      m_cacheFailed = false;
+    mutable int       m_cacheDemand = -1;       // 读线程要求解到的 archiveOrder
     // ★ v7：RAR 的 openBytes 落的临时文件（**本对象拥有**，close()/析构即删）。
     //   裸指针：QTemporaryFile 只前向声明（析构在 archive.cpp 里做，那里类型完整）。
     QTemporaryFile *m_temp = nullptr;

@@ -12,6 +12,16 @@
 
 namespace app {
 
+QString AppSettings::effectiveArchiveCacheDir() const
+{
+    if (!m_archiveCacheDir.isEmpty())
+        return QDir::cleanPath(m_archiveCacheDir);
+    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return QDir::cleanPath(base + QStringLiteral("/archive-cache"));
+}
+
 // ⚠️ 这里**没有** `instance()` —— 设计 14 §9.3：设置**没有单例、没有静态状态**。
 //    运行期实例挂在 `UiModel` 上；其他组件需要值一律调用时传参。
 
@@ -121,9 +131,20 @@ void AppSettings::load()
     } else if (o.contains(QStringLiteral("prefetchWindow"))) {
         m_prefetch = o.value(QStringLiteral("prefetchWindow")).toInt(1) != 0;
     }
+    m_downsampleOnLoad = o.value(QStringLiteral("downsampleOnLoad")).toBool(m_downsampleOnLoad);
+    m_tileRender = o.value(QStringLiteral("tileRender")).toBool(m_tileRender);
+    if (o.contains(QStringLiteral("revealTilesAsTheyArrive"))) {
+        m_revealTilesAsTheyArrive =
+            o.value(QStringLiteral("revealTilesAsTheyArrive")).toBool(m_revealTilesAsTheyArrive);
+    } else if (o.contains(QStringLiteral("progressiveTileReveal"))) {
+        //   旧键迁移（2026-12-23）：只搬值，旧键不主动写回；下一次 saveNow 写新键。
+        m_revealTilesAsTheyArrive =
+            o.value(QStringLiteral("progressiveTileReveal")).toBool(m_revealTilesAsTheyArrive);
+    }
     m_innerArchiveMaxMb = qBound(64, o.value(QStringLiteral("innerArchiveMaxMb"))
                                          .toInt(m_innerArchiveMaxMb), 8192);
     m_favoritesDir  = o.value(QStringLiteral("favoritesDir")).toString();
+    m_archiveCacheDir = o.value(QStringLiteral("archiveCacheDir")).toString();
     m_language      = o.value(QStringLiteral("language")).toString();
 }
 
@@ -146,9 +167,13 @@ void AppSettings::saveNow()
     o.insert(QStringLiteral("logLevel"), m_logLevel);
     o.insert(QStringLiteral("recurseDepth"), m_recurseDepth);
     o.insert(QStringLiteral("prefetch"), m_prefetch);
+    o.insert(QStringLiteral("downsampleOnLoad"), m_downsampleOnLoad);
+    o.insert(QStringLiteral("tileRender"), m_tileRender);
+    o.insert(QStringLiteral("revealTilesAsTheyArrive"), m_revealTilesAsTheyArrive);
     o.insert(QStringLiteral("diagnostics"), m_diagnostics);
     o.insert(QStringLiteral("innerArchiveMaxMb"), m_innerArchiveMaxMb);
     o.insert(QStringLiteral("favoritesDir"), m_favoritesDir);
+    o.insert(QStringLiteral("archiveCacheDir"), m_archiveCacheDir);
     o.insert(QStringLiteral("language"), m_language);
 
     //   整文件全量写入（最后写的赢），但**原子**写：`QSaveFile` 先写临时文件再 rename

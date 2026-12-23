@@ -12,8 +12,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.0-beta.7] — 2026-12-23
+
+Tile rendering / DirectTile huge-image streaming / pseudo-random solid RAR cache / presentation
+receipt state machine.
+
 ### Added
 
+- **Tile rendering (Settings → Image, off by default)**: page and webtoon views upload and draw in
+  tiles so a single GPU texture never exceeds the limit. Images with a longest side ≥ 3840 prefer the
+  **DirectTile sequential stream into a temporary row store**, falling back to a normal full decode
+  when streaming is unsupported; “Reveal tiles as they arrive” (off by default) shows progressive
+  output. Ordinary images are still decoded in full in RAM; tiles mainly bound GPU textures.
+- **Pseudo-random reader wrapper for solid RAR (including encrypted)**: callers keep the ordinary
+  indexed `dataAt(i)` interface. A background thread extracts on demand from its sequential cursor to
+  `i` and writes a disk cache; the read thread only reads already-decoded cache entries, and the next
+  volume is opened in the background ahead of time. Entries outside the sequence are not cached;
+  nested archives are supported one level deep; skipped directories/nested archives are reported by
+  a persistent scan notice.
+- **New settings**: Image page — “Downsample on load” (on), “Tile rendering” (off), “Reveal tiles as
+  they arrive” (off); System page — “Archive cache folder” (empty by default = `archive-cache` under
+  the cache directory).
 - **Webtoon mode**: an independent reading interaction (bottom-bar toggle) that switches the whole
   view to **continuous vertical scrolling** — every item is scaled to the column width (1× = full
   width, can zoom out) and stacked with **no gaps**. Wheel / drag / page keys all scroll, `PgUp/PgDn`
@@ -27,6 +46,26 @@ Staging area for upcoming changes (merged into the matching version when releasi
 
 ### Fixed
 
+- **Page turns stuck after DirectTile falls back**: if a DirectTile placeholder had been handed to the
+  screen and consumed a frame, the receipt gate treated the screen as needing no more frames after
+  the fallback, so the QML frame loop stopped and the page stayed `presented=0`. Presentation now
+  uses an explicit state machine (None / WaitingCoverage / WaitingFrame / Presented); DirectTile
+  fallback, original-image upgrades and webtoon→page switches all re-enter the waiting state. Added
+  a regression test with a large ICC JPEG that triggers DirectTile failure.
+- **Downsample on load (Settings → Image, on by default)**: the first paint uses a downsampled
+  decode (JPEG uses libjpeg's DCT 1/2, 1/4, 1/8). A 50 MP page (1500×950 window): 123 → 66 ms to
+  first screen and 346 → 169 MB peak; **once prefetch is idle the current screen is upgraded to
+  the original** (+125 ms). Geometry and the zoom percentage always follow the source image, so
+  the upgrade does not jump; prefetch and pages flipped past stay downsampled. At fit the quality
+  is practically unchanged (whole page PSNR 44.5 dB / SSIM 0.998). Cost: zooming before the
+  upgrade finishes is softer; huge images are not decoded in full (visible-region slices come
+  later); formats without scaled decoding (PNG / WebP) are still decoded in full.
+- **Huge images are no longer decoded in full**: images whose full decode would exceed the decode
+  budget (from about 268 MP on this machine; lower on machines with less RAM) are force-downsampled
+  **even with the setting above turned off** (otherwise the window cannot open at all; formats
+  without native scaled decoding, such as PNG, still fall back to a full decode). A 300 MP
+  test image: peak memory ~2.5 GB → 260 MB (97 MB of which is the compressed data itself),
+  ~0.36 s to first screen.
 - **Playback started from the favorites did not inhibit idle**: the inhibition hung off a
   `playingChanged` connection that only existed on the command-line open path, so opening a `.prsave`
   (the favourites workflow) never applied it. Inhibition is now driven by the playback state outlet

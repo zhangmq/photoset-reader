@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 project(photoset-reader VERSION 0.1.0 LANGUAGES CXX)
 #   ★ 预发布后缀（用户 2026-11-04）：`-alpha.1` / `-beta.2` …；**空 = 正式版**。
 #     `--version` 与打包产物名都带上它（版本号仍只有 `project(... VERSION)` 一个来源）。
-set(PHOTOSET_VERSION_SUFFIX "-beta.6" CACHE STRING
+set(PHOTOSET_VERSION_SUFFIX "-beta.7" CACHE STRING
     "Pre-release suffix appended to the version (empty for a final release)")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -62,6 +62,11 @@ else()
     #   没装也照常编、照常看图 —— 顺带 Windows 包里可以彻底去掉 heif.dll（1.4 MB）。
 endif()
 find_package(ZLIB REQUIRED)
+#   超大图顺序流（P2）：基线 JPEG / PNG 逐行解码。这里只找头文件供编译；
+#   libjpeg/libpng 通过运行时 dlopen 使用，缺库时只是流式不可用，
+#   现有 Qt 整解/降采样路径照常（不假装流式）。
+find_package(JPEG QUIET)
+find_package(PNG QUIET)
 
 # ══ 可选模块：Wayland idle-inhibit（播放期间别让屏幕睡）════════════════════════
 #   为什么是独立 .so + 运行时 dlopen：见 src/platform/waylandidleinhibit.h 的头注释
@@ -117,7 +122,14 @@ if(UNIX AND NOT APPLE)
     endif()
 endif()
 
-# libunrar：只读 RAR 用途；无 pkg-config，手动找
+# libunrar：只读 RAR 用途；无 pkg-config，手动找。
+# 2026-12-23：优先用本仓自编的 no-SMP libunrar，绝不让本地 build 树悄悄回退到系统包。
+file(GLOB _psr_self_unrar "${CMAKE_BINARY_DIR}/libunrar/*/libunrar.so")
+if(_psr_self_unrar)
+  list(SORT _psr_self_unrar)
+  list(GET _psr_self_unrar -1 _psr_self_unrar_lib)
+  set(UNRAR_LIBRARY "${_psr_self_unrar_lib}" CACHE FILEPATH "libunrar library" FORCE)
+endif()
 find_library(UNRAR_LIBRARY NAMES unrar REQUIRED)
 find_path(UNRAR_INCLUDE_DIR NAMES unrar/dll.hpp REQUIRED)
 
@@ -136,6 +148,11 @@ add_library(ibcore STATIC
     src/memstats.h
     src/sevenzcheck.cpp
     src/sevenzcheck.h
+    src/decodepipeline.cpp
+    src/decodepipeline.h
+    # ── 超大图 P2：顺序解码行带 → 进程内匿名临时行存储（随机矩形读）──
+    src/hugeimage_stream.cpp
+    src/hugeimage_stream.h
     src/viewermodel.cpp
     src/viewermodel.h
     # ── 应用唯一的全局 VM（`ui`）：三屏状态 / 设置 / UI 形态 / 适配与手势态 ──
@@ -254,9 +271,13 @@ target_link_libraries(ibcore PUBLIC
     #   gdk-pixbuf 的符号全部 dlopen（见 provider_gdk.cpp）⇒ 只需要 dl
     $<$<BOOL:${UNIX}>:${CMAKE_DL_LIBS}>)
 target_include_directories(ibcore PUBLIC ${LIBARCHIVE_INCLUDE_DIRS} ${LIBEXIF_INCLUDE_DIRS}
-                                        ${UNRAR_INCLUDE_DIR})
+                                        ${UNRAR_INCLUDE_DIR}
+                                        ${JPEG_INCLUDE_DIRS} ${PNG_INCLUDE_DIRS})
 #   `IB_HAVE_DBUS`：`uimodel.cpp` 的屏幕抑制只在有 QtDBus 的平台编译（Windows 没有）
 target_compile_definitions(ibcore PUBLIC $<$<BOOL:${UNIX}>:IB_HAVE_DBUS>)
+target_compile_definitions(ibcore PUBLIC
+    $<$<BOOL:${JPEG_FOUND}>:IB_HAVE_LIBJPEG>
+    $<$<BOOL:${PNG_FOUND}>:IB_HAVE_LIBPNG>)
 
 # ══ testsupport：测试脚手架**独立成库**（设计 14 §11）════════════════════════
 #   `check` / `waitFor` / `TempFixture` / `pipetest` / 套件入口 —— 只有**测试**该碰它，
@@ -343,6 +364,8 @@ install(FILES LICENSE THIRD-PARTY.md THIRD-PARTY.en.md
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 #   ★ LGPL §4(b) 要求随二进制附上 GPL 与 LGPL 全文（Qt 在 AppImage 里是静态链入的）
 install(FILES LICENSES/GPL-3.0-only.txt LICENSES/LGPL-3.0-only.txt
+              LICENSES/libjpeg-turbo-LICENSE.md LICENSES/libjpeg-turbo-README.ijg
+              LICENSES/libpng-LICENSE.txt
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 
 # ══ 应用图标：编进资源（窗口图标 / X11 任务栏用；桌面入口与 hicolor 由安装规则铺）══
