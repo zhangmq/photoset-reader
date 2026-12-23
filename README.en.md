@@ -29,6 +29,10 @@ to software rendering automatically when no usable GPU is available.
   `SetThreadExecutionState`) and releases it as soon as playback stops. A still mouse for 2.5 s
   hides the cursor and the overlays (not while the pointer is over the top/bottom bars or the
   preview strip).
+- **Manual navigation while playing**: during a slideshow, page keys, timeline clicks and folder
+  switching stop playback first and take effect immediately instead of waiting for the next
+  screen's presentation receipt; timeline jumps always act on the target immediately, even while a
+  screen is loading.
 - **Scaling algorithms**: Nearest, Smooth (Qt), Bicubic, Lanczos 2, Lanczos 3 (GPU shaders).
   Under software rendering the app always uses Smooth (Qt) and disables the other choices.
 - **Downsample on load** (Settings → Image, on by default): the first paint decodes only as large

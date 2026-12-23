@@ -357,8 +357,11 @@ void ViewerModel::stepFolder(int delta)
 {
     if (!m_seq || m_seq->count() <= 0) { evaluateScreen(); return; }
     if (m_loop == Loop::Folder) { evaluateScreen(); return; }   // ★ 文件夹内循环：不许切文件夹
-    //   当前屏还没结论 / 还没拿到呈现回执 ⇒ 这次推进丢掉（不折叠、不排队）
-    if (!m_webtoon && (!screenSettled() || !currentScreenPresented())) {
+    //   播放中手动切文件夹：先停播再立即执行（不能在等待下一屏回执时把用户操作丢掉）。
+    //   非播放期仍按回执门丢弃，避免快速按键叠加。
+    const bool fromPlayback = m_playing;
+    if (fromPlayback) stopPlaying(QString());
+    if (!fromPlayback && !m_webtoon && (!screenSettled() || !currentScreenPresented())) {
         evaluateScreen();
         return;
     }
@@ -391,8 +394,8 @@ void ViewerModel::setLoopMode(int mode)
 //
 //   只有一个 `playing` 状态和一个单发停留闹钟：
 //     · 当前屏拿到呈现回执（`framePresented()` 的第一帧）后才挂闹钟，到点推一屏；
-//     · 当前屏未就绪 / 还没呈现时压根没有闹钟；用户推进事件在等待期一律丢弃
-//       （不折叠、不排队、不存目标）；
+//     · 当前屏未就绪 / 还没呈现时压根没有闹钟；
+//     · 用户手动翻页 / 跳转 / 切文件夹会先停播并立即执行（不折叠、不排队）；
 //     · 推进后下一屏图没就绪 ⇒ 画面保持上一屏，等它就绪、呈现后再挂闹钟。
 
 void ViewerModel::cancelBeat()
@@ -1721,8 +1724,8 @@ void ViewerModel::zoomToRatio(qreal ratio)
 //   就三件：改位置 → 当场判 → 就位就上屏、没就位就派活再等。
 //   不做排队：一切走主线程正常的 Qt 事件逻辑，一次按键事件处理一次。
 //   翻页 / 跳转 / 切换文件夹都过这一条：**当前屏还有位置没结论（既没备好、也不是坏）**
-//   ⇒ 这次推进作废——丢弃（不换屏、不算一次操作），不在之后补上屏，
-//   播放态也不折叠、不排队。**坏算"有结论"** ⇒ 那时放行。
+//   ⇒ 非播放期这次推进作废——丢弃（不换屏、不算一次操作），不在之后补上屏；
+//   播放期由调用方先停播并立即执行。**坏算"有结论"** ⇒ 那时放行。
 //   ★ 这一条**当场算**，不看 `loading`：`loading` 只管界面浮层（等图片缓存时是假），
 //     拿它来挡按键会让等待期间全放行 ⇒ 一路跳着上屏（跳过一整串）。
 void ViewerModel::stepPage(int delta)
@@ -1742,11 +1745,13 @@ void ViewerModel::stepPage(int delta)
     }
     const int dir = (delta > 0) ? +1 : -1;
 
-    //   当前屏还没结论，或已交给画面但还没拿到呈现回执 ⇒ 这次推进丢掉
-    //   （播放态也一样：不折叠、不排队）。
+    //   播放中手动翻页：先停播再立即执行。否则 0ms / 等待下一屏期间用户按键会
+    //   一直落在 settled=0/presented=0 的窗口里被丢掉。非播放期仍等当前屏回执。
+    const bool fromPlayback = m_playing;
+    if (fromPlayback) stopPlaying(QString());
     const bool settled = screenSettled();
     const bool presented = currentScreenPresented();
-    if (!settled || !presented) {
+    if (!fromPlayback && (!settled || !presented)) {
         //   ★ 诊断（debug）：每次按键调用都记录结果/原因（含自动重复），用于核对接受时机。
         if (lcUi().isDebugEnabled()) {
             qCDebug(lcUi).noquote()
@@ -1784,12 +1789,10 @@ void ViewerModel::setStartPosition(int imageIndex)
 
 void ViewerModel::jump(int imageIndex)
 {
-    //   用户在当前屏还没结论 / 还没拿到呈现回执期间的跳转直接丢掉（不折叠、不排队）；
-    //   条漫没有"屏"，走自己的滚动路径。
-    if (!m_webtoon && (!screenSettled() || !currentScreenPresented())) {
-        evaluateScreen();
-        return;
-    }
+    //   进度条点击 = 明确的绝对目标：始终立即接受，不能被当前屏的回执门丢掉
+    //   （否则加载中点击会静默无效，等旧屏回执到了才执行，看起来像乱跳）。
+    //   播放中跳转先停播，跳完由用户决定是否继续播放。
+    if (m_playing) stopPlaying(QString());
     jumpNow(imageIndex);
 }
 

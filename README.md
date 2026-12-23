@@ -21,6 +21,8 @@
   （Wayland 走 `zwp_idle_inhibit_manager_v1`，X11 走 D-Bus ScreenSaver 或 XScreenSaver，
   Windows 走 `SetThreadExecutionState`），停下立刻解除。播放中鼠标静止 2.5 s 隐藏指针与浮层
   （指针停在顶/底栏、预览条这些功能区时不隐藏）。
+- **播放中手动导航**：幻灯片播放期间按翻页键、点进度条或切文件夹会**先停播并立即执行**，
+  不再等下一屏的呈现回执；进度条跳转在任何加载状态下都立即按目标跳转。
 - **图像缩放算法**：Nearest、Smooth (Qt)、Bicubic、Lanczos 2、Lanczos 3（GPU shader 实现）。
   软件渲染降级时固定使用 Smooth (Qt)，设置里其它算法会被禁用。
 - **载入时降采样**（设置 → 图像，默认开）：首屏先按屏幕需要的尺寸解码（JPEG 走 DCT 1/2–1/8），
