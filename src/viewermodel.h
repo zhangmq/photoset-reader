@@ -726,7 +726,14 @@ private:
     bool    currentScreenPresented() const;   // 当前屏已拿到过回执（之后视口变化不撤销）
 
     // ── 幻灯片（13 §九·补·二）────────────────────────────────────────────
-    //   当前屏未就绪时没有闹钟；用户进度事件不折叠、不排队，等待期间直接丢弃。
+    //   当前屏未就绪时没有闹钟；播放中的手动进度事件压进**一个槽**（后到覆盖先到），
+    //   优先于自动推进，等当前屏上屏/呈现时消费一次。
+    enum class Want { None, Step, Jump, Folder };
+    bool    waitingForCache() const;          // 本屏未就绪 / 未呈现（手动意图暂存）
+    void    foldOrRun(Want w, int arg);       // 播放态手动导航统一入口
+    void    runWanted(Want w, int arg, bool folded);
+    bool    consumePendingNav();              // 消费槽位；返回是否执行了意图
+    void    clearPendingNav();
     void    onBeat();                         // 闹钟到点：只调 `advanceSlideshow()`
     //   幻灯片推进一屏（单发停留闹钟到点）。只从当前已拿到呈现回执的屏往后走一屏；
     //   下一屏没就绪时画面等它，就绪且呈现后再挂闹钟。
@@ -759,6 +766,8 @@ private:
     void notifyPlayingChanged();
     int      m_statFrames = 0;                // 每秒体检：这一秒 framePresented 来了多少次
     int      m_intervalMs = 300;              // 间隔（初值由上层从全局默认下发；UI 改动不回写）
+    Want     m_want = Want::None;             // 播放中手动导航压缩槽（只存最终意图）
+    int      m_wantArg = 0;
 
     // ── 视图态（viewer 领域）──
     QSize  canvasSize() const;                // 单幅 = 那一条；双幅 = 两页**按高对齐**拼成的一张画布

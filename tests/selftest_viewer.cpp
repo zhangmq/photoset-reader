@@ -1187,8 +1187,8 @@ int runViewerSelfTest(const QString &realDir)
               QStringLiteral("⑯ 补原图不改变倍率/几何（实际 %1）").arg(vm.zoom()));
     }
 
-    // ══ ⑲ 等待期不接受事件堆积：当前屏未就绪 / 未呈现时，推进 / 跳转 / 切文件夹一律丢弃 ══
-    //   ★ 不做折叠器、不排队、不存待切目标；当前屏拿到呈现回执之后才接受下一次推进。
+    // ══ ⑲ 等待期：非播放翻页等当前屏有结论；进度条/切文件夹始终立即接受 ══
+    //   ★ 播放中走唯一折叠槽（后到覆盖先到），不停止播放。
     {
         const QString rootG = tmp.filePath(QStringLiteral("gate"));
         check(makeImages(rootG, 4), QStringLiteral("⑲ 夹具：4 张 PNG 写入成功"));
@@ -1197,7 +1197,7 @@ int runViewerSelfTest(const QString &realDir)
         check(okG && sqG.count() == 4,
               QStringLiteral("⑲ 夹具：扫描到 4 条（实际 %1）").arg(sqG.count()));
 
-        //   不播放：当前屏还在解码时按键 / 跳转直接丢
+        //   不播放：当前屏还在解码时按键丢弃；进度条跳转是绝对目标，立即接受
         {
             fetch::ViewerModel vm(false, true, nullptr);   // 预取关：下一屏不会提前就绪
             vm.setSequence(&sqG);
@@ -1205,39 +1205,42 @@ int runViewerSelfTest(const QString &realDir)
             vm.jump(2);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
                   QStringLiteral("⑲ 第一屏上屏"));
-            check(vm.cursor() == 0,
-                  QStringLiteral("⑲ 等待期的按键 / 跳转被丢弃（cursor=%1，期望 0）")
+            check(vm.cursor() == 2,
+                  QStringLiteral("⑲ 等待期进度条跳转立即接受（cursor=%1，期望 2）")
                       .arg(vm.cursor()));
 
-            //   当前屏呈现之后：接受一次推进；新当前位置未就绪时的后续事件仍丢弃
-            presentFrame(vm);
+            //   屏已显示（不要求呈现回执）：翻页接受；新屏未就绪时的翻页丢弃、跳转仍立即生效
             vm.stepPage(+1);
-            vm.jump(3);
-            const bool accepted = waitUntil([&] { return vm.cursor() == 1; }, 5000);
+            vm.stepPage(-1);
+            check(vm.cursor() == 2,
+                  QStringLiteral("⑲ 新屏未就绪时翻页丢弃（cursor=%1，期望 2）").arg(vm.cursor()));
+            check(waitUntil([&] { return vm.cursor() == 3; }, 5000),
+                  QStringLiteral("⑲ 未等呈现回执也可翻页（cursor=%1，期望 3）").arg(vm.cursor()));
+            vm.jump(0);
+            const bool accepted = waitUntil([&] { return vm.cursor() == 0; }, 5000);
             check(accepted,
-                  QStringLiteral("⑲ 回执后接受推进（cursor=%1，期望 1）").arg(vm.cursor()));
-            check(vm.cursor() == 1,
-                  QStringLiteral("⑲ 新屏未就绪时的后续跳转被丢弃（cursor=%1，期望 1）")
+                  QStringLiteral("⑲ 新屏等待期也能跳转（cursor=%1，期望 0）")
                       .arg(vm.cursor()));
         }
 
-        //   播放态：等待期事件也不折叠（旧实现在上屏那一刻会执行一条最终意图）
+        //   播放态：未就绪时事件压缩进一个槽，后到的 Jump 覆盖先到的 Step；不停播
         {
             fetch::ViewerModel vm(false, true, nullptr);
             vm.setSequence(&sqG);
-            vm.setIntervalMs(100000);
+            vm.setIntervalMs(0);
             vm.setPlaying(true);
             vm.stepPage(+1);
             vm.jump(2);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
                   QStringLiteral("⑲ 播放态：第一屏上屏"));
-            waitUntil([] { return false; }, 100);        // 给旧折叠语义留出执行机会
-            check(vm.cursor() == 0,
-                  QStringLiteral("⑲ 播放态等待期不折叠（cursor=%1，期望 0）").arg(vm.cursor()));
+            check(vm.playing(), QStringLiteral("⑲ 播放态手动导航不停播"));
+            check(waitUntil([&] { return vm.cursor() == 2; }, 5000),
+                  QStringLiteral("⑲ 播放态折叠槽执行最后意图（cursor=%1，期望 2）")
+                      .arg(vm.cursor()));
             vm.setPlaying(false);
         }
 
-        //   切换文件夹同样在等待期丢弃
+        //   非播放期切文件夹立即执行（不要求呈现回执）
         {
             const QString rootH = tmp.filePath(QStringLiteral("gate-folder"));
             QDir().mkpath(rootH + QStringLiteral("/a"));
@@ -1256,15 +1259,12 @@ int runViewerSelfTest(const QString &realDir)
             vm.stepFolder(+1);
             check(waitUntil([&] { return !vm.imageA().isNull(); }, 5000),
                   QStringLiteral("⑲ 文件夹夹具：第一屏上屏"));
-            check(vm.cursor() == 0,
-                  QStringLiteral("⑲ 等待期的切文件夹被丢弃（cursor=%1，期望 0）").arg(vm.cursor()));
+            check(vm.cursor() == 1,
+                  QStringLiteral("⑲ 未等呈现回执也可切文件夹（cursor=%1，期望 1）").arg(vm.cursor()));
         }
     }
 
-    // ══ ⑲b 呈现回执门：人工翻页 / 幻灯片都要等这一屏真正呈现过一帧 ══
-    //   ★ 图交给 QML 不等于已经上屏；没有回执时：
-    //     · 人工翻页 / 跳转 / 切文件夹一律不接受（不排队、不折叠）；
-    //     · 幻灯片不挂停留闹钟（interval = 0 也不会自动推进）。
+    // ══ ⑲b 呈现回执门：自动幻灯片等回执；播放中手动意图压缩为一条并优先于闹钟 ══
     {
         const QString rootI = tmp.filePath(QStringLiteral("receipt"));
         check(makeImages(rootI, 4), QStringLiteral("⑲b 夹具：4 张 PNG 写入成功"));
@@ -1273,29 +1273,24 @@ int runViewerSelfTest(const QString &realDir)
         check(okI && sqI.count() == 4,
               QStringLiteral("⑲b 夹具：扫描到 4 条（实际 %1）").arg(sqI.count()));
 
-        //   人工翻页：回执前丢、回执后接受一次、下一屏再等它的回执
+        //   非播放人工翻页：只等当前屏有结论（旧口径），不要求呈现回执；进度条绝对跳转随时立即接受
         {
             fetch::ViewerModel vm(false, true, nullptr);   // 预取关：一次只等一屏
             vm.setSequence(&sqI);
             check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
                   QStringLiteral("⑲b 人工：第一屏交给画面"));
             vm.stepPage(+1);
-            check(vm.cursor() == 0,
-                  QStringLiteral("⑲b 人工：没有呈现回执时翻页被丢弃（cursor=%1）")
-                      .arg(vm.cursor()));
-            presentFrame(vm);
-            vm.stepPage(+1);
             check(waitUntil([&] { return vm.cursor() == 1; }, 5000),
-                  QStringLiteral("⑲b 人工：回执后接受一次翻页"));
+                  QStringLiteral("⑲b 人工：未等呈现回执也可翻页（cursor=%1）").arg(vm.cursor()));
             vm.stepPage(+1);
-            vm.jump(3);
+            vm.stepPage(-1);
             check(vm.cursor() == 1,
-                  QStringLiteral("⑲b 人工：新屏还没回执时再翻 / 跳转被丢弃（cursor=%1）")
+                  QStringLiteral("⑲b 人工：新屏未就绪时翻页仍丢弃（cursor=%1）")
                       .arg(vm.cursor()));
-            presentFrame(vm);
-            vm.stepPage(+1);
-            check(waitUntil([&] { return vm.cursor() == 2; }, 5000),
-                  QStringLiteral("⑲b 人工：新屏回执后再次翻页"));
+            vm.jump(3);
+            check(waitUntil([&] { return vm.cursor() == 3; }, 5000),
+                  QStringLiteral("⑲b 人工：新屏等待期跳转立即接受（cursor=%1）")
+                      .arg(vm.cursor()));
         }
 
         //   幻灯片：回执前不挂钟；回执后 0ms 才会推一屏，再等下一屏的回执
@@ -1315,6 +1310,32 @@ int runViewerSelfTest(const QString &realDir)
             waitUntil([] { return false; }, 300);
             check(vm.cursor() == 1,
                   QStringLiteral("⑲b 幻灯片：下一屏回执前不再推进（cursor=%1）").arg(vm.cursor()));
+            vm.setPlaying(false);
+        }
+
+        //   播放中手动事件压缩为一个槽：后到的 Jump(2) 覆盖 Step；优先于 0ms 自动闹钟，且不停播
+        {
+            fetch::ViewerModel vm(false, true, nullptr);
+            vm.setSequence(&sqI);
+            vm.setIntervalMs(0);
+            vm.setPlaying(true);
+            check(waitUntil([&] { return vm.cursor() == 0 && !vm.imageA().isNull(); }, 5000),
+                  QStringLiteral("⑲b 幻灯片折叠：第一屏交给画面"));
+            vm.stepPage(+1);
+            vm.jump(2);
+            check(vm.playing(), QStringLiteral("⑲b 幻灯片折叠：手动导航不停播"));
+            presentFrame(vm);
+            check(waitUntil([&] { return vm.cursor() == 2; }, 5000),
+                  QStringLiteral("⑲b 幻灯片折叠：最后意图 Jump 覆盖 Step（cursor=%1）")
+                      .arg(vm.cursor()));
+            waitUntil([] { return false; }, 200);
+            check(vm.playing() && vm.cursor() == 2,
+                  QStringLiteral("⑲b 幻灯片折叠：手动目标呈现前自动闹钟不抢跑（cursor=%1）")
+                      .arg(vm.cursor()));
+            presentFrame(vm);
+            check(waitUntil([&] { return vm.cursor() == 3; }, 5000),
+                  QStringLiteral("⑲b 幻灯片折叠：手动目标呈现后恢复自动推进（cursor=%1）")
+                      .arg(vm.cursor()));
             vm.setPlaying(false);
         }
 
