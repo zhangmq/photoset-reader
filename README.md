@@ -5,6 +5,17 @@
 只是另一个图片查看器，专注于**漫画**或**超大图集**的快速浏览。缩放走自绘 GPU 管线
 （`QQuickRhiItem` + 自写 shader），没有可用 GPU 时自动退回软件渲染。
 
+## 界面
+
+| 单幅 | 条漫（横图拼接） |
+|---|---|
+| [![单幅阅读](assets/screenshots/single.webp)](assets/screenshots/single.webp) | [![条漫](assets/screenshots/webtoon.webp)](assets/screenshots/webtoon.webp) |
+| 时间轴悬停预览 | 打开图片时的图像设置 |
+| [![时间轴悬停预览](assets/screenshots/timeline-preview.webp)](assets/screenshots/timeline-preview.webp) | [![图像设置](assets/screenshots/image-settings.webp)](assets/screenshots/image-settings.webp) |
+
+截图素材来自 Art Institute of Chicago Open Access 的公有领域作品；来源与署名见
+[assets/screenshots/CREDITS.md](assets/screenshots/CREDITS.md)。
+
 ## 功能
 
 - **进度保存**：内置收藏夹，或存成 `.prsave` 进度文件（在文件管理器里双击即可恢复）。

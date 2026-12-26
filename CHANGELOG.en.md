@@ -12,6 +12,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.0] — 2026-12-26
+
+First stable release. No runtime or behaviour changes relative to `0.1.0-beta.7`; this release
+removes the pre-release suffix and adds interface screenshots to the READMEs.
+
+### Documentation
+
+- Added four DPI 2 screenshots to the READMEs: single page, webtoon (wide images stitched
+  together), timeline hover preview, and image settings with an image open. The English README
+  uses the English settings screenshot.
+- The screenshots use public-domain works from Art Institute of Chicago Open Access; sources and
+  attribution are listed in `assets/screenshots/CREDITS.md`.
+
 ## [0.1.0-beta.7] — 2026-12-23
 
 Tile rendering / DirectTile huge-image streaming / pseudo-random solid RAR cache / presentation
