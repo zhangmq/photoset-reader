@@ -6,6 +6,17 @@ Just another image viewer, focused on fast browsing of **manga** or **very large
 Scaling runs through a hand-written GPU pipeline (`QQuickRhiItem` + custom shaders) and falls back
 to software rendering automatically when no usable GPU is available.
 
+## Screenshots
+
+| Single page | Webtoon (wide images stitched together) |
+|---|---|
+| [![Single page](assets/screenshots/single.webp)](assets/screenshots/single.webp) | [![Webtoon](assets/screenshots/webtoon.webp)](assets/screenshots/webtoon.webp) |
+| Timeline hover preview | Image settings with an image open |
+| [![Timeline hover preview](assets/screenshots/timeline-preview.webp)](assets/screenshots/timeline-preview.webp) | [![Image settings](assets/screenshots/image-settings-en.webp)](assets/screenshots/image-settings-en.webp) |
+
+Screenshots use public-domain artworks from Art Institute of Chicago Open Access; sources and
+credits are listed in [assets/screenshots/CREDITS.md](assets/screenshots/CREDITS.md).
+
 ## Features
 
 - **Progress saving**: built-in favorites, or a `.prsave` progress file (double-click it in your
