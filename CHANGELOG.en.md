@@ -49,8 +49,8 @@ receipt state machine.
 - **Webtoon mode**: an independent reading interaction (bottom-bar toggle) that switches the whole
   view to **continuous vertical scrolling** — every item is scaled to the column width (1× = full
   width, can zoom out) and stacked with **no gaps**. Wheel / drag / page keys all scroll, `PgUp/PgDn`
-  scroll one screen, and the timeline jumps by item. This mode has no layout / zoom-lock / loop /
-  speed / slideshow / OSD controls.
+  scroll one screen, and the timeline jumps by item. This mode has no layout / zoom-lock /
+  loop / slideshow controls; the OSD and auto-scroll speed remain available.
 - **The screen stays awake while playing**: slideshow and webtoon auto-scroll both count as playing;
   while playing the app blocks dimming / blanking / the screensaver / locking and releases it as soon
   as playback stops. Native per platform: Wayland `zwp_idle_inhibit_manager_v1` (the compositor
