@@ -18,7 +18,8 @@
 
 ## 功能
 
-- **进度保存**：内置收藏夹，或存成 `.prsave` 进度文件（在文件管理器里双击即可恢复）。
+- **进度保存**：内置收藏夹，或存成 `.prsave` 进度文件（安装后本应用会出现在文件管理器的“打开方式”里；
+  用本应用打开即可恢复，安装不会替你设为默认）。
   同一份进度文件**同时只允许一个窗口写**（`QLockFile`），抢不到就进入**进度只读**模式并在顶栏提示。
 - **时间轴悬停预览**：鼠标停在进度条上，显示邻近页面缩略图；点缩略图直接跳转（可在设置里关）。
 - **幻灯片**：帧驱动，间隔 0–60000 ms（`0` = 不设最小间隔，实际速度受解码与屏幕刷新率限制）。
@@ -26,8 +27,8 @@
   （97 档，加速与减速严格互逆）。
 - **条漫（Webtoon）模式**：底栏开关，整套界面换成**纵向连续滚动**——每条等比缩放到列宽
   （1 = 满宽，可缩小）、无间隙堆叠；滚轮 / 拖拽 / 翻页键都变成滚动，`Space` 匀速自动滚动
-  （`[` `]` 调速度），`PgUp/PgDn` 滚一屏，时间轴按条目跳转。这一模式下没有版面 / 锁定 / 循环 /
-  幻灯片 / OSD。位置 = 条目 + 条目内像素偏移（`.prsave` 里存 `mode` / `offset`）。
+  （`[` `]` 调速度），`PgUp/PgDn` 滚一屏，时间轴按条目跳转；`I` 仍可开关 OSD。这一模式下
+  没有版面 / 锁定 / 循环 / 幻灯片。位置 = 条目 + 条目内像素偏移（`.prsave` 里存 `mode` / `offset`）。
 - **播放期间不让屏幕睡**：幻灯片与条漫自动滚动都算"播放"；期间阻止调暗 / 关屏 / 屏保 / 锁屏
   （Wayland 走 `zwp_idle_inhibit_manager_v1`，X11 走 D-Bus ScreenSaver 或 XScreenSaver，
   Windows 走 `SetThreadExecutionState`），停下立刻解除。播放中鼠标静止 2.5 s 隐藏指针与浮层
@@ -46,7 +47,7 @@
 - **解码能力自检**：设置 → 解码支持，列出本机实际可用的后缀、对应的解码组件
   （内置 Qt / Windows 编解码器 `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0` / 外部程序路径）。
 - **文件格式支持**：JPEG、PNG、GIF、BMP、WebP、TIFF、ICO、TGA、SVG、AVIF、JXL、QOI、PNM
-  等；Windows 上还有 WIC 覆盖的 RAW/HEIF 等（取决于系统装的编解码器）。
+  等；Windows 上还有 WIC 提供的 RAW 等系统编解码器支持的格式（取决于系统装的编解码器）。
   SVG 由 QtSvg 提供（AppImage 已内置；动态版用系统的 `qt6-svg`）；系统另装 librsvg 时
   gdk-pixbuf 那条路也会兜底。
 - **压缩文件支持**：ZIP/CBZ、RAR/CBR、7Z/CB7、TAR/CBT。solid RAR（含加密）由后台线程按需
@@ -142,9 +143,11 @@ photoset-reader [<路径>] [--fullscreen] [--log-level <级别>] [--log-file <�
 | `↑` `↓` | 向上 / 向下滚 1/4 屏（**不是**切文件夹） |
 | `PageUp` `PageDown` | 向上 / 向下滚一屏 |
 | `←` `→` | 上一条 / 下一条（**不是**翻页） |
+| `Ctrl`+`↑` `↓` | 上一个 / 下一个文件夹 |
 | `Space` | 自动滚动 开始 / 停止 |
 | `[` `]` | 滚动速度 −/+（×1.25 步进，10–2000 px/s） |
 | `+` `=` / `-` | 列宽放大 / 缩小 |
+| `I` | 显示 / 隐藏信息行（与页模式相同） |
 
 **B. 面板**——右键菜单、设置、关于、确认框、密码框、收藏列表都是**标准焦点导航**：
 `Tab`/`Shift+Tab` 移动、`↑`/`↓` 选择、`Enter` 确认、`Esc` 关闭；二级菜单用 `Enter`/`→` 进入。
@@ -158,7 +161,7 @@ photoset-reader [<路径>] [--fullscreen] [--log-level <级别>] [--log-file <�
 | 形态 | 文件 | 用法 |
 |---|---|---|
 | **AppImage**（Linux，自带依赖） | `photoset-reader-<版本>-x86_64.AppImage` | `chmod +x` 后直接运行；需要 FUSE（没有就 `--appimage-extract-and-run`） |
-| **安装树**（Linux，要求已装 Qt 6 与第三方库） | `photoset-reader-<版本>-linux-x86_64-install-tree.tar.gz` | 解到某个前缀即可：`tar -xzf … -C ~/.local`（`bin/` 与 `share/` 会就位） |
+| **安装树**（Linux，要求已装 Qt 6 与第三方库） | `photoset-reader-<版本>-linux-x86_64-install-tree.tar.gz` | 解压到临时目录后运行其中的 `./install.sh`（默认装到 `~/.local`，可用 `--prefix` 指定）；脚本会检查依赖并改写桌面入口 |
 | **Windows 免安装** | `photoset-reader-<版本>-windows-x64.zip` | 解压后双击 `photoset-reader.exe`（DLL 已随包） |
 
 Windows 包**不带** DirectX Shader Compiler（`dxcompiler.dll` / `dxil.dll`）：只有 D3D12
@@ -202,6 +205,7 @@ cd photoset-reader
 4. 合并到 `main`、打 tag 并推送：`git tag v<版本> && git push origin v<版本>` —— **产物由 CI 直接
    挂到 Release**（两个 workflow 的 `release` job），本地不需要下载/上传；
 5. 补双语说明（只有几 KB 文本）：`gh release edit v<版本> --title … --notes-file <中英说明>`。
+   CI 的 Release 占位是按 prerelease 创建的；正式版再补 `--prerelease=false --latest`。
 
 `main` 分支已保护：后续改动一律走 PR。
 

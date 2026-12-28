@@ -19,8 +19,9 @@ credits are listed in [assets/screenshots/CREDITS.md](assets/screenshots/CREDITS
 
 ## Features
 
-- **Progress saving**: built-in favorites, or a `.prsave` progress file (double-click it in your
-  file manager to jump straight back). A progress file can be opened for **writing by one window at a
+- **Progress saving**: built-in favorites, or a `.prsave` progress file (it appears in your file
+  manager's “Open with” list; open it with this app to jump straight back — installing does not
+  make it the default). A progress file can be opened for **writing by one window at a
   time** (`QLockFile`); if another window holds it, the app goes **progress read-only** and says so in
   the top bar.
 - **Timeline hover preview**: hovering the progress bar shows thumbnails of the neighbouring pages;
@@ -31,9 +32,9 @@ credits are listed in [assets/screenshots/CREDITS.md](assets/screenshots/CREDITS
 - **Webtoon mode**: bottom-bar toggle that switches the whole view to **continuous vertical
   scrolling** — every item is scaled to the column width (1× = full width, can zoom out) and stacked
   with no gaps; wheel / drag / page keys all scroll, `Space` starts a constant-speed auto-scroll
-  (`[` `]` change the speed), `PgUp`/`PgDn` scroll one screen, and the timeline jumps by item.
-  No layout / zoom-lock / loop / slideshow / OSD controls in this mode. Position = item + pixel
-  offset inside it (`.prsave` stores `mode` / `offset`).
+  (`[` `]` change the speed), `PgUp`/`PgDn` scroll one screen, and the timeline jumps by item;
+  `I` still toggles the OSD. No layout / zoom-lock / loop / slideshow controls in this mode.
+  Position = item + pixel offset inside it (`.prsave` stores `mode` / `offset`).
 - **The screen stays awake while playing**: slideshow and webtoon auto-scroll both count as playing;
   while playing the app blocks dimming / blanking / the screensaver / locking (Wayland:
   `zwp_idle_inhibit_manager_v1`; X11: D-Bus ScreenSaver or XScreenSaver; Windows:
@@ -61,7 +62,7 @@ credits are listed in [assets/screenshots/CREDITS.md](assets/screenshots/CREDITS
   decode and the component behind each one (built-in Qt / `windowscodecs.dll` / `libgdk_pixbuf-2.0.so.0`
   / the external program's path).
 - **Image formats**: JPEG, PNG, GIF, BMP, WebP, TIFF, ICO, TGA, SVG, AVIF, JXL, QOI, PNM, plus whatever
-  WIC covers on Windows (RAW/HEIF, depending on installed codecs). SVG is handled by QtSvg (bundled
+  WIC provides on Windows (RAW and other codecs, depending on what is installed). SVG is handled by QtSvg (bundled
   in the AppImage; the dynamically linked build uses the system `qt6-svg`); the gdk-pixbuf librsvg
   loader is an extra fallback when available.
 - **Archive formats**: ZIP/CBZ, RAR/CBR, 7Z/CB7, TAR/CBT. Solid RAR archives (including encrypted
@@ -145,9 +146,11 @@ Two independent systems, both driven by the same list the settings page shows:
 | `↑` `↓` | Scroll up / down a quarter screen (**not** previous/next folder) |
 | `PageUp` `PageDown` | Scroll up / down one screen |
 | `←` `→` | Previous / next item (**not** previous/next page) |
+| `Ctrl`+`↑` `↓` | Previous / next folder |
 | `Space` | Start / stop auto-scroll |
 | `[` `]` | Auto-scroll speed −/+ (×1.25 steps, 10–2000 px/s) |
 | `+` `=` / `-` | Column zoom in / out |
+| `I` | Show / hide the info row (same as page mode) |
 
 **B. Panels** — context menu, settings, about, confirm, password and the favorites list use **standard
 focus navigation**: `Tab`/`Shift+Tab` to move, `↑`/`↓` to choose, `Enter` to confirm, `Esc` to close;
@@ -163,7 +166,7 @@ the README never needs an edit per release.
 | Form | File | How |
 |---|---|---|
 | **AppImage** (Linux, self-contained) | `photoset-reader-<version>-x86_64.AppImage` | `chmod +x`, then run it; needs FUSE (otherwise `--appimage-extract-and-run`) |
-| **Install tree** (Linux, needs Qt 6 + third-party libs) | `photoset-reader-<version>-linux-x86_64-install-tree.tar.gz` | unpack into a prefix: `tar -xzf … -C ~/.local` (brings `bin/` and `share/` into place) |
+| **Install tree** (Linux, needs Qt 6 + third-party libs) | `photoset-reader-<version>-linux-x86_64-install-tree.tar.gz` | unpack into a temporary directory and run its `./install.sh` (installs to `~/.local` by default; `--prefix` changes that); the script checks dependencies and rewrites the desktop entry |
 | **Windows portable** | `photoset-reader-<version>-windows-x64.zip` | unpack and run `photoset-reader.exe` (DLLs included) |
 
 `<version>` is the release tag without the leading `v`; the file names are produced by CI at release
@@ -204,6 +207,8 @@ The user guide lives in the **wiki**: <https://github.com/zhangmq/photoset-reade
    the assets to the release** (the `release` job in both workflows), so nothing is downloaded/uploaded
    from your machine;
 5. add the notes (a few KB of text): `gh release edit v<version> --title … --notes-file <notes>`.
+   The CI placeholder is created as a prerelease; for a stable release also pass
+   `--prerelease=false --latest`.
 
 `main` is protected: further changes go through pull requests.
 
