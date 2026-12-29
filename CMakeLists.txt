@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 #   版本号**唯一来源**（打包脚本从这里读、C++ 用 PHOTOSET_VERSION 编译进去、`--version` 打它）
-project(photoset-reader VERSION 0.1.0 LANGUAGES CXX)
+project(photoset-reader VERSION 0.1.1 LANGUAGES CXX)
 #   ★ 预发布后缀（用户 2026-11-04）：`-alpha.1` / `-beta.2` …；**空 = 正式版**。
 #     `--version` 与打包产物名都带上它（版本号仍只有 `project(... VERSION)` 一个来源）。
 set(PHOTOSET_VERSION_SUFFIX "" CACHE STRING

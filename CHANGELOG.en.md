@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.1] — 2026-12-29
+
 ### Added
 
 - **Wheel paging in page mode**: in single / double-page modes the wheel switches to the previous /
