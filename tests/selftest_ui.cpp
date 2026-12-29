@@ -223,9 +223,8 @@ int main(int argc, char *argv[])
                   .arg(b.rect.x()).arg(b.rect.y()).arg(b.rect.width()).arg(b.rect.height()));
 
         //   ── ③ 键盘：**合成按键必须真的驱动界面**（2026-11-07 用户报"快捷键全部失效"）──
-        //   为什么放这里：`FullscreenView` 的 `Keys.onPressed` 依赖 `activeFocus`；
-        //   只要焦点在哪一环断掉，**所有**快捷键一起死。这条用进程内按键把它钉住，
-        //   不依赖桌面/窗口管理器（真机窗口没前台时 SendKeys 也不可靠）。
+                //   A 快捷键不再看焦点；这里仍保留进程内按键动作检查，并检查
+                //   面板捕获的显式开关。真实窗口前台/焦点路径由真机测试覆盖。
         {
             QQuickWindow *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
             const QString src = tmp.filePath(QStringLiteral("keys"));
@@ -258,7 +257,7 @@ int main(int argc, char *argv[])
 
                 if (sc) {
                     check(sc->property("active").toBool(),
-                          QStringLiteral("③ ★ A 在「窗口 active、焦点不占键盘」时启用"));
+                          QStringLiteral("③ ★ 无面板捕获时 A 启用（与焦点无关）"));
 
                     const int before = viewer()->currentPage();
                     const bool ran = QMetaObject::invokeMethod(sc, "run",
@@ -280,8 +279,9 @@ int main(int argc, char *argv[])
                         ui.setTileRender(false);          // 夹具：分块渲染关，验证该项不再联动禁用
                         const bool openedDlg = QMetaObject::invokeMethod(settings, "open");
                         testsupport::waitFor([&] { return settings->property("opened").toBool(); }, 3000);
-                        check(openedDlg && !sc->property("active").toBool(),
-                              QStringLiteral("③ ★ 面板打开（焦点被它拿走）⇒ A 整体禁用"));
+                        check(openedDlg && sc->property("keyboardCaptured").toBool()
+                              && !sc->property("active").toBool(),
+                              QStringLiteral("③ ★ 面板打开（显式捕获键盘）⇒ A 整体禁用"));
                         QObject *revealSwitch = win->findChild<QObject *>(
                             QStringLiteral("revealTilesSwitch"));
                         check(revealSwitch != nullptr,
@@ -423,6 +423,20 @@ int main(int argc, char *argv[])
                     [&] { return dlg->property("visible").toBool(); }, 3000);
                 check(recorded, QStringLiteral("⑨ ★ 发出 removeRequested ⇒ 确认框被打开"));
                 QMetaObject::invokeMethod(dlg, "close");
+            }
+
+            //   PopupPanel（非模态浮层）也必须走显式 KeyboardCapture，而不是靠焦点猜。
+            QObject *scFav = win ? win->findChild<QObject *>(QStringLiteral("appShortcuts")) : nullptr;
+            if (fav && scFav) {
+                const bool openedFav = QMetaObject::invokeMethod(fav, "open");
+                const bool capturedFav = openedFav && testsupport::waitFor(
+                    [&] { return scFav->property("keyboardCaptured").toBool(); }, 3000);
+                check(capturedFav,
+                      QStringLiteral("⑨ ★ 收藏浮层打开 ⇒ A 快捷键显式捕获"));
+                QMetaObject::invokeMethod(fav, "close");
+                check(testsupport::waitFor(
+                          [&] { return !scFav->property("keyboardCaptured").toBool(); }, 3000),
+                      QStringLiteral("⑨ ★ 收藏浮层关闭 ⇒ A 快捷键恢复"));
             }
         }
 
@@ -991,6 +1005,8 @@ int main(int argc, char *argv[])
                 QString err;
                 check(progressfile::write(prsave, d, &err),
                       QStringLiteral("⑬ 双容器进度文件写入（%1）").arg(err));
+                QQuickWindow *winPw = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+                QObject *scPw = winPw ? winPw->findChild<QObject *>(QStringLiteral("appShortcuts")) : nullptr;
                 ui.openProgress(prsave);
                 auto vmPw = [&]() {
                     return qobject_cast<fetch::ViewerModel *>(ui.viewer());
@@ -1007,6 +1023,9 @@ int main(int argc, char *argv[])
                 const QString firstPath = promptPath();
                 check(firstVisible && !firstPath.isEmpty(),
                       QStringLiteral("⑬ 第一个容器弹出密码框（%1）").arg(firstPath));
+                check(scPw && testsupport::waitFor(
+                          [&] { return scPw->property("keyboardCaptured").toBool(); }, 3000),
+                      QStringLiteral("⑬ ★ 密码框打开时 A 快捷键被显式捕获"));
                 if (firstVisible) ui.submitPassword(QStringLiteral("secret"), false, false);
                 const bool secondVisible = testsupport::waitFor([&] {
                     return promptVisible() && promptPath() != firstPath;
@@ -1021,6 +1040,22 @@ int main(int argc, char *argv[])
                            && !v->imageA().isNull() && !v->imageB().isNull();
                 }, 20000);
                 check(decoded, QStringLiteral("⑬ 两个容器密码都提交后双幅上屏"));
+                check(scPw && testsupport::waitFor(
+                          [&] { return scPw->property("active").toBool(); }, 3000),
+                      QStringLiteral("⑬ ★ 密码框关闭后 A 快捷键恢复（不再被焦点误伤）"));
+                if (winPw && scPw) {
+                    const bool focusInViewer = testsupport::waitFor([&] {
+                        QQuickItem *p = winPw->activeFocusItem();
+                        for (; p; p = p->parentItem())
+                            if (p->objectName() == QStringLiteral("fullscreenView"))
+                                return true;
+                        return false;
+                    }, 3000);
+                    QQuickItem *af = winPw->activeFocusItem();
+                    check(focusInViewer,
+                          QStringLiteral("⑬ ★ 密码框关闭后焦点回到 viewer（实际在 %1）")
+                              .arg(af ? af->objectName() : QStringLiteral("<null>")));
+                }
                 if (promptVisible()) ui.cancelPassword();
             }
         }

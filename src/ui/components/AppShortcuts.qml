@@ -1,8 +1,8 @@
 import QtQuick
 import AppUi
 
-// ══ A 系统：浏览 / 播放控制快捷键（**不依赖任何界面**）══════════════════════
-//   分类（2026-11-07 定稿）：应用里两套键盘逻辑，互不干扰 ——
+// ══ A 系统：浏览 / 播放控制快捷键（**不依赖焦点**）══════════════════════════
+//   分类（2026-11-07 定稿；2026-12-29 解耦）：应用里两套键盘逻辑，互不干扰 ——
 //     · **A（本文件）**：浏览/播放控制，窗口级 `Shortcut`，**直达 UiModel**，
 //       与"谁持有焦点"无关；覆盖底栏那些动作（翻页/播放/缩放/间隔/信息行/全屏）。
 //     · **B（面板）**：右键菜单 / 设置 / 关于 / 确认 / 密码 / 收藏列表 ——
@@ -10,13 +10,12 @@ import AppUi
 //       两个基类保证语义；**不在这里实现**。
 //     · tooltip（`HintBubble`）不属于任何一套：不接事件、不参与门控。
 //
-//   ★ 唯一的边界规则（不点名任何面板）：
-//       A 生效 ⟺ 窗口是活动窗口 ∧ (activeFocusItem 为空 ∨ 它在 `scope` 子树里)
-//     · 焦点为空 ⇒ **生效** —— 这正是"窗口 active 但没人持有焦点"那种形态（旧实现用
-//       `Keys.onPressed`，焦点链一断，**所有**键都收不到，点画面也救不回来）；
-//     · 焦点在面板里（面板都是 `Popup.Item` + `focus:true`，其 item 挂在窗口 overlay 下，
-//       不在 `scope` 子树里）⇒ **A 整体让路**，键归面板；
-//     · tooltip 从不拿焦点 ⇒ 天然不影响 A。
+//   ★ 唯一的边界规则：
+//       A 生效 ⟺ 没有键盘捕获（KeyboardCapture.captured == false）
+//     · 面板打开与否由面板基类**显式登记**，不再读取 activeFocusItem；
+//       焦点泄漏、弹窗关闭后的 fallback 都不会再误停 A；
+//     · 窗口是否 active 交给 Qt 的 `Shortcut`（WindowShortcut）本身判断；
+//     · tooltip / OSD / 预览条不登记捕获 ⇒ 不影响 A。
 //
 //   ★ 唤出右键菜单（用户 2026-11-07）：`Menu` 键 / `Shift+F10`，位置**一律视口中心**
 //     —— 键盘唤起与"鼠标右键点在哪儿"是两套互不混用的逻辑。
@@ -28,37 +27,11 @@ Item {
     //   实际会创建的 `Shortcut` 数（条漫变体各多一条）—— 用例按它钉"清单 == 实例化"
     readonly property int bindingCount: bindings.length
 
-    //   A 的作用域 = 查看界面根 item；焦点在它之外 ⇒ 认为面板拿着键盘
-    property Item scope: null
-
     signal menuRequested()
 
-    //   ★ 用**显式中间绑定**算可用性（不要写成一个大 JS 块：那样依赖追踪更脆，
-    //     实测 `window.active` 变化时整块没有重新求值 ⇒ 快捷键一直 disabled）。
-    readonly property var  _win:    root.Window.window
-    readonly property bool _active: _win ? _win.active : false
-    readonly property var  _focus:  _win ? _win.activeFocusItem : null
-
-    function _inScope(item) {
-        let p = item
-        while (p) {
-            if (p === root.scope) return true
-            p = p.parent
-        }
-        return false
-    }
-
-    readonly property bool _focusInScope: _focus ? _inScope(_focus) : true
-    //   ★ 不再自己检查 `_active`：`Shortcut` 本来**只在活动窗口里**才会被 Qt 触发，
-    //     再读一次 `window.active` 只会在绑定层面引入脆弱性（实测它一抖就把快捷键全禁了）。
-    //     这里只回答"焦点是不是被某个面板拿走了"。
-    //   焦点为空、或焦点是**场景根**（`activeFocusItem` 有时就是 QQuickRootItem）
-    //   ⇒ 没有面板拿着键盘 ⇒ A 生效。用 `parent === null` 判"场景根"最稳：
-    //   面板里的 item 一定有 parent（挂在窗口 overlay 下）。
-    readonly property bool _focusIsRoot: _focus === null || _focus.parent === null
-    //   ⚠️ 不能叫 `enabled`：`Item` 自带 `enabled`，同名会遮蔽基类成员
-    //     （QML 会报 "overrides a member of the base object"）。
-    readonly property bool active: _focusInScope || _focusIsRoot
+    //   ★ 显式捕获计数是 A 的唯一门控来源；没有任何 focus 判断。
+    readonly property bool keyboardCaptured: KeyboardCapture.captured
+    readonly property bool active: !keyboardCaptured
 
     //   键 → 动作（唯一实现；Shortcut 只负责"什么时候能触发"）
     function run(key) {

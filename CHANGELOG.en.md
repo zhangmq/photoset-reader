@@ -18,6 +18,14 @@ Staging area for upcoming changes (merged into the matching version when releasi
   next page; `Ctrl`+wheel still zooms anchored at the pointer, and left-drag pans. Webtoon mode
   keeps wheel scrolling and `Ctrl`+wheel column zoom.
 
+### Fixed
+
+- **All shortcuts stopped working after entering an archive password**: the A shortcuts no longer
+  decide availability from `activeFocusItem` (focus could remain on a hidden control after the
+  password dialog closed). They now use an explicit `KeyboardCapture` registered by panels; when a
+  programmatic panel such as the password dialog closes, focus falls back to the viewer. Panel
+  Tab / arrow navigation still uses Qt focus.
+
 ## [0.1.0] — 2026-12-26
 
 First stable release. No runtime or behaviour changes relative to `0.1.0-beta.7`; this release

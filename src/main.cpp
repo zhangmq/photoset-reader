@@ -88,16 +88,15 @@ void onQuitSignal(int)
 #endif
 
 // ── 焦点/激活诊断（`--log-level debug`，一行）────────────────────────────────
-//   "应用里的快捷键全都不响应"只有两种第一现场，这条日志就回答是哪一种：
-//     ① 窗口不是**活动窗口**（Qt 收不到键 / `Shortcut` 只在活动窗口里触发）；
-//     ② 焦点被某个面板拿走（`Popup` / 对话框）—— `AppShortcuts` 的 A 系统会**整体让路**，
-//        这时的表现恰好也是"所有键都没反应"。
+//   A 快捷键是否可用由 `KeyboardCapture`（面板显式捕获）决定，**不再看 activeFocusItem**。
+//   这条日志只回答两个问题：
+//     ① 窗口是否 active（Qt 的 `Shortcut` 只在该窗口内触发）；
+//     ② B 系统的焦点现在在查看界面里，还是某个面板/后台控件上。
 //   ★ 平铺合成器（niri 等）多一种：**新窗口不一定被自动聚焦**（niri 的窗口规则
 //     `open-focused false`、`debug.strict-new-window-focus-policy` 都会让它不聚焦；
 //     layer-shell 启动器/菜单拿着键盘焦点时窗口也不匹配 `is-focused`）。窗口看着在、
 //     键全都不响 —— 就是这一条。2026-12-10 平板那次"所有热键无效"最后查到的就是没在前台。
-//   `inScope` = 按 `AppShortcuts` 的同一条判据算的（焦点为空 / 场景根 / 在查看界面子树里），
-//   所以这一行直接等于"快捷键门开没开"，不用再去猜 QML 的焦点链。
+//   `inViewer` 只是 B 的焦点位置诊断；**不再等于快捷键门**（A 只看捕获计数）。
 class FocusTrace : public QObject
 {
 public:
@@ -105,8 +104,8 @@ public:
 
     void start()
     {
-        //   `AppShortcuts`（objectName 固定为 appShortcuts，测试也在用）的父项 = 它声明的
-        //   `scope`（`FullscreenView` 根项）⇒ 用它的父链判"焦点是不是在查看界面里"。
+        //   `AppShortcuts`（objectName 固定为 appShortcuts，测试也在用）的父项 =
+        //   `FullscreenView` 根项 ⇒ 用它的父链判断 B 的焦点是不是在查看界面里。
         if (QQuickItem *sc = m_win->findChild<QQuickItem *>(QStringLiteral("appShortcuts")))
             m_scope = sc->parentItem();
         connect(m_win, &QWindow::activeChanged, this, [this] { dump("active"); });
@@ -117,7 +116,7 @@ public:
     }
 
 private:
-    bool inScope(QQuickItem *f) const
+    bool inViewer(QQuickItem *f) const
     {
         if (!f || !f->parentItem()) return true;    // 空焦点 / 场景根 ⇒ A 系统生效
         if (!m_scope) return true;                  // 找不到 scope 就不误报
@@ -131,7 +130,7 @@ private:
         QQuickItem *f = m_win->activeFocusItem();
         qCDebug(lcUi).noquote()
             << QStringLiteral("[ui] focus: %1 active=%2 visible=%3 exposed=%4 state=%5 "
-                              "item=%6 parent=%7 inScope=%8 scope=%9")
+                              "item=%6 parent=%7 inViewer=%8 scope=%9")
                    .arg(QLatin1String(why))
                    .arg(m_win->isActive() ? 1 : 0)
                    .arg(m_win->isVisible() ? 1 : 0)
@@ -142,7 +141,7 @@ private:
                    .arg(f && f->parentItem()
                             ? QString::fromLatin1(f->parentItem()->metaObject()->className())
                             : QStringLiteral("-"))
-                   .arg(inScope(f) ? 1 : 0)
+                   .arg(inViewer(f) ? 1 : 0)
                    .arg(m_scope ? 1 : 0);
     }
 
