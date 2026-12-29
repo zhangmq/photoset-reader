@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import AppUi
 
 // ══ 标准浮层（panel）══════════════════════════════════════════
@@ -40,6 +41,20 @@ Popup {
     //   窗口里第一个可获焦元素（曾表现为"点了菜单项，过滤框自动获得焦点"）。
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+    //   与 ModalDialog 同一套显式键盘捕获语义：A 快捷键只看这里，不看焦点。
+    property Item _focusBeforeOpen: null
+    onAboutToShow: {
+        const win = root.parent ? root.parent.Window.window : null
+        _focusBeforeOpen = win ? win.activeFocusItem : null
+        KeyboardCapture.acquire(root)
+    }
+    onClosed: {
+        KeyboardCapture.release(root)
+        KeyboardCapture.restoreFocusAfterClose(_focusBeforeOpen)
+        _focusBeforeOpen = null
+    }
+    Component.onDestruction: KeyboardCapture.release(root)
 
     background: Item {
         Rectangle {

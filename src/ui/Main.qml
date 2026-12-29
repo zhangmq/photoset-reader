@@ -212,6 +212,9 @@ ApplicationWindow {
         x: Math.round((appWindow.width - width) / 2)
         y: Math.round((appWindow.height - height) / 2)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onAboutToShow: KeyboardCapture.acquire(scanSkipPopup)
+        onClosed: KeyboardCapture.release(scanSkipPopup)
+        Component.onDestruction: KeyboardCapture.release(scanSkipPopup)
 
         contentItem: Item {
             id: popupRoot
@@ -279,6 +282,8 @@ ApplicationWindow {
         }
     }
     Component.onCompleted: {
+        // 程序化面板（密码框等）没有 opener 时，B 的焦点回退目标。
+        KeyboardCapture.focusFallback = viewerView
         if (ui.notification !== "")
             toast.show(ui.notification, ui.notificationSeq)
     }

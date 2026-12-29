@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 #   版本号**唯一来源**（打包脚本从这里读、C++ 用 PHOTOSET_VERSION 编译进去、`--version` 打它）
-project(photoset-reader VERSION 0.1.0 LANGUAGES CXX)
+project(photoset-reader VERSION 0.1.1 LANGUAGES CXX)
 #   ★ 预发布后缀（用户 2026-11-04）：`-alpha.1` / `-beta.2` …；**空 = 正式版**。
 #     `--version` 与打包产物名都带上它（版本号仍只有 `project(... VERSION)` 一个来源）。
 set(PHOTOSET_VERSION_SUFFIX "" CACHE STRING
@@ -449,9 +449,13 @@ function(ib_add_qml_resources target)
     #     设置 → 快捷键页按它渲染表格 ⇒ 行为与文档同源，不会漂移。
     set_source_files_properties("${CMAKE_SOURCE_DIR}/src/ui/ShortcutCatalog.qml"
         PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+    #   ★ 键盘捕获（2026-12-29）：A 快捷键与 B 焦点导航的显式边界。
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/src/ui/KeyboardCapture.qml"
+        PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     set(qml_files
         src/ui/Theme.qml
         src/ui/ShortcutCatalog.qml
+        src/ui/KeyboardCapture.qml
         src/ui/Main.qml
         src/ui/components/PopupPanel.qml
         src/ui/components/PopupMenu.qml

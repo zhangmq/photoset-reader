@@ -12,11 +12,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+## [0.1.1] — 2026-12-29
+
 ### Added
 
 - **Wheel paging in page mode**: in single / double-page modes the wheel switches to the previous /
   next page; `Ctrl`+wheel still zooms anchored at the pointer, and left-drag pans. Webtoon mode
   keeps wheel scrolling and `Ctrl`+wheel column zoom.
+
+### Fixed
+
+- **All shortcuts stopped working after entering an archive password**: the A shortcuts no longer
+  decide availability from `activeFocusItem` (focus could remain on a hidden control after the
+  password dialog closed). They now use an explicit `KeyboardCapture` registered by panels; when a
+  programmatic panel such as the password dialog closes, focus falls back to the viewer. Panel
+  Tab / arrow navigation still uses Qt focus.
 
 ## [0.1.0] — 2026-12-26
 

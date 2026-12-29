@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import AppUi
 
 // ══ 模态对话框的**语义基类**（2026-11-07 分类定稿）════════════════════════
@@ -29,6 +30,22 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape
     padding: 0
+
+    //   A 快捷键的“让路”只看显式捕获，不看 activeFocusItem。
+    //   面板关闭时若没有可用的 opener（例如密码框由密码挑战触发），
+    //   把 B 的焦点回退到查看界面，避免落到隐藏/后台控件。
+    property Item _focusBeforeOpen: null
+    onAboutToShow: {
+        const win = root.parent ? root.parent.Window.window : null
+        _focusBeforeOpen = win ? win.activeFocusItem : null
+        KeyboardCapture.acquire(root)
+    }
+    onClosed: {
+        KeyboardCapture.release(root)
+        KeyboardCapture.restoreFocusAfterClose(_focusBeforeOpen)
+        _focusBeforeOpen = null
+    }
+    Component.onDestruction: KeyboardCapture.release(root)
 
     Overlay.modal: MouseArea {
         acceptedButtons: Qt.AllButtons

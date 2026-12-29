@@ -714,16 +714,15 @@ Item {
         onAccepted: ui.cancelScan()
     }
 
-    //   ★ 面板是否正霸占键盘（= A 系统被让路）。给 `Main.qml` 的 DropArea 复用：
+    //   ★ 面板是否正霸占键盘（显式 KeyboardCapture 计数）。给 `Main.qml` 的 DropArea 复用：
     //     模态面板打开时**不应该**再收文件拖放（否则会替换掉背后那个来源，很困惑）。
-    readonly property bool panelsOpen: !shortcuts.active
+    readonly property bool panelsOpen: KeyboardCapture.captured
 
     // ── A 系统：浏览/播放快捷键（**不依赖焦点、不点名任何面板**）────────────
     //   实现与规则见 `components/AppShortcuts.qml` 文件头：
-    //     A 生效 ⟺ 窗口 active ∧ (焦点为空 ∨ 焦点在本视图子树里)
+    //     A 生效 ⟺ 没有显式 KeyboardCapture
     AppShortcuts {
         id: shortcuts
-        scope: root
         //   键盘唤出右键菜单：**一律视口中心**（用户 2026-11-07：
         //   键盘唤起与"鼠标右键点在哪儿"是两套逻辑，不许混用）
         onMenuRequested: root.openContextMenu(canvas,
