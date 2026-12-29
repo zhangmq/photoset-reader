@@ -225,13 +225,21 @@ Item {
                 const dx = (w.angleDelta.x !== 0)
                            ? (w.angleDelta.x / 120.0) * root.width * 0.15
                            : w.pixelDelta.x
-                if (root.webtoon) ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy
-                else if (dx !== 0 || dy !== 0)
-                    //   页模式：滚轮/触控板双指滚动只做平移，不翻页（用户 2026-12-23：
-                    //   触控板惯性滚动连续发 wheel，翻页不可控；翻页交给方向键/按钮）。
-                    //   `panBy` 的参数是"内容随指针移动"；滚轮向下要显示下方 ⇒ panY 增大，
-                    //   滚轮向右要显示右侧 ⇒ panX 增大，所以横向取反。
-                    ui.viewer.panBy(-dx, dy)
+                if (root.webtoon) {
+                    ui.viewer.webtoonScrollY = ui.viewer.webtoonScrollY - dy
+                    return
+                }
+
+                //   ★ 页模式：滚轮上下 = 上一页 / 下一页（用户 2026-12-29）。
+                //     此前页模式滚轮只平移（2026-12-23）；现在翻页交给滚轮，平移由左键拖拽负责。
+                //     `dy` 用与上面相同的口径，只取方向：向上（>0）上一页，向下（<0）下一页。
+                if (dy !== 0) {
+                    ui.viewer.stepPage(dy > 0 ? -1 : 1)
+                    return
+                }
+                //   横向滚轮仍只平移（`panBy` 的参数是"内容随指针移动"，
+                //   滚轮向右要显示右侧 ⇒ 横向取反）。
+                if (dx !== 0) ui.viewer.panBy(-dx, 0)
             }
         }
     }
