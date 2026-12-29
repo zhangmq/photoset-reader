@@ -26,6 +26,9 @@ credits are listed in [assets/screenshots/CREDITS.md](assets/screenshots/CREDITS
   the top bar.
 - **Timeline hover preview**: hovering the progress bar shows thumbnails of the neighbouring pages;
   click one to jump there (can be turned off in settings).
+- **Wheel paging**: in page mode (single / double page), the wheel switches to the previous / next
+  page; `Ctrl`+wheel still zooms anchored at the pointer, and left-drag pans. Webtoon mode keeps
+  wheel scrolling and `Ctrl`+wheel column zoom.
 - **Slideshow**: frame-driven, interval 0–60000 ms (`0` = no minimum delay; the real rate is limited by
   decoding and the screen refresh rate). Presets 100 ms / 0.5 / 1 / 2 / 3 / 4 / 5 s; `[` `]` and the
   bottom-bar ± buttons share one **gear grid** (97 steps, accelerate/decelerate are exact inverses).

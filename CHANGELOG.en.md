@@ -12,6 +12,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 Staging area for upcoming changes (merged into the matching version when releasing).
 
+### Added
+
+- **Wheel paging in page mode**: in single / double-page modes the wheel switches to the previous /
+  next page; `Ctrl`+wheel still zooms anchored at the pointer, and left-drag pans. Webtoon mode
+  keeps wheel scrolling and `Ctrl`+wheel column zoom.
+
 ## [0.1.0] — 2026-12-26
 
 First stable release. No runtime or behaviour changes relative to `0.1.0-beta.7`; this release

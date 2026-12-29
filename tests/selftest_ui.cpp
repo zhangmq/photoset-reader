@@ -44,6 +44,7 @@
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QtTest/qtestwheel.h>
 
 namespace {
 
@@ -292,6 +293,30 @@ int main(int argc, char *argv[])
                         QMetaObject::invokeMethod(settings, "close");
                         check(testsupport::waitFor([&] { return sc->property("active").toBool(); }, 3000),
                               QStringLiteral("③ ★ 面板关闭 ⇒ A 恢复"));
+                    }
+
+                    //   页模式：滚轮向下 = 下一页、向上 = 上一页（2026-12-29 用户要求）。
+                    //   放在播放测试与设置面板之后：此时停播、当前页也已稳定，
+                    //   不会把"滚轮翻到最后一页"误当成播放停止。
+                    testsupport::waitFor([&] { return !viewer()->playing(); }, 3000);
+                    const int beforeWheel = viewer()->currentPage();
+                    QTest::wheelEvent(win,
+                                     QPointF(win->width() / 2.0, win->height() / 2.0),
+                                     QPoint(0, -120));
+                    const bool movedNext = testsupport::waitFor(
+                        [&] { return viewer()->currentPage() > beforeWheel; }, 3000);
+                    const int afterWheel = viewer()->currentPage();
+                    check(movedNext,
+                          QStringLiteral("③ ★ 普通模式滚轮向下翻到下一页（%1 → %2）")
+                              .arg(beforeWheel).arg(afterWheel));
+                    if (movedNext) {
+                        QTest::wheelEvent(win,
+                                         QPointF(win->width() / 2.0, win->height() / 2.0),
+                                         QPoint(0, 120));
+                        check(testsupport::waitFor(
+                                  [&] { return viewer()->currentPage() < afterWheel; }, 3000),
+                              QStringLiteral("③ ★ 普通模式滚轮向上翻回上一页（%1 → %2）")
+                                  .arg(afterWheel).arg(viewer()->currentPage()));
                     }
                 }
             }
